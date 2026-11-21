@@ -1,0 +1,206 @@
+.word-smartart-text-pane {
+  position: fixed;
+  z-index: 190;
+  box-sizing: border-box;
+  width: 249px;
+  height: 321px;
+  min-height: 132px;
+  max-height: min(350px, 55vh);
+  border: 1px solid #8c8c8c;
+  background: #fff;
+  color: #232323;
+  box-shadow: 1px 2px 3px #0002;
+  display: flex;
+  flex-direction: column;
+}
+.word-smartart-text-pane[hidden] { display: none; }
+.word-smartart-text-pane header {
+  min-height: 24px;
+  padding-inline: 7px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #f4f4f4;
+  border-bottom: 1px solid #bcbcbc;
+  font-size: 12px;
+}
+.word-smartart-text-pane header button {
+  width: 22px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+}
+.word-smartart-text-pane header button:hover { background: #ece1da; }
+.word-smartart-text-pane header svg { width: 13px; height: 13px; }
+.word-smartart-text-rows { flex: 1; overflow: auto; padding: 1px 3px 7px; min-height: 80px; }
+.word-smartart-text-pane footer { min-height: 64px; padding: 5px 6px; border-top: 1px solid #bcbcbc; font-size: 12px; }
+.word-smartart-text-pane footer strong, .word-smartart-text-pane footer span { display: block; }
+.word-smartart-text-pane footer span { margin-top: 2px; line-height: 1.25; }
+.word-smartart-text-row {
+  display: flex;
+  align-items: start;
+  padding-inline-start: calc(6px + var(--smart-level) * 13px);
+  border: 1px solid transparent;
+}
+.word-smartart-text-row.current { background: #fffcf7; border-color: #edbe76; }
+.word-smartart-bullet { padding: 2px 5px 0 0; font-size: 12px; }
+.word-smartart-text-row textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 4px 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  font: 13px/17px 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+}
+.word-smartart-text-row textarea::placeholder { color: #767676; }
+.word-smartart-text-row.current textarea:focus::placeholder { color: transparent; }
+.document .word-object-frame > .word-smartart-toggle {
+  position: absolute;
+  z-index: 2;
+  display: none;
+  left: -17px;
+  top: max(14px, calc(50% - 13px));
+  width: 16px;
+  height: 25px;
+  padding: 0;
+  color: #454545;
+  border: 1px solid #a2aab1;
+  background: #f7f8f9;
+  cursor: default;
+}
+.document .ProseMirror-selectednode .word-smartart-toggle { display: block; }
+.document .word-smartart-toggle:hover { background: #dbe9fa; }
+.document .word-smart-art-shape.current { outline: 1px solid #dc8659; outline-offset: 1px; }
+.document .word-smartart-placeholder { display: none; }
+.document[contenteditable=true] .ProseMirror-selectednode .word-smartart-placeholder { display: inline; }
+.word-smartart-widgets { position: fixed; z-index: 189; width: 0; height: 0; pointer-events: none; }
+.word-smartart-widgets[hidden] { display: none; }
+.word-smartart-widgets > div {
+  position: absolute;
+  left: calc(var(--smart-node-w) / 2);
+  top: -40px;
+  transform: translateX(-50%);
+  display: flex;
+  background: #fff;
+  padding: 2px 3px;
+  border: 1px solid #dedede;
+  border-radius: 7px;
+  box-shadow: 0 1px 5px #1114;
+}
+.word-smartart-widgets button { pointer-events: auto; background: #fff; border: 0; border-radius: 4px; width: 29px; height: 29px; padding: 4px; }
+.word-smartart-widgets button svg { width: 16px; height: 16px; }
+.word-smartart-widgets button:disabled { color: #b4b4b4; cursor: default; }
+.word-smartart-widgets button:not(:disabled):hover { background: #ecf4ff; }
+.word-smartart-widgets > button {
+  position: absolute;
+  top: calc(var(--smart-node-h) / 2);
+  transform: translate(-50%, -50%);
+  border: 1px solid #e4e4e4;
+  box-shadow: 0 0 2px #1113;
+  border-radius: 50%;
+  width: 31px;
+  height: 31px;
+}
+.word-smartart-widgets > .before { left: 1px; }
+.word-smartart-widgets > .after { left: var(--smart-node-w); }
+.word-smartart-ribbon-gallery { display: flex; gap: 2px; align-items: center; }
+.word-smartart-ribbon-gallery button {
+  flex: 0 0 70px;
+  width: 70px;
+  height: 57px;
+  padding: 4px 3px;
+  border-radius: 2px;
+  border: 1px solid #e2e2e2;
+  background: var(--surface, #fff);
+}
+.word-smartart-ribbon-gallery button:is(:hover,.current) { background: #eaf1fc; border-color: #9bb4d0; }
+.word-smartart-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  aspect-ratio: 2 / 1;
+}
+.word-smartart-thumb > i {
+  position: absolute;
+  box-sizing: border-box;
+  display: block;
+  border: .5px solid transparent;
+}
+.word-smartart-thumb .shadow { filter: drop-shadow(1px 1px 1px #23394a75); }
+.word-smartart-thumb .bevel { box-shadow: inset 0 2px 2px #ffffff8c, inset 0 -2px 3px #11193373, 1px 2px 2px #26344777; }
+.word-smartart-popup { width: min(325px, 80vw); max-height: min(470px, 70vh); overflow: auto; padding: 2px 4px 4px; }
+.word-smartart-popup section { margin-block: 3px 7px; }
+.word-smartart-popup section h4 { margin: 3px 1px 4px; padding: 3px 4px; font-size: 12px; font-weight: 600; background: #f0f0f0; color: #363636; }
+.word-smartart-popup .word-smartart-ribbon-gallery { flex-wrap: wrap; padding-inline: 3px; }
+.word-smartart-popup .word-smartart-ribbon-gallery button { flex-basis: 57px; width: 57px; height: 37px; }
+.word-smartart-gallery-open { width: 23px; height: 58px; padding: 0; border: 1px solid #c4c4c4; background: #fff; border-radius: 2px; }
+.word-smartart-gallery-open svg { width: 12px; height: 12px; }
+.word-smartart-gallery-open:hover { background: #edf4fe; }
+.word-smartart-split { display: flex; align-items: center; }
+.word-smartart-split .split-main { width: auto; padding-inline: 2px; gap: 2px; }
+.word-smartart-split .split-arrow { width: 17px; padding: 0; }
+.word-smartart-dialog { width: min(687px, calc(100vw - 30px)); }
+.word-smartart-chooser {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 111px minmax(225px,1fr) minmax(165px,235px);
+  height: min(317px, calc(100vh - 150px));
+  min-height: 236px;
+  gap: 0;
+  color: #202020;
+}
+.word-smartart-categories,.word-smartart-options,.word-smartart-detail { border: 1px solid #b5b5b5; background: #fff; overflow: auto; }
+.word-smartart-categories { display: flex; flex-direction: column; padding: 3px; }
+.word-smartart-categories button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  text-align: left;
+  min-height: 19px;
+  padding: 2px 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.word-smartart-categories button svg { flex: 0 0 11px; width: 11px; height: 11px; }
+.word-smartart-categories button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.word-smartart-categories button:hover,.word-smartart-categories [aria-selected=true] { background: #e6f0fd; border-color: #acc5e1; }
+.word-smartart-options {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  grid-auto-rows: minmax(20px,auto);
+  align-content: start;
+  gap: 2px;
+  padding: 5px;
+}
+.word-smartart-options button {
+  padding: 5px 4px;
+  height: 53px;
+  min-width: 0;
+  border: 1px solid #ececec;
+  background: #fff;
+}
+.word-smartart-options h4 { grid-column: 1/-1; margin: 1px 0 2px; padding: 3px 5px; background: #eeeeee; font-size: 12px; }
+.word-smartart-options .word-smartart-thumb { filter: grayscale(1) saturate(0) brightness(1.4); }
+.word-smartart-options button:hover,.word-smartart-options [aria-selected=true] { background: #edf4fe; border-color: #7aa6d5; }
+.word-smartart-detail { padding: 8px 9px; font-size: 12px; }
+.word-smartart-detail strong { display: block; margin-top: 21px; font-size: 13px; font-weight: 600; }
+.word-smartart-detail .word-smartart-thumb { margin: 12px 0 0; height: 96px; }
+.word-smartart-detail p { line-height: 1.45; }
+@media(max-width: 670px) {
+  .word-smartart-chooser { grid-template-columns: 83px minmax(190px,1fr) minmax(140px,180px); }
+  .word-smartart-options { grid-auto-rows: 51px; }
+  .word-smartart-options button { padding: 8px 1px; }
+}

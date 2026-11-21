@@ -1,0 +1,400 @@
+import DOMPurify from 'dompurify';
+import { dimensions, effectiveMargins, escapeHtml as h, facingPages, isBookFold, lineNumberSettings, normalizeLayout, pageSides, sheetDimensions, splitSheets } from './model.js';
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import objectStyles from './object-layout.css?raw';
+import importedWordStyles from './word-import-layout.css?raw';
+import { copyObjectLayout } from './object-layout.js';
+import { copyPositionedColumnPages } from './column-layout.js';
+import { columnDefinition, noColumnBalance } from './column-settings.js';
+import { asianGridRuns, borderCss, borderForPage, characterGrid, lineGrid, numberedLines } from './page-appearance.js';
+
+const quoteCss = value => `"${String(value).replace(/["\\]/g, character => `\\${character}`).replace(/\r?\n/g, '\\a ').replace(/[\u0000-\u0008\u000b-\u001f]/g, '')}"`;
+
+function lineLabelGutter(layout) {
+  if (!layout.lineNumbers) return 0;
+  const {distance}=lineNumberSettings(layout);
+  const width=(distance??3.75)+28;
+  const available=[1,2,3].map(page=>{
+    const margins=effectiveMargins(layout,page);
+    const frame=borderForPage(layout,page,margins);
+    const edge=frame?.sides.left;
+    return margins.left*72/25.4-(edge?frame.insets.left*72/96+edge.width:0);
+  });
+  return Math.max(0,Math.min(width,...available));
+}
+
+function pageRules(name, source) {
+  const layout = normalizeLayout(source);
+  const [width,height] = dimensions(layout);
+  const margin = (position,value,pageNumber = false) => {
+    const distance=position.startsWith('top-') ? `vertical-align:top;padding-top:${layout.headerDistance??15}mm` : `vertical-align:bottom;padding-bottom:${layout.footerDistance??17.5}mm`;
+    return `@${position} { content:${pageNumber?'counter(page)':value?quoteCss(value):'none'}; ${distance}; white-space:pre-wrap; font:9pt DengXian, 'Microsoft YaHei', sans-serif; color:#444; }`;
+  };
+  const stories = variant => ['header','footer'].map(kind => {
+    const edge = kind==='header'?'top':'bottom';
+    const story = variant==='default' ? {text:layout[kind],pageNumber:layout.pageNumber===kind} : layout[`${kind}Variants`]?.[variant] || {};
+    return margin(`${edge}-left`,story.text) + margin(`${edge}-center`,'',story.pageNumber);
+  }).join(' ');
+  const selector = name?` ${name}`:'';
+  const labelGutter=lineLabelGutter(layout);
+  const settingsForPage=(page)=>{
+    const margins=effectiveMargins(layout,page);
+    const frame=borderForPage(layout,page,margins);
+    return pageSides.map(side=>{
+      const edge=frame?.sides[side];
+      const points=margins[side]*72/25.4-(side==='left'?labelGutter:0);
+      if (!edge) return `margin-${side}:${points}pt; border-${side}:0; padding-${side}:0;`;
+      const inset=frame.insets[side]*72/96;
+      return `margin-${side}:${inset}pt; border-${side}:${borderCss(edge)}; padding-${side}:${Math.max(0,points-inset-edge.width)}pt;`;
+    }).join(' ');
+  };
+  return `@page${selector} { size:${width}mm ${height}mm; ${settingsForPage(3)} ${stories('default')} }
+    ${layout.evenAndOdd||facingPages(layout)?`@page${selector}:left { ${settingsForPage(2)} ${layout.evenAndOdd?stories('even'):''} }`:''}
+    ${layout.differentFirstPage||layout.border?`@page${selector}:first { ${settingsForPage(1)} ${layout.differentFirstPage?stories('first'):''} }`:''}`;
+}
+
+function applyPrintGrid(element,layout) {
+  if (lineGrid(layout)) element.style.lineHeight=`${layout.gridLinePitch||5}mm`;
+  if (!characterGrid(layout)) return;
+  const spacing=`${layout.gridCharacterSpace||0}pt`;
+  if (layout.documentGrid==='linesAndChars') {
+    element.style.letterSpacing=spacing;
+    return;
+  }
+  const owner=element.ownerDocument;
+  const walker=owner.createTreeWalker(element,NodeFilter.SHOW_TEXT);
+  const nodes=[];
+  for (let source=walker.nextNode();source;source=walker.nextNode()) nodes.push(source);
+  for (const source of nodes) {
+    const text=source.nodeValue;
+    let last=0;
+    const parts=[];
+    for (const run of asianGridRuns(text)) {
+      parts.push(text.slice(last,run.index));
+      const span=owner.createElement('span');
+      span.style.letterSpacing=spacing;
+      span.textContent=run[0];
+      parts.push(span);
+      last=run.index+run[0].length;
+    }
+    if (last) source.replaceWith(...parts,text.slice(last));
+  }
+}
+
+function applyPrintLineSpace(element,layout) {
+  const gutter=lineLabelGutter(layout);
+  if (!gutter) return;
+  element.classList.add('word-print-line-flow');
+  element.style.setProperty('--word-print-line-gutter',`${gutter}pt`);
+}
+
+function printLineNumbers(editor, output, layout) {
+  const sections=[];
+  editor.state.doc.forEach((node,pos)=>{
+    if (node.type.name==='pageBreak'&&node.attrs.section) sections.push({pos,layout:node.attrs.section});
+  });
+  sections.push({pos:Infinity,layout});
+  if (!sections.some(section=>section.layout.lineNumbers)) return;
+  const sheet=editor.view.dom.closest('.page');
+  if (!sheet) return;
+  const wrapper=sheet.closest('.sheet-wrap');
+  const pageHeight=(parseFloat(wrapper?.style.getPropertyValue('--paper-height'))||dimensions(layout)[1])*96/25.4;
+  const zoom=parseFloat(wrapper?.style.getPropertyValue('--zoom'))||1;
+  const gap=sheet.closest('.page-segmented')?16:0;
+  const numbers=numberedLines(editor,sheet,sections,{pageHeight,zoom,gap});
+  const positions=[];
+  editor.state.doc.descendants((node,pos)=>{
+    if (['table','wordTextBox','image','wordGroup','pageBreak'].includes(node.type.name)) return false;
+    if (node.isTextblock) {
+      positions.push(pos);
+      return false;
+    }
+  });
+  const paragraphs=[...output.body.querySelectorAll('p,h1,h2,h3,h4,h5,h6')].filter(element=>!element.closest('table,[data-word-textbox],.word-contour-continuation'));
+  const byPosition=new Map(positions.map((pos,index)=>[pos,paragraphs[index]]));
+  for (const line of numbers) {
+    const target=byPosition.get(line.pos);
+    if (!target) continue;
+    const label=output.createElement('span');
+    label.className='word-print-line-label';
+    label.textContent=line.value;
+    label.style.top=`${line.blockTop}px`;
+    label.style.left=`${-line.distance}px`;
+    target.classList.add('word-print-numbered-block');
+    target.append(label);
+  }
+}
+
+function applyPrintColumns(element,format,balance=false) {
+  if (format.count<2) return;
+  const runs=[[]];
+  for (const node of element.childNodes) {
+    if (node.dataset?.pageBreak==='page') {
+      runs.push([]);
+      continue;
+    }
+    if (node.dataset?.pageBreakBefore==='true') {
+      if (runs.at(-1).some(child=>child.nodeType===1)) runs.push([]);
+      node.style.removeProperty('break-before');
+    }
+    runs.at(-1).push(node);
+  }
+  const apply=(target,fill)=>{
+    target.style.columnCount=format.count;
+    target.style.columnGap=`${format.gap}px`;
+    target.style.columnRule=format.separator?'1px solid #222':'none';
+    target.style.columnFill=fill?'balance':'auto';
+  };
+  if (runs.length===1) {
+    apply(element,balance);
+    return;
+  }
+  // A forced page break must live outside the column fragmentation context.
+  const children=runs.map((nodes,index)=>{
+    const run=element.ownerDocument.createElement('div');
+    run.className='print-column-run';
+    apply(run,balance&&index===runs.length-1);
+    run.append(...nodes);
+    return run;
+  });
+  element.replaceChildren(...children);
+}
+
+function printSections(editor,output,lastLayout) {
+  const boundaries=[];
+  editor.state.doc.forEach(node => {
+    if (node.type.name==='pageBreak' && node.attrs.section) boundaries.push(node.attrs);
+  });
+  if (!boundaries.length) return pageRules('',lastLayout);
+  const sections=[];
+  let content=[];
+  let index=0;
+  for (const node of Array.from(output.body.childNodes)) {
+    if (index<boundaries.length && ['section','continuousSection'].includes(node.dataset?.pageBreak)) {
+      const boundary=boundaries[index];
+      sections.push({layout:boundary.section,following:boundary.followingSectionType||boundary.section.followingSectionType,content});
+      index++;
+      content=[];
+    } else content.push(node);
+  }
+  if (!sections.length) return pageRules('',lastLayout);
+  sections.push({layout:lastLayout,content});
+  output.body.replaceChildren();
+  const rules=[];
+  let pageName;
+  sections.forEach(({layout,content},i) => {
+    if (!i || sections[i-1].following!=='continuous') {
+      pageName=`word-section-${i+1}`;
+      rules.push(pageRules(pageName,layout));
+    }
+    const section=output.createElement('section');
+    section.className='print-section';
+    section.style.setProperty('page',pageName);
+    const columnFormat=columnDefinition(normalizeLayout(layout));
+    const columns=columnFormat.count;
+    if (columns===1 && ['center','bottom','justify'].includes(layout.verticalAlign)) {
+      const { top,bottom }=effectiveMargins(layout);
+      section.style.setProperty('--print-flow-height',`${Math.max(10,dimensions(layout)[1]-top-bottom-1)}mm`);
+      section.style.setProperty('--print-vertical',({center:'center',bottom:'flex-end',justify:'space-between'})[layout.verticalAlign]);
+      section.classList.add('print-vertical-flow');
+    }
+    section.append(...content);
+    applyPrintColumns(section,columnFormat,sections[i].following==='continuous'&&!noColumnBalance(layout));
+    applyPrintGrid(section,layout);
+    applyPrintLineSpace(section,layout);
+    output.body.append(section);
+  });
+  return rules.join('\n');
+}
+
+export function printContent(editor, document, review, value = editor.getHTML()) {
+  const layout = document.layout;
+  const [width, height] = dimensions(layout);
+  const { top,bottom } = effectiveMargins(layout);
+  const output = new DOMParser().parseFromString(DOMPurify.sanitize(value),'text/html');
+  copyObjectLayout(editor.view.dom,output.body);
+  printLineNumbers(editor,output,layout);
+  const positionedColumns=copyPositionedColumnPages(editor,output.body);
+  for (const table of output.querySelectorAll('table')) {
+    const repeated = [];
+    for (const row of Array.from(table.tBodies[0]?.rows || [])) {
+      if (row.dataset.wordRepeatHeader!=='true') break;
+      repeated.push(row);
+    }
+    if (repeated.length) table.createTHead().append(...repeated);
+  }
+  if (review === 'final' || review === 'original') {
+    const hide = review === 'final' ? 'delete' : 'insert';
+    output.querySelectorAll(`[data-kind="${hide}"]`).forEach(node => node.remove());
+  }
+  const headings = [...output.querySelectorAll('h1,h2,h3')].map((node,index) => {
+    node.id = `outline-${index + 1}`;
+    return { id: node.id, text: node.textContent, level: Number(node.tagName.at(-1)) };
+  });
+  output.querySelectorAll('[data-toc]').forEach(node => {
+    node.innerHTML = `<strong>目录</strong>${headings.map(heading => `<p style="margin-left:${(heading.level-1)*12}pt"><a href="#${heading.id}">${h(heading.text)}</a></p>`).join('')}`;
+  });
+  const notes = document.notes.filter(note => ['footnote','endnote'].includes(note.kind));
+  if (notes.length) {
+    const section = output.createElement('section');
+    section.className = 'print-notes';
+    section.innerHTML = notes.map(note => `<p><sup>${h(note.label)}</sup> ${h(note.text)}</p>`).join('');
+    output.body.append(section);
+  }
+  if (layout.watermark) {
+    const mark = output.createElement('div');
+    mark.className = 'print-watermark';
+    mark.textContent = layout.watermark;
+    output.body.prepend(mark);
+  }
+  const pages = positionedColumns?pageRules('',layout):printSections(editor,output,layout);
+  const hasSections = positionedColumns||Boolean(output.body.querySelector('.print-section'));
+  const columnFormat=columnDefinition(layout);
+  if (!hasSections && layout.columns===1 && ['center','bottom','justify'].includes(layout.verticalAlign)) {
+    const section=output.createElement('div');
+    section.className='print-vertical-flow';
+    section.style.setProperty('--print-flow-height',`${Math.max(10,height-top-bottom-1)}mm`);
+    section.style.setProperty('--print-vertical',({center:'center',bottom:'flex-end',justify:'space-between'})[layout.verticalAlign]);
+    section.append(...Array.from(output.body.childNodes));
+    output.body.append(section);
+  }
+  const wrapped=!hasSections&&(lineGrid(layout)||layout.lineNumbers||columnFormat.count>1);
+  if (wrapped) {
+    const content=output.createElement('div');
+    content.append(...output.body.childNodes);
+    applyPrintGrid(content,layout);
+    applyPrintLineSpace(content,layout);
+    applyPrintColumns(content,columnFormat);
+    output.body.append(content);
+  }
+  const themedHeading = layout.theme === 'elegant' ? '#365f44' : layout.theme === 'simple' ? '#333333' : '#2f5496';
+  const css = `
+    ${pages}
+    * { box-sizing:border-box; -webkit-print-color-adjust:exact; }
+    html,body { margin:0; color:#202020; background:${layout.color}; }
+    .document { font:10.5pt/1.15 DengXian, "Microsoft YaHei", sans-serif; white-space:pre-wrap; text-align:justify; overflow-wrap:break-word; ${layout.hyphens ? 'hyphens:auto;' : ''} }
+    .print-column-run { min-height:1px; }
+    .print-column-run + .print-column-run { break-before:page; }
+    .print-column-page { position:relative; box-sizing:border-box; }
+    .print-column-page + .print-column-page { break-before:page; }
+    .word-positioned-block { position:absolute; top:var(--word-column-top); left:var(--word-column-left); width:var(--word-column-width); }
+    .document .word-justify-fit { word-spacing:-.15em; }
+    .word-column-divider { position:absolute; border-inline-start:1px solid #222; }
+    .word-print-numbered-block { position:relative; }
+    .word-print-line-flow { padding-left:var(--word-print-line-gutter); box-decoration-break:clone; }
+    .word-print-line-label { position:absolute; transform:translateX(-100%); font:8pt 'Segoe UI', sans-serif; color:#555; white-space:nowrap; }
+    .print-vertical-flow { display:flex; flex-direction:column; min-height:var(--print-flow-height); justify-content:var(--print-vertical); }
+    h1,h2,h3,h4,h5,h6 { margin:12pt 0 5pt; line-height:1.2; color:${themedHeading}; break-after:avoid; }
+    h1 { font-size:20pt; } h2 { font-size:16pt; } h3 { font-size:14pt; } h4 { font-size:12pt; } h5 { font-size:11pt; } h6 { font-size:10.5pt; }
+    p { margin:0 0 6pt; orphans:2; widows:2; } p:empty { min-height:1.15em; }
+    [data-paragraph-style="title"] { font-size:28pt; } [data-paragraph-style="subtitle"] { font-size:14pt; color:#666; }
+    [data-paragraph-style="caption"] { font-size:9pt; color:#595959; }
+    [data-paragraph-style="quote"], blockquote { margin:8pt 20pt; font-style:italic; color:#404040; }
+    [data-paragraph-style="dropcap"]::first-letter { float:left; font-size:3em; margin-right:.1em; line-height:.84; }
+    table { border-collapse:collapse; table-layout:fixed; width:100%; margin:4pt 0 8pt; }
+    th,td { border:1px solid #a0a0a0; padding:3pt 5pt; vertical-align:top; } th { background:#eef2f5; } tr { break-inside:avoid; }
+    .document :is(td,th):not([data-word-cell-margins]) { padding:var(--word-table-padding-top,3pt) var(--word-table-padding-right,5pt) var(--word-table-padding-bottom,3pt) var(--word-table-padding-left,5pt); }
+    th p,td p { margin-bottom:0; } ul,ol { padding-left:2em; margin:4pt 0 6pt; } li p { margin-bottom:3pt; }
+    a { color:#0563c1; text-decoration:underline; } img { max-width:100%; max-height:${Math.max(50,height-top-bottom)}mm; object-fit:contain; }
+    [data-page-break] { display:block; break-after:page; height:0; } [data-page-break="column"] { break-after:column; }
+    [data-page-break="continuousSection"] { break-after:auto; }
+    .word-toc { margin:6pt 0 12pt; break-inside:avoid; } .word-toc p { margin:4pt 0; }
+    .print-notes { margin-top:18pt; padding-top:7pt; border-top:1px solid #777; font-size:9pt; }
+    .print-watermark { position:fixed; z-index:-1; top:40%; left:50%; transform:translateX(-50%) rotate(-36deg); color:#0002; font-size:50pt; white-space:nowrap; }
+    ${review === 'all' ? '[data-kind="insert"] { color:#1d5eae; text-decoration:underline; } [data-kind="delete"] { color:#bd223c; text-decoration:line-through; }' : ''}
+    ${objectStyles}
+    ${importedWordStyles}`;
+  return { html: output.body.innerHTML, css };
+}
+
+export async function openPdf(bytes) {
+  const pdfjs = await import('pdfjs-dist/build/pdf.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  return pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: true });
+}
+
+export function sheetOrder(count,layout) {
+  const sheets=[];
+  if (!isBookFold(layout)) {
+    for (let page=1;page<=count;page+=2) sheets.push([page,page<count?page+1:null]);
+    return sheets;
+  }
+  const capacity=Math.max(4,4*Math.floor((layout.bookFoldPages||Math.ceil(count/4)*4)/4));
+  const pair=(left,right)=>layout.multiplePages==='reverseBook'?[right,left]:[left,right];
+  for (let start=1;start<=count;start+=capacity) {
+    const limit=Math.min(count,start+capacity-1);
+    const end=start+4*Math.ceil((limit-start+1)/4)-1;
+    const index=page=>page<=limit?page:null;
+    for (let offset=0;offset<(end-start+1)/2;offset+=2) {
+      sheets.push(pair(index(end-offset),index(start+offset)));
+      sheets.push(pair(index(start+offset+1),index(end-offset-1)));
+    }
+  }
+  return sheets;
+}
+
+export async function sheetPrintPayload(logical,layout,preview,{background,final=false}={}) {
+  if (!splitSheets(layout)) return logical;
+  const bytes=await preview(logical.html,logical.css,background);
+  const task=await openPdf(bytes);
+  try {
+    const pdf=await task.promise;
+    const canvas=document.createElement('canvas');
+    const context=canvas.getContext('2d');
+    const [width,height]=sheetDimensions(layout);
+    const [cellWidth,cellHeight]=dimensions(layout);
+    const order=sheetOrder(pdf.numPages,layout);
+    const rasterScale=final?3:1.45;
+    const slot=async index=>{
+      if (!index) return '<div class="imposed-slot"></div>';
+      const page=await pdf.getPage(index);
+      const viewport=page.getViewport({scale:rasterScale});
+      canvas.width=Math.ceil(viewport.width);
+      canvas.height=Math.ceil(viewport.height);
+      await page.render({canvas,canvasContext:context,viewport}).promise;
+      const source=canvas.toDataURL();
+      page.cleanup();
+      return `<div class="imposed-slot"><img src="${source}" alt="第 ${index} 页"></div>`;
+    };
+    const sheets=[];
+    for (const [first,second] of order) sheets.push(`<div class="imposed-sheet">${await slot(first)}${await slot(second)}</div>`);
+    const css=`@page { size:${width}mm ${height}mm; margin:0; }
+      html,body { margin:0; padding:0; }
+      .imposed-sheet { width:${width}mm; height:${height-0.06}mm; overflow:hidden; display:flex; flex-direction:${layout.orientation==='landscape'?'row':'column'}; break-inside:avoid; }
+      .imposed-sheet + .imposed-sheet { break-before:page; }
+      .imposed-slot { flex:0 0 auto; width:${cellWidth}mm; height:${cellHeight}mm; overflow:hidden; }
+      .imposed-slot img { display:block; width:100%; height:100%; object-fit:contain; object-position:top left; }`;
+    return {html:sheets.join(''),css,pageSize:{width:Math.round(width*1000),height:Math.round(height*1000)}};
+  } finally {
+    await task.destroy();
+  }
+}
+
+export async function renderPdf(container,bytes,{pageWidth,attachPage}={}) {
+  const task=await openPdf(bytes);
+  try {
+    const document = await task.promise;
+    if (!container.isConnected) return document.numPages;
+    container.replaceChildren();
+    const availableWidth = Math.max(240, Math.min(container.clientWidth - 32, 585));
+    const width = pageWidth || (container.classList.contains('multi') ? availableWidth * 0.46 : availableWidth);
+    for (let pageNumber = 1; pageNumber <= document.numPages && container.isConnected; pageNumber++) {
+      const page = await document.getPage(pageNumber);
+      const raw = page.getViewport({ scale: 1 });
+      const ratio = Math.min(devicePixelRatio || 1, 1.6);
+      const viewport = page.getViewport({ scale: width / raw.width * ratio });
+      const canvas = container.ownerDocument.createElement('canvas');
+      canvas.style.width = `${width}px`;
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      canvas.setAttribute('aria-label', `打印预览第 ${pageNumber} 页`);
+      await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport }).promise;
+      page.cleanup();
+      if(attachPage)attachPage(canvas,pageNumber);
+      else container.append(canvas);
+    }
+    return document.numPages;
+  } finally {
+    await task.destroy();
+  }
+}

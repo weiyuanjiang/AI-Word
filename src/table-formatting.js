@@ -1,0 +1,244 @@
+import { Extension } from '@tiptap/core';
+import { TableView } from '@tiptap/extension-table';
+import { clamp, colorIsValid } from './model.js';
+
+export const sides = ['top', 'right', 'bottom', 'left'];
+export const alignments = ['left', 'center', 'right'];
+export const verticalAlignments = ['top', 'center', 'bottom'];
+export const textDirections = ['lrTb', 'tbRl', 'btLr'];
+export const defaultCellMargins = { top: 0, right: 7.2, bottom: 0, left: 7.2 };
+
+function length(value, minimum = 0, maximum = 2400) {
+  const number = typeof value === 'number' ? value : parseFloat(value);
+  return Number.isFinite(number) ? clamp(number, minimum, maximum) : null;
+}
+
+function pixels(value, minimum = 0, maximum = 2400) {
+  const number = length(value, minimum, maximum);
+  return number === null ? '' : `${number}px`;
+}
+
+function boxMargins(data) {
+  if (typeof data !== 'string' || data === '') return null;
+  const values = data.split(',').map(value => length(value, 0, 400));
+  if (values.length !== sides.length || values.every(value => value === null)) return null;
+  return Object.fromEntries(sides.flatMap((side, index) => values[index] === null ? [] : [[side, values[index]]]));
+}
+
+function marginAttribute(dataKey, cssPrefix) {
+  const dataAttr = `data-${dataKey.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`;
+  return {
+    default: null,
+    parseHTML: element => boxMargins(element.dataset[dataKey]),
+    renderHTML: attrs => {
+      if (!attrs.cellMargins) return {};
+      const values = sides.map(side => length(attrs.cellMargins[side], 0, 400));
+      return {
+        [dataAttr]: values.join(','),
+        style: sides.flatMap((side, index) => values[index] === null ? [] : [`${cssPrefix}${side}:${values[index]}px`]).join(';'),
+      };
+    },
+  };
+}
+
+function preferredWidthAttr() {
+  return {
+    default: null,
+    parseHTML: element => {
+      const raw = element.dataset.wordPreferredWidth;
+      const match = raw?.match(/^(\d+(?:\.\d+)?)(px|%)$/);
+      return match ? { value: Number(match[1]), unit: match[2] === '%' ? 'pct' : 'px' } : null;
+    },
+    renderHTML: attrs => {
+      const value = preferredWidth(attrs.preferredWidth);
+      return value ? { 'data-word-preferred-width': value, style: `width:${value}` } : {};
+    },
+  };
+}
+
+function preferredWidth(value) {
+  if (!value || !['px', 'pct'].includes(value.unit)) return '';
+  if (value.unit === 'pct') {
+    const percent = length(value.value, 1, 100);
+    return percent === null ? '' : `${percent}%`;
+  }
+  return pixels(value.value, 12, 2400);
+}
+
+function enumAttribute(attr, dataKey, options, defaultValue = null, present = () => '') {
+  const dataAttr = `data-${dataKey.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`;
+  return {
+    default: defaultValue,
+    parseHTML: element => options.includes(element.dataset[dataKey]) ? element.dataset[dataKey] : defaultValue,
+    renderHTML: attrs => options.includes(attrs[attr]) ? { [dataAttr]: attrs[attr], style: present(attrs[attr]) } : {},
+  };
+}
+
+const flag = dataKey => ({
+  default: null,
+  parseHTML: element => element.getAttribute(dataKey) === null ? null : element.getAttribute(dataKey) === 'true',
+  renderHTML: attrs => {
+    const key = dataKey.slice('data-word-'.length).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+    return attrs[key] === null ? {} : { [dataKey]: String(Boolean(attrs[key])) };
+  },
+});
+
+const measurement = (key, dataKey, property) => ({
+  default: null,
+  parseHTML: element => length(element.getAttribute(dataKey)),
+  renderHTML: attrs => {
+    const value = pixels(attrs[key]);
+    return value ? { [dataKey]: value, style: property ? `${property}:${value}` : '' } : {};
+  },
+});
+
+function alignmentStyle(value) {
+  if (value === 'center') return 'margin-left:auto;margin-right:auto';
+  if (value === 'right') return 'margin-left:auto;margin-right:0';
+  return 'margin-right:auto';
+}
+
+function writingStyle(value) {
+  if (value === 'tbRl') return 'writing-mode:vertical-rl';
+  if (value === 'btLr') return 'writing-mode:sideways-lr';
+  return 'writing-mode:horizontal-tb';
+}
+
+function tableLayoutStyle(attrs) {
+  if (attrs.layout === 'autofit') return `table-layout:auto${attrs.preferredWidth ? '' : ';width:auto'}`;
+  return attrs.layout === 'fixed' ? 'table-layout:fixed' : '';
+}
+
+function borderStyle(edge, fallback) {
+  if (!edge || ['nil','none'].includes(edge.style)) return 'none';
+  const kind = ({ double:'double', triple:'double', dotted:'dotted', dashed:'dashed', dotDash:'dashed', dotDotDash:'dotted' })[edge.style] || 'solid';
+  const size = length(edge.size,0,96) || 4;
+  const color = /^[\da-f]{6}$/i.test(edge.color || '') ? '#'+edge.color : fallback;
+  return `${size/8}pt ${kind} ${color}`;
+}
+
+function tableBorderStyles(borders) {
+  return [
+    ...sides.map(side=>`border-${side}:${borderStyle(borders?.[side],'#000')}`),
+    `--word-table-top-border:${borderStyle(borders?.top,'#000')}`,
+    `--word-inside-horizontal:${borderStyle(borders?.insideH,'#000')}`,
+    `--word-inside-vertical:${borderStyle(borders?.insideV,'#000')}`,
+  ];
+}
+
+export const TableFormatting = Extension.create({
+  name: 'wordTableFormatting',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['table'],
+        attributes: {
+          alignment: enumAttribute('alignment', 'wordAlignment', alignments, null, alignmentStyle),
+          layout: {
+            default: null,
+            parseHTML: element => ['fixed', 'autofit'].includes(element.dataset.wordLayout) ? element.dataset.wordLayout : null,
+            renderHTML: attrs => attrs.layout ? { 'data-word-layout': attrs.layout, style: tableLayoutStyle(attrs) } : {},
+          },
+          preferredWidth: preferredWidthAttr(),
+          indent: {
+            ...measurement('indent', 'data-word-indent'),
+            parseHTML: element => length(element.dataset.wordIndent, -2400, 2400),
+            renderHTML: attrs => {
+              const value = pixels(attrs.indent, -2400, 2400);
+              return value ? { 'data-word-indent': value, style: !attrs.alignment || attrs.alignment === 'left' ? `margin-left:${value}` : '' } : {};
+            },
+          },
+          cellMargins: marginAttribute('wordTableMargins', '--word-table-padding-'),
+          nativeTable: {
+            default: false,
+            parseHTML: element => element.dataset.wordNativeTable === 'true',
+            renderHTML: attrs => attrs.nativeTable ? { 'data-word-native-table':'true',style:tableBorderStyles(attrs.wordBorders).join(';') } : {},
+          },
+          wordTableStyleId: { default:null, rendered:false },
+          wordTableLook: { default:null, rendered:false },
+          wordBorders: { default:null, rendered:false },
+          altTitle: {
+            default: '', parseHTML: element => element.dataset.wordAltTitle || '',
+            renderHTML: attrs => attrs.altTitle ? { 'data-word-alt-title': attrs.altTitle, 'aria-label': attrs.altTitle } : {},
+          },
+          altDescription: {
+            default: '', parseHTML: element => element.dataset.wordAltDescription || '',
+            renderHTML: attrs => attrs.altDescription ? { 'data-word-alt-description': attrs.altDescription, 'aria-description': attrs.altDescription } : {},
+          },
+          gridlines: {
+            default: false, parseHTML: element => element.dataset.wordGridlines === 'true',
+            renderHTML: () => ({}),
+          },
+        },
+      },
+      {
+        types: ['tableRow'],
+        attributes: {
+          rowHeight: {
+            ...measurement('rowHeight', 'data-word-row-height'),
+            renderHTML: attrs => {
+              const value = pixels(attrs.rowHeight);
+              return value ? { 'data-word-row-height':value, style:`height:${value};--word-row-height:${value}` } : {};
+            },
+          },
+          heightRule: enumAttribute('heightRule', 'wordRowHeightRule', ['atLeast', 'exact']),
+          cantSplit: flag('data-word-cant-split'),
+          repeatHeader: flag('data-word-repeat-header'),
+          wordRowAlignment: { default:null, rendered:false },
+        },
+      },
+      {
+        types: ['tableCell', 'tableHeader'],
+        attributes: {
+          verticalAlign: enumAttribute('verticalAlign', 'wordVerticalAlign', verticalAlignments, null, value => `vertical-align:${value === 'center' ? 'middle' : value}`),
+          textDirection: enumAttribute('textDirection', 'wordTextDirection', textDirections, null, writingStyle),
+          cellMargins: marginAttribute('wordCellMargins', 'padding-'),
+          wordBorders: {
+            default:null,
+            renderHTML: attrs => attrs.wordBorders ? { style:sides.filter(side=>attrs.wordBorders[side])
+              .map(side=>`border-${side}:${borderStyle(attrs.wordBorders[side],'#000')}`).join(';') } : {},
+          },
+          backgroundColor: {
+            default: null, parseHTML: element => colorIsValid(element.dataset.wordCellColor) ? element.dataset.wordCellColor : null,
+            renderHTML: attrs => colorIsValid(attrs.backgroundColor) ? { 'data-word-cell-color': attrs.backgroundColor, style: `background-color:${attrs.backgroundColor}` } : {},
+          },
+        },
+      },
+    ];
+  },
+});
+
+export class WordTableView extends TableView {
+  constructor(...args) {
+    super(...args);
+    this.present(this.node.attrs);
+  }
+
+  update(node) {
+    if (!super.update(node)) return false;
+    this.present(node.attrs);
+    return true;
+  }
+
+  present(attrs) {
+    const styles = [tableLayoutStyle(attrs), alignmentStyle(attrs.alignment)];
+    if (attrs.cellMargins) {
+      for (const side of sides) {
+        const value = pixels(attrs.cellMargins[side], 0, 400);
+        if (value) styles.push(`--word-table-padding-${side}:${value}`);
+      }
+    }
+    if (attrs.preferredWidth) styles.push(`width:${preferredWidth(attrs.preferredWidth)}`);
+    if (attrs.indent !== null && (!attrs.alignment || attrs.alignment === 'left')) styles.push(`margin-left:${pixels(attrs.indent, -2400, 2400)}`);
+    this.table.style.cssText += styles.filter(Boolean).join(';');
+    if (attrs.altTitle) this.table.setAttribute('aria-label', attrs.altTitle);
+    if (attrs.altDescription) this.table.setAttribute('aria-description', attrs.altDescription);
+    if (attrs.gridlines) this.table.classList.add('word-table-gridlines');
+    this.dom.classList.toggle('word-native-table-wrapper',attrs.nativeTable);
+    this.table.toggleAttribute('data-word-native-table',attrs.nativeTable);
+    if (attrs.nativeTable) {
+      this.table.dataset.wordNativeTable='true';
+      this.table.style.cssText += tableBorderStyles(attrs.wordBorders).join(';');
+    }
+  }
+}

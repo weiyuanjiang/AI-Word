@@ -1,0 +1,164 @@
+.backstage-nav.filed > div:first-child > button[data-action="returnEditor"] {
+  height: 45px;
+  padding-left: 13px;
+}
+
+.backstage-nav.filed button[data-action="returnEditor"] .icon { width: 23px; height: 23px; }
+.backstage-nav.filed button[data-action="returnEditor"] span { width: 1px; height: 1px; position: absolute; overflow: hidden; clip-path: inset(50%); }
+.backstage-nav.filed .rule { margin: 7px 18px; }
+
+.backstage-inner:is(.office-new-panel, .office-open-panel, .office-saveAs-panel, .office-print-panel, .office-info-panel, .office-export-panel, .office-share-panel, .office-account-panel) {
+  padding: 16px 22px 20px 40px;
+}
+
+.backstage-inner:is(.office-open-panel, .office-saveAs-panel, .office-print-panel, .office-info-panel, .office-export-panel, .office-share-panel, .office-account-panel) h1 {
+  margin: 0 0 16px;
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.office-template-search { max-width: 444px; margin: 0 0 18px; }
+.office-template-search .recent-search { width: 100%; }
+
+.office-file-split {
+  display: grid;
+  grid-template-columns: minmax(134px, 222px) minmax(0, 1fr);
+  align-items: start;
+  gap: 0;
+  min-height: 375px;
+}
+
+.office-file-places { min-height: 340px; padding: 0 13px 16px 0; border-right: 1px solid var(--line); }
+.file-place {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 7px 12px;
+  width: 100%;
+  min-height: 43px;
+  margin-bottom: 3px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+}
+
+.file-place.active { border-color: var(--line); background: var(--hover); font-weight: 600; }
+.file-place .icon { width: 25px; height: 25px; color: #185abd; }
+.file-places-rule { border-top: 1px solid var(--line); margin: 8px 7px; }
+.office-file-directory { min-width: 0; padding: 0 15px 24px 24px; }
+.office-file-directory h2 { margin: 4px 0 10px; }
+.office-file-directory > p { margin-bottom: 21px; }
+.office-file-directory .open-recent-toolbar { margin-top: 0; gap: 7px; }
+.office-file-directory .open-recent-toolbar .recent-tabs { margin-left: -7px; }
+.office-file-directory .recent-search { width: min(254px, 48%); }
+.office-file-directory .office-recent-group h3 { padding: 9px 0 4px; margin: 0; color: var(--muted); }
+.office-file-directory .recent-open { min-width: 0; max-width: 100%; }
+.office-file-directory .recent-open small { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.recent-folder-line .recent-open .icon { width: 25px; height: 25px; color: #124788; margin: 0 5px; }
+.office-recover { margin: 18px 0; }
+
+.office-save-row { display: flex; align-items: stretch; gap: 9px; }
+.office-save-inputs { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.office-save-row .office-file-action { align-self: stretch; flex: 0 0 auto; }
+.office-save-inputs :is(input, select) { min-width: 0; background: var(--ribbon); border: 1px solid #a8a8a8; padding: 5px 7px; border-radius: 2px; }
+.office-more-save { margin: 4px 0 14px; }
+
+.office-file-action {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  border: 1px solid #a8a8a8;
+  border-radius: 2px;
+  padding: 4px 8px;
+  background: var(--ribbon);
+}
+
+.office-file-action .icon { color: #185abd; }
+.office-file-path { margin: 12px 0 18px; min-width: 0; }
+.office-file-path strong { display: block; white-space: normal; font-size: 17px; }
+.office-file-path small { display: block; margin: 5px 0 8px; overflow-wrap: anywhere; color: var(--muted); }
+.office-file-path .office-file-action { margin-right: 6px; }
+
+.office-info-layout { display: grid; grid-template-columns: minmax(250px, 2fr) minmax(174px, 1fr); column-gap: 28px; }
+.office-info-commands { padding-top: 32px; }
+.office-info-props { padding-top: 35px; }
+.office-info-block { display: flex; gap: 17px; margin-bottom: 24px; align-items: start; }
+.office-info-block h2 { margin: 0 0 3px; font-size: 16px; }
+.office-info-block p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.office-info-props section { margin-bottom: 20px; }
+.office-info-props h2 { margin: 0 0 7px; font-size: 16px; font-weight: 400; }
+.office-info-props dl { display: grid; grid-template-columns: minmax(65px, 88px) minmax(0, 1fr); row-gap: 9px; }
+.office-info-props dd { margin: 0; overflow-wrap: anywhere; }
+.office-account-user { display: flex; align-items: center; gap: 12px; min-height: 50px; }
+.office-account-user .icon { width: 33px; height: 33px; }
+
+.office-file-tiles { display: flex; flex-wrap: wrap; gap: 10px; }
+.office-file-tile {
+  flex: 0 0 83px;
+  min-width: 83px;
+  min-height: 83px;
+  padding: 5px 8px;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.25;
+  background: var(--ribbon);
+  border: 1px solid #8e8e8e;
+  border-radius: 3px;
+}
+
+.office-file-tile .icon { width: 29px; height: 29px; }
+.office-file-tile strong { font-weight: 600; }
+.office-file-tile:hover { background: var(--hover); }
+
+.backstage-inner.office-print-panel { display: flex; flex-direction: column; padding-right: 6px; padding-bottom: 5px; overflow: hidden; }
+.office-print-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 282px) minmax(0, 1fr); }
+.office-print-settings { min-height: 0; overflow: auto; padding: 0 45px 10px 5px; border-right: 1px solid var(--line); }
+.office-print-start { display: flex; align-items: start; gap: 17px; margin-bottom: 12px; }
+.print-copies-label { min-width: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.print-copies-label input { width: 67px; height: 24px; }
+.office-print-settings :is(input, select) { background: var(--ribbon); border: 1px solid #999; border-radius: 3px; padding: 2px 4px; }
+.office-print-settings h2 { margin: 8px 0 4px; font-size: 14px; }
+.office-print-choice { position: relative; width: 100%; min-height: 46px; display: flex; align-items: center; gap: 8px; padding: 3px 4px; border: 1px solid #999; border-radius: 3px; background: var(--ribbon); margin-bottom: 3px; cursor: default; }
+.office-print-choice .print-glyph { flex: 0 0 29px; width: 29px; height: 28px; }
+.office-print-choice .print-chevron { flex: 0 0 12px; width: 12px; height: 11px; }
+.office-print-choice:focus-within { border-color: var(--ink); outline: 1px solid var(--ink); outline-offset: -2px; }
+.office-print-choice:hover { background: var(--hover); }
+.office-print-choice select { appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; outline: 0; color: transparent; background: transparent; }
+.office-print-choice option { color: var(--ink); background: var(--ribbon); }
+.print-choice-summary { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 4px; }
+.print-choice-summary :is([data-print-label], [data-print-description]) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.print-choice-summary small { font-size: 11px; color: var(--muted); }
+.print-range-input { min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 5px; margin-bottom: 3px; white-space: nowrap; }
+.print-range-input input { flex: 1; min-width: 0; height: 24px; }
+.print-range-input abbr { text-decoration: none; color: #185abd; }
+.print-range-input abbr .icon { width: 14px; height: 14px; }
+.print-properties { display: flex; justify-content: end; }
+.print-properties button { padding-block: 0; }
+
+.office-print-preview { overflow: hidden; min-height: 0; display: flex; flex-direction: column; padding-left: 30px; }
+.office-print-preview #backstage-preview { flex: 1; min-height: 0; align-items: start; padding: 10px; border: 0; background: var(--ribbon); }
+.office-print-preview #backstage-preview canvas { height: auto; display: block; flex: 0 0 auto; max-width: none; margin: 0 auto; box-shadow: none; outline: 1px solid #c3c3c3; }
+.office-print-footer { height: 31px; flex: 0 0 31px; display: flex; justify-content: space-between; align-items: center; gap: 9px; padding: 0 5px; }
+.office-print-footer :is(.print-page-navigation, .print-preview-zoom) { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
+.office-print-footer button { display: grid; place-items: center; padding: 2px; border-radius: 2px; }
+.office-print-footer button .icon { width: 16px; height: 16px; }
+.office-print-footer button:disabled { opacity: .34; }
+.office-print-footer #print-page-number { width: 36px; height: 22px; padding: 2px 4px; border: 1px solid #9b9b9b; border-radius: 2px; background: var(--ribbon); }
+.office-print-footer #print-page-number::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.office-print-footer #print-zoom-label { width: 34px; text-align: center; }
+.office-print-footer #print-zoom { width: min(10vw, 110px); padding: 0; margin: 0 9px; accent-color: #797979; }
+
+@media (max-width: 900px) {
+  .backstage-inner:is(.office-open-panel, .office-saveAs-panel, .office-print-panel, .office-info-panel, .office-export-panel, .office-share-panel, .office-account-panel) { padding-left: 24px; }
+  .office-print-layout { grid-template-columns: minmax(0, 244px) minmax(0, 1fr); }
+  .office-print-settings { padding-right: 15px; }
+  .office-print-preview { padding-left: 12px; }
+  .office-file-split { grid-template-columns: minmax(117px, 150px) minmax(0, 1fr); }
+  .office-file-directory { padding-left: 15px; }
+}

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
+  <title>Word</title>
+  <link rel="icon" href="./word.ico">
+</head>
+<body>
+  <div id="app">
+    <header class="titlebar" id="titlebar">
+      <span class="word-icon" role="img" aria-label="Word"></span>
+      <div id="quick-access" class="quick-access">
+        <button class="autosave" data-action="autosave" aria-pressed="false"><span>自动保存</span><span class="switch">关</span></button>
+        <button class="title-button" id="quick-new" data-action="new" title="新建 (Ctrl+N)" aria-label="新建" hidden><i data-icon="FilePlus2"></i></button>
+        <button class="title-button" id="quick-open" data-action="openFromShortcut" title="打开 (Ctrl+O)" aria-label="打开" hidden><i data-icon="FolderOpen"></i></button>
+        <button class="title-button save-icon" data-action="save" title="保存 (Ctrl+S)" aria-label="保存"><i data-icon="Save"></i></button>
+        <button class="title-button" data-action="undo" title="撤消 (Ctrl+Z)" aria-label="撤消"><i data-icon="Undo2"></i></button>
+        <button class="title-button" data-action="redo" title="恢复 (Ctrl+Y)" aria-label="恢复"><i data-icon="Redo2"></i></button>
+        <button class="title-button" id="quick-print" data-action="openBackstage" data-arg="print" title="打印预览和打印 (Ctrl+P)" aria-label="打印预览和打印" hidden><i data-icon="Printer"></i></button>
+        <span class="quick-macros" id="quick-macros"></span>
+        <button class="title-button title-menu" data-menu="quick" title="自定义快速访问工具栏" aria-label="自定义快速访问工具栏"><i data-icon="ChevronDown"></i></button>
+      </div>
+      <button class="doc-title" id="doc-title" data-action="rename" title="重命名文档">Word</button>
+      <label class="title-search" id="title-search"><i data-icon="Search"></i><input type="search" id="command-search" placeholder="搜索" autocomplete="off" aria-label="搜索 Word 命令"></label>
+      <div class="titlebar-end">
+        <button class="title-button" id="title-help" data-action="help" title="帮助" aria-label="帮助"><i data-icon="CircleHelp"></i></button>
+        <button class="avatar" data-action="account" title="帐户" aria-label="帐户"><i data-icon="CircleUserRound"></i></button>
+      </div>
+    </header>
+    <div id="workspace" hidden>
+      <div class="tab-strip">
+        <nav id="tabs" role="tablist" aria-label="功能区"></nav>
+        <div class="collaboration">
+          <button data-action="comments"><i data-icon="MessageSquare"></i>批注</button>
+          <button data-menu="editingMode"><i data-icon="Pencil"></i><span id="edit-mode-label">编辑</span><i class="chevron" data-icon="ChevronDown"></i></button>
+          <button class="share" data-menu="share"><i data-icon="Share2"></i>共享<i class="chevron" data-icon="ChevronDown"></i></button>
+        </div>
+      </div>
+      <div class="ribbon" id="ribbon" role="tabpanel" aria-label="功能区命令"></div>
+      <div class="work-area">
+        <aside id="navigation" class="navigation" aria-label="导航"></aside>
+        <div class="document-panes" id="document-panes">
+          <main id="canvas" class="canvas" aria-label="文档工作区" tabindex="-1">
+            <div class="sheet-wrap" id="sheet-wrap">
+              <div class="ruler" id="ruler" hidden></div>
+              <section class="page" id="page" aria-label="文档页面">
+                <div id="watermark" class="watermark" aria-hidden="true"></div>
+                <div class="crop-mark top-left" aria-hidden="true"></div><div class="crop-mark top-right" aria-hidden="true"></div>
+                <button class="page-header" id="page-header" data-action="header" title="编辑页眉" hidden></button>
+                <div id="editor"></div>
+                <button class="page-footer" id="page-footer" data-action="footer" title="编辑页脚" hidden></button>
+                <div id="story-edit" class="story-edit" hidden>
+                  <div class="story-boundary"><span id="story-label"></span><span id="story-linked" hidden>与上一节相同</span></div>
+                  <textarea id="story-text" rows="2" aria-label="编辑页眉或页脚" spellcheck="false"></textarea>
+                  <span id="story-page-number" class="story-page-number" hidden>1</span>
+                </div>
+              </section>
+            </div>
+            <div id="word-layout-view" class="word-layout-view" aria-label="Word 原始版式" hidden></div>
+          </main>
+          <div id="split-bar" class="split-bar" role="separator" aria-label="调整上下窗格" aria-orientation="horizontal" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" tabindex="0" hidden></div>
+          <div id="lower-canvas" class="canvas" aria-label="下方文档窗格" tabindex="-1" hidden>
+            <div id="lower-sheet-wrap" class="sheet-wrap"><section class="page" id="lower-page" aria-label="文档页面"><div id="lower-editor"></div></section></div>
+          </div>
+        </div>
+        <aside id="side-pane" class="side-pane" aria-label="任务窗格" hidden></aside>
+      </div>
+      <footer class="status-bar" aria-label="状态栏">
+        <div class="status-left">
+          <button id="page-stat" data-action="goto">第 1 页，共 1 页</button>
+          <button id="word-stat" data-action="wordCount">0 个字</button>
+          <button class="status-language" data-action="language">简体中文(中国大陆)</button>
+          <button id="status-note" class="status-note" data-action="save"></button>
+          <button id="macro-indicator" class="macro-indicator" data-action="macroStop" title="停止录制" hidden></button>
+        </div>
+        <div class="status-right">
+          <button data-action="focus" title="专注"><i data-icon="Scan"></i><span>专注</span></button>
+          <button data-action="readMode" aria-label="阅读模式" title="阅读模式"><i data-icon="BookOpen"></i></button>
+          <button data-action="printMode" class="selected" aria-label="打印布局" title="打印布局"><i data-icon="FileText"></i></button>
+          <button data-action="webMode" aria-label="Web 版式" title="Web 版式"><i data-icon="Globe"></i></button>
+          <div class="zoom-control"><button data-action="zoomOut" aria-label="缩小">−</button><input type="range" id="zoom" min="40" max="200" step="5" value="110" aria-label="缩放"><button data-action="zoomIn" aria-label="放大">+</button></div>
+          <button id="zoom-percent" data-action="zoomDialog">110%</button>
+        </div>
+      </footer>
+    </div>
+    <main id="backstage" class="backstage" aria-label="文件"></main>
+    <div id="popup" class="popup" hidden></div>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <dialog id="dialog" class="word-dialog"><form method="dialog" id="dialog-form"></form></dialog>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

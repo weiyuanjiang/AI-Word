@@ -1,0 +1,53 @@
+const installedAliases = new Map(Object.entries({
+  '楷体': 'KaiTi',
+  '楷体_gb2312': 'KaiTi',
+  'kaiti_gb2312': 'KaiTi',
+  '仿宋': 'FangSong',
+  '仿宋_gb2312': 'FangSong',
+  'fangsong_gb2312': 'FangSong',
+  '宋体': 'SimSun',
+  '新宋体': 'NSimSun',
+  '黑体': 'SimHei',
+  '等线': 'DengXian',
+  '等线 light': 'DengXian Light',
+  '微软雅黑': 'Microsoft YaHei',
+  '微软雅黑 ui': 'Microsoft YaHei UI',
+  '新細明體': 'PMingLiU',
+  '細明體': 'MingLiU',
+  '微軟正黑體': 'Microsoft JhengHei',
+}));
+
+export function wordFontCss(value) {
+  if (typeof value !== 'string' || !value.trim() || /[;{}\r\n]/.test(value)) return '';
+  const plain = value.trim().replace(/^(["'])(.*)\1$/u,'$2');
+  const alias = installedAliases.get(plain.toLowerCase());
+  return alias ? JSON.stringify(alias) : value;
+}
+
+export function wordParagraphFontCss(fonts) {
+  if (!fonts) return '';
+  return Array.from(new Set([wordFontCss(fonts.latin),wordFontCss(fonts.eastAsia)].filter(Boolean))).join(', ');
+}
+
+export function wordSelectionFont(editor) {
+  const text = editor.getAttributes('textStyle');
+  const paragraph = editor.state.selection.$from.parent.attrs;
+  return {
+    fontFamily: text.fontFamily || paragraph.wordParagraphFonts?.eastAsia || paragraph.wordParagraphFonts?.latin || null,
+    fontSize: text.fontSize || paragraph.wordParagraphFontSize || null,
+  };
+}
+
+const eastAsian = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uffef]+/gu;
+
+export function wordScriptRuns(text) {
+  const runs = [];
+  let end = 0;
+  for (const match of text.matchAll(eastAsian)) {
+    if (match.index > end) runs.push({text:text.slice(end,match.index),eastAsia:false});
+    runs.push({text:match[0],eastAsia:true});
+    end=match.index+match[0].length;
+  }
+  if (end < text.length) runs.push({text:text.slice(end),eastAsia:false});
+  return runs;
+}

@@ -1,0 +1,145 @@
+.document { isolation: isolate; }
+.document .word-object { position: relative; }
+.document > [data-page-break='column'] { break-after: column; }
+.document .word-object-anchor { display: inline-block; width: 0; height: 0; }
+.document .word-object-frame {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: var(--object-width);
+  height: var(--object-height);
+}
+.document .word-object-content {
+  display: block;
+  position: absolute;
+  width: var(--object-content-width);
+  height: var(--object-content-height);
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) rotate(var(--object-rotation, 0deg)) scale(var(--object-flip-h, 1), var(--object-flip-v, 1));
+}
+.document .word-object-content > img { display: block; max-width: none; object-fit: fill; }
+.document .word-object-natural { width: auto; height: auto; max-width: 100%; }
+.document .word-object-natural .word-object-content { position: static; width: auto; height: auto; transform: none; }
+.document .word-object-natural .word-object-content > img { max-width: 100%; }
+.document .word-object[data-word-wrap='none'] .word-object-frame {
+  position: absolute;
+  left: var(--object-x, var(--object-nominal-x, 0px));
+  top: var(--object-y, var(--object-nominal-y, 0px));
+  z-index: var(--object-stack, 1);
+}
+.document .word-object:is([data-word-wrap='square'], [data-word-wrap='tight'], [data-word-wrap='through']) .word-object-frame {
+  float: var(--object-float, var(--object-static-float, left));
+  margin-top: calc(var(--object-distance-top, 0px) + var(--object-flow-top, 0px));
+  margin-right: calc(var(--object-distance-right, 0px) + var(--object-right-indent, 0px));
+  margin-bottom: var(--object-distance-bottom, 0px);
+  margin-left: calc(var(--object-distance-left, 0px) + var(--object-left-indent, 0px));
+  z-index: var(--object-stack, 0);
+}
+.document .word-object.word-contour-positioned .word-object-frame {
+  position: absolute;
+  left: var(--object-x, var(--object-nominal-x, 0px));
+  top: var(--object-y, var(--object-nominal-y, 0px));
+  float: none;
+  margin: 0;
+  pointer-events: none;
+}
+.word-contour-target { display: none; }
+.word-contour-positioned .word-contour-target {
+  display: block;
+  position: absolute;
+  inset: 0;
+  clip-path: var(--object-contour-hit);
+  pointer-events: auto;
+}
+.document .word-contour-paragraph {
+  text-align: left !important;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.word-wrap-flow { user-select: none; pointer-events: none; }
+.word-wrap-gap { display: inline-block; height: 0; vertical-align: baseline; }
+.document tr.word-wrap-row-gap > td { border: 0; padding: 0; min-width: 0; background: transparent; }
+.document .tableWrapper:has(.word-contour-positioned[data-word-outside-cell]) { overflow: visible; }
+.word-wrap-point-editing .word-object-handles { visibility: hidden; }
+.word-wrap-point-layer { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 2210; pointer-events: none; overflow: visible; }
+.word-wrap-point-line, .word-wrap-point-hit { fill: none; stroke-linejoin: round; }
+.word-wrap-point-line { stroke: #e31924; stroke-width: 1.5px; }
+.word-wrap-point-hit { stroke: transparent; stroke-width: 12px; pointer-events: stroke; cursor: crosshair; }
+.word-wrap-point-layer [data-wrap-vertex] { fill: #111; stroke: #fff; stroke-width: 1px; pointer-events: all; cursor: move; }
+.word-wrap-point-layer [data-wrap-vertex].selected { fill: #e31924; }
+.word-wrap-point-menu { position: fixed; z-index: 2211; padding: 3px; border: 1px solid #aaa; background: #fff; box-shadow: 1px 2px 5px #0003; }
+.word-wrap-point-menu button { display: block; min-width: 104px; padding: 4px 10px; text-align: left; }
+.word-wrap-point-menu button:hover, .word-wrap-point-menu button:focus-visible { background: #e5f0ff; }
+.document .word-object[data-word-wrap='topAndBottom'] .word-object-frame {
+  display: block;
+  clear: both;
+  margin-top: calc(var(--object-distance-top, 0px) + var(--object-flow-top, 0px));
+  margin-bottom: var(--object-distance-bottom, 0px);
+  margin-left: var(--object-indent, 0px);
+}
+.document .word-object[data-object-hidden] .word-object-frame { display: none; }
+.document .word-object.ProseMirror-selectednode { outline: 0; }
+.document .word-object:is(.ProseMirror-selectednode, .word-object-selected) .word-object-frame {
+  outline: 1px solid #366cb4;
+  outline-offset: 2px;
+}
+.document[contenteditable='true'] .word-object:not([data-word-wrap='inline']) .word-object-frame { cursor: move; }
+.document.word-object-manipulating { user-select: none; }
+.word-object-handles {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--object-content-width);
+  height: var(--object-content-height);
+  box-sizing: border-box;
+  border: 1px solid #366cb4;
+  transform: translate(-50%, -50%) rotate(var(--object-rotation, 0deg));
+  pointer-events: none;
+}
+.word-object-natural .word-object-handles { width: 100%; height: 100%; }
+.document .word-object .word-object-frame:has(> .word-object-handles) { outline: 0; }
+.word-object-handles [data-word-resize] {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: 1px solid #555;
+  border-radius: 50%;
+  background: #fff;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+}
+[data-word-resize^='n'] { top: 0; }
+[data-word-resize^='s'] { top: 100%; }
+[data-word-resize$='w'] { left: 0; }
+[data-word-resize$='e'] { left: 100%; }
+[data-word-resize='n'], [data-word-resize='s'] { left: 50%; cursor: ns-resize; }
+[data-word-resize='w'], [data-word-resize='e'] { top: 50%; cursor: ew-resize; }
+[data-word-resize='nw'], [data-word-resize='se'] { cursor: nwse-resize; }
+[data-word-resize='ne'], [data-word-resize='sw'] { cursor: nesw-resize; }
+.word-object-drag-preview {
+  position: fixed;
+  box-sizing: border-box;
+  z-index: 2200;
+  border: 1px dashed #366cb4;
+  background: #366cb420;
+  pointer-events: none;
+}
+.document .word-text-box {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-align: left;
+}
+.document .word-text-box-paragraph { display: block; min-height: 1em; }
+.document .word-group-art { display: block; position: relative; width: 100%; height: 100%; }
+.document .word-group-canvas { display: block; position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; }
+.document .word-group-member { display: block; position: absolute; }
+.document .word-group-member > img { display: block; width: 100%; height: 100%; max-width: none; }

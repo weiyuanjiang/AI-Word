@@ -1,0 +1,31 @@
+.word-table-properties { width: min(500px, calc(100vw - 24px)); }
+.word-table-properties .word-table-properties-tabs {
+  display: flex;
+  gap: 2px;
+  padding-inline: 3px;
+  border-bottom: 1px solid var(--border-color, #b6b6b6);
+}
+.word-table-properties-tabs button {
+  padding: 5px 10px;
+  background: var(--panel, #f5f5f5);
+  color: inherit;
+  border: 1px solid var(--border-color, #b6b6b6);
+  border-bottom: none;
+  border-radius: 2px 2px 0 0;
+}
+.word-table-properties-tabs [aria-selected='true'] {
+  background: var(--sheet, white);
+  outline-offset: -3px;
+  transform: translateY(1px);
+}
+.word-table-properties [role='tabpanel'] { min-height: 220px; padding: 8px; }
+.word-table-properties fieldset { margin: 8px 0; min-width: 0; }
+.word-table-properties summary { cursor: pointer; text-align: right; }
+.document :is(td, th):not([data-word-cell-margins]) {
+  padding: var(--word-table-padding-top, 3pt) var(--word-table-padding-right, 5pt) var(--word-table-padding-bottom, 3pt) var(--word-table-padding-left, 5pt);
+}
+.document .word-table-gridlines :is(td, th) { outline: 1px dotted #8c8c8c; outline-offset: -2px; }
+.document [data-page-break='continuousSection'] { margin: 0; height: 0; border: none; background: none; }
+.show-marks .document [data-page-break='section']::after { content: '················ 分节符（下一页） ················'; }
+.show-marks .document [data-page-break='continuousSection'] { height: 26px; border-block: 1px solid #d4d4d4; }
+.show-marks .document [data-page-break='continuousSection']::after { content: '················ 分节符（连续） ················'; }

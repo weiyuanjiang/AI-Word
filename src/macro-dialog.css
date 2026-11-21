@@ -1,0 +1,4 @@
+.macro-dialog .macro-layout { grid-template-columns: minmax(250px, 1fr) 112px; }
+.macro-dialog .macro-label > input { width: 100%; height: 25px; }
+.macro-dialog .macro-description { min-height: 2.4em; margin: 0; }
+.macro-dialog .macro-layout .dialog-field { padding-block: 9px 4px; }

@@ -1,0 +1,59 @@
+{
+  "name": "word-electron",
+  "productName": "Word Electron",
+  "version": "0.6.2",
+  "description": "Electron word processor with a Chinese Word-style interface",
+  "author": "Word Electron",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build": "vite build --base=./",
+    "start": "npm run build && electron .",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder --win portable"
+  },
+  "build": {
+    "appId": "local.word.electron",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "win": {
+      "icon": "public/word.ico",
+      "signExecutable": false,
+      "target": "portable"
+    },
+    "artifactName": "Word-Electron-${version}-${arch}.${ext}"
+  },
+  "dependencies": {
+    "@tiptap/core": "3.35.0",
+    "@tiptap/extension-highlight": "3.35.0",
+    "@tiptap/extension-image": "3.35.0",
+    "@tiptap/extension-subscript": "3.35.0",
+    "@tiptap/extension-superscript": "3.35.0",
+    "@tiptap/extension-table": "3.35.0",
+    "@tiptap/extension-text-align": "3.35.0",
+    "@tiptap/extension-text-style": "3.35.0",
+    "@tiptap/pm": "3.35.0",
+    "@tiptap/starter-kit": "3.35.0",
+    "dompurify": "3.4.18",
+    "double-metaphone": "2.0.1",
+    "en-inflectors": "1.0.12",
+    "fflate": "0.8.3",
+    "lucide": "1.77.0",
+    "pdfjs-dist": "6.5.438",
+    "wink-lemmatizer": "3.0.4"
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.65.1",
+    "vite": "8.3.8"
+  }
+}

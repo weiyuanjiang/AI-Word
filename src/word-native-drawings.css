@@ -1,0 +1,35 @@
+.document .word-smart-art { display: block; position: relative; width: 100%; height: 100%; }
+.document .word-smart-art-canvas { display: block; position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; }
+.document .word-smart-art-shape {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow: hidden;
+  line-height: 1;
+}
+.document .word-smart-art-labels { display: flex; align-items: center; justify-content: space-evenly; gap: 4px; height: 100%; }
+.document .word-smart-art-labels > span { background: #4472c4; color: #fff; padding: 4px 7px; }
+.document .word-ole-preview { display: block; width: 100%; height: 100%; object-fit: contain; }
+.document .word-ole-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 2px;
+  font: 11px/1.15 'Segoe UI', sans-serif;
+  text-align: center;
+  overflow: hidden;
+}
+.document .word-ole-placeholder small { color: #444; }
+.document .word-ole-glyph {
+  display: block;
+  width: 18px;
+  height: 21px;
+  border: 1px solid #617d9c;
+  background: repeating-linear-gradient(0deg,#f6f8fb 0 3px,#7b9fc4 3px 4px);
+  box-shadow: inset 0 0 0 3px #f6f8fb;
+}
