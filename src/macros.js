@@ -52,13 +52,20 @@ export function createMacroTools({ state, currentEditor, isEditable, desktop, no
       shortcut:values.shortcut,pinned:Boolean(values.pinned),created:existing?.created || new Date().toISOString() };
   }
 
+  /** @brief 从打开录制对话框前的插入点开始录制正文操作。 */
   async function record() {
-    if (!isEditable() || recording || !currentEditor()) return;
+    /// 读取原编辑器及文档版本，避免模态窗口关闭时的焦点变化影响录制坐标。
+    const editor=currentEditor();
+    if (!isEditable() || recording || !editor) return;
+    const {doc,selection}=editor.state;
     const properties = await definition();
-    if (!properties || !isEditable() || !currentEditor()) return;
-    recording = { ...properties,base:currentEditor().state.selection.from,operations:[],paused:false,bytes:0,mapping:null };
+    if (!properties || !isEditable() || currentEditor()!==editor) return;
+    if (editor.state.doc!==doc) { notify('文档内容在录制窗口打开时发生变化，请重新开始录制。'); return; }
+    /// 同步恢复选区和焦点，后续的输入与录制基准位置保持一致。
+    if (!editor.state.selection.eq(selection)) editor.view.dispatch(editor.state.tr.setSelection(selection));
+    editor.view.focus();
+    recording = { ...properties,base:selection.from,operations:[],paused:false,bytes:0,mapping:null };
     refresh();
-    currentEditor().commands.focus();
   }
 
   function addOperation(operation) {
@@ -116,12 +123,18 @@ export function createMacroTools({ state, currentEditor, isEditable, desktop, no
     currentEditor()?.commands.focus();
   }
 
-  function run(id) {
+  /**
+   * @brief 在当前或宏选择窗口保存的插入点重放录制操作。
+   * @param {string} id 本地宏标识。
+   * @param {number} [position] 打开宏窗口前的正文位置。
+   */
+  function run(id,position) {
     const macro = lookup(id);
     const editor = currentEditor();
     if (!macro || !editor || !isEditable() || recording || playing) return;
     const transaction = editor.state.tr;
-    const origin = editor.state.selection.from;
+    /// 普通工具栏按钮直接使用当前正文位置，宏窗口使用其保留的插入点。
+    const origin = Number.isInteger(position)?position:editor.state.selection.from;
     let layout;
     let finalSelection;
     try {
@@ -152,7 +165,10 @@ export function createMacroTools({ state, currentEditor, isEditable, desktop, no
     notify(`宏“${macro.name}”已运行。`);
   }
 
+  /** @brief 显示宏列表并在正文对应位置执行选中的宏。 */
   async function list() {
+    /// 列表打开前记住文档和插入点，避免焦点落到窗口控件后丢失原位置。
+    const editor=currentEditor(),document=editor?.state.doc,position=editor?.state.selection.from;
     const records = state.macros;
     const project = state.open ? state.document.vbaProject : null;
     const { macros: vba, inspected } = listVbaMacros(project);
@@ -206,7 +222,11 @@ export function createMacroTools({ state, currentEditor, isEditable, desktop, no
     }
     const selected = lookup(result?.macro);
     if (!selected) return;
-    if (result.operation==='run') { run(selected.id); return; }
+    if (result.operation==='run') {
+      /// 多窗口改变文档时使用当前编辑器的新位置。
+      run(selected.id,editor===currentEditor()&&document===editor?.state.doc?position:undefined);
+      return;
+    }
     if (result.operation==='edit') {
       const values=await definition(selected);
       if (values) remember(await desktop.storeMacro({ ...selected,...values }));

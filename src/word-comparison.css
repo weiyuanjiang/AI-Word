@@ -1,0 +1,65 @@
+/** @file word-comparison.css
+ *  @brief 桌面风格的比较窗格、文件选项和结构修订显示。
+ */
+.popup[data-popup='compareMenu'] { width:197px; min-width:197px; padding:0; border-radius:4px; }
+.popup[data-popup='compareMenu'] .menu-item:has(small) { min-height:66px; gap:14px; padding:7px 12px; font-weight:600; align-items:center; }
+.popup[data-popup='compareMenu'] .menu-item:has(small) .menu-glyph { width:28px; }
+.popup[data-popup='compareMenu'] .menu-item:has(small) .menu-glyph svg { width:28px; height:28px; }
+.popup[data-popup='compareMenu'] .menu-item>span:nth-child(2) { white-space:normal; }
+.popup[data-popup='compareMenu'] .menu-item small { margin-top:3px; line-height:1.25; font-weight:400; }
+.word-dialog.word-compare-dialog { width:min(522px,calc(100vw - 24px)); background:var(--word-compare-surface,#f0f0f0); }
+body.dark .word-compare-dialog { --word-compare-surface:var(--chrome); }
+.word-dialog.word-combine-dialog { width:min(623px,calc(100vw - 24px)); }
+.word-compare-dialog .dialog-title { height:32px; background:var(--panel); padding-inline-start:7px; }
+.word-compare-dialog .dialog-title .word-compare-help { margin-left:auto; width:45px; border:0; color:var(--ink); background:transparent; }
+.word-compare-dialog .dialog-body { padding:0; }
+.word-compare-file-grid { display:grid; position:relative; grid-template-columns:repeat(2,minmax(0,1fr)); padding:5px 7px 0; min-height:114px; align-content:start; }
+.word-compare-file { padding-right:10px; line-height:1.35; }
+.word-compare-file + .word-compare-file { padding:0 0 0 10px; border-left:1px solid #dedede; }
+.word-compare-chooser { display:flex; align-items:stretch; gap:8px; margin:4px 0; }
+.word-compare-chooser select { flex:1; min-width:0; height:25px; padding:0 2px; border-radius:0; border:1px solid #b7b7b7; background:var(--paper); }
+.word-compare-chooser button,.word-compare-swap { display:grid; place-items:center; padding:0; width:24px; height:24px; border:0; background:transparent; }
+.word-compare-chooser button svg { width:16px; height:16px; }
+.word-compare-swap { position:absolute; left:50%; bottom:0; transform:translateX(-50%); }
+.word-compare-swap svg { width:15px; height:15px; color:#1473bd; }
+.word-compare-author { display:grid; grid-template-columns:max-content minmax(0,145px); align-items:center; gap:6px; }
+.word-compare-author input { width:100%; height:24px; padding:2px 4px; border:1px solid #bdbdbd; border-radius:0; }
+.word-compare-author input:disabled { background:var(--word-compare-surface,#f0f0f0); border-color:#bdbdbd #fafafa #fafafa #bdbdbd; }
+.word-compare-dialog .word-compare-actions { min-height:40px; padding:4px 7px 8px; background:transparent; }
+.word-compare-dialog .word-compare-actions button { min-width:83px; height:28px; background:var(--paper); }
+.word-compare-options { padding:0 7px 8px; }
+.word-compare-options fieldset { padding:6px 9px 10px; margin:0; border:0; border-top:1px solid var(--line); }
+.word-compare-options legend { padding:0 5px 0 0; }
+.word-compare-flags,.word-compare-display { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+.word-compare-flags .check-field { margin:0; min-height:24px; }
+.word-compare-display label { display:flex; align-items:center; gap:4px; min-height:24px; }
+.word-compare-display input { margin:0; }
+.word-combine-conflict { display:grid; gap:8px; }
+.word-compare-source { border:1px solid var(--line); margin:4px 0 8px; }
+.word-compare-source header { padding:5px 8px; background:var(--chrome); overflow-wrap:anywhere; }
+.word-compare-source-content { max-height:290px; padding:7px; background:var(--paper); overflow:auto; }
+.word-compare-source-content img { max-width:100%; height:auto; }
+
+/** @brief 合并结果的左右窗格围绕可编辑的合并稿排列。 */
+.word-combine-sources-visible:not(.horizontal-review-pane)>#side-pane { order:-1; flex-basis:min(21vw,250px); border-right:1px solid var(--line); border-left:0; }
+#comparison-sources { flex:0 0 min(27vw,360px); min-width:0; padding:6px 9px; background:var(--panel); border-left:1px solid var(--line); overflow:auto; }
+#comparison-sources .word-compare-source-content { min-height:105px; }
+
+/** @brief 附属内容用实际原文和修订值填充审阅卡及双列预览。 */
+.word-reference-preview { display:grid; gap:4px; margin:5px 0; overflow-wrap:anywhere; }
+.word-reference-preview del,.word-reference-preview ins { white-space:pre-wrap; }
+.word-reference-preview del { color:#9d2340; }
+.word-reference-preview ins { color:#185b9a; }
+.word-dialog.word-reference-dialog { width:min(620px,calc(100vw - 24px)); }
+.word-reference-versions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.word-reference-versions section { padding:6px 10px; border:1px solid var(--line); background:var(--paper); }
+.word-reference-versions h3 { margin:0; font-size:12px; }
+.word-reference-versions p { white-space:pre-wrap; overflow-wrap:anywhere; }
+
+/* 图片和复杂区块带轮廓，旧版和新版各自保留真实内容。 */
+.document [data-revision-category='image'][data-kind='delete'] .word-object,
+.document [data-word-block-revision][data-kind='delete'] { outline:1px solid #bd223c; outline-offset:1px; }
+.document [data-revision-category='image'][data-kind='insert'] .word-object,
+.document [data-word-block-revision][data-kind='insert'] { outline:1px solid #1d5eae; outline-offset:1px; }
+.review-final .document [data-kind='insert'],.review-original .document [data-kind='delete'] { outline:none; }
+.word-compare-help-text { margin:1px 5px 7px; padding:6px 8px; border:1px solid var(--line); font-size:12px; }

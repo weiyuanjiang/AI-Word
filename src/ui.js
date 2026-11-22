@@ -57,6 +57,6 @@ export function menuItems(items) {
     if (!item) return '<div class="popup-separator"></div>';
     const { label, action, arg, menu, glyph, detail, active, disabled } = item;
     return `<button type="button" class="menu-item${active ? ' active' : ''}" ${actionAttrs(action, arg, menu)} ${active!==undefined?'aria-pressed="'+Boolean(active)+'"':''} ${disabled ? 'disabled' : ''}>
-      <span class="menu-glyph">${glyph ? icon(glyph) : ''}</span><span>${h(label)}${detail ? `<small>${h(detail)}</small>` : ''}</span>${active ? icon('Check', 'menu-check') : ''}</button>`;
+      <span class="menu-glyph">${glyph ? icon(glyph) : ''}</span><span>${h(label)}${detail ? `<small>${h(detail)}</small>` : ''}</span>${menu ? icon('ChevronRight','chevron menu-submenu-arrow') : active ? icon('Check', 'menu-check') : ''}</button>`;
   }).join('');
 }

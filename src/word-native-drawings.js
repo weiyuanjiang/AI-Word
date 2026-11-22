@@ -5,15 +5,22 @@ import { worksheetPreview } from './ole-sheet-preview.js';
 import { readSmartArtDesign, smartArtPresentationMap } from './smart-art-model.js';
 import { R, all, attr, child, elements, esc, float } from './word-xml.js';
 import { objectSize, objectTransform, vmlObjectFrame, vmlStyle, wrapDrawing } from './word-objects.js';
+import { chartPreviewImage, readChartPreview } from './chart-preview.js';
+import { authoredChartPackage, readAuthoredChart } from './chart-package.js';
+import { chartExChoiceNamespace, chartExNamespace, chartExPartType, chartMapChoiceNamespace, readChartExPreview } from './chart-ex.js';
 
 const diagram = 'http://schemas.openxmlformats.org/drawingml/2006/diagram';
 const drawing = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const office = 'urn:schemas-microsoft-com:office:office';
 const wordVml = 'urn:schemas-microsoft-com:office:word';
-const relTypes = new Set(['image','oleObject','package','diagramData','diagramLayout','diagramQuickStyle','diagramColors','diagramDrawing']);
+/// 保留图表本体、样式、颜色和嵌入工作簿的关系，供文档再次保存时恢复。
+const relTypes = new Set(['image','oleObject','package','diagramData','diagramLayout','diagramQuickStyle','diagramColors','diagramDrawing',
+  'chart','chartEx','chartStyle','chartColorStyle','chartUserShapes','themeOverride']);
 const rasterTypes = new Set(['image/png','image/jpeg','image/gif','image/bmp','image/webp']);
 const themeType = 'application/vnd.openxmlformats-officedocument.theme+xml';
 const safeType = /^[a-z\d.+-]+\/[a-z\d.+_-]+$/i;
+/** @brief 校验图表附属部件所使用的关系类型 URI。 */
+const validRelationshipType = value => typeof value === 'string' && value.length <= 2048 && /^https?:\/\/[^\s<>"']+$/i.test(value);
 const relName = type => type?.split('/').at(-1);
 const serialize = node => new XMLSerializer().serializeToString(node);
 const imageSource = part => part && rasterTypes.has(part.type) ? `data:${part.type};base64,${part.data}` : '';
@@ -45,12 +52,13 @@ function relationshipAttributes(node) {
     .filter(item=>item.namespaceURI===R||(item.namespaceURI===office&&item.localName==='relid')));
 }
 
-function nativePackage(root,options) {
+function nativePackage(root,options,{ preserveRelationships = false } = {}) {
   const {parts,read,contentType,base64,normalizeTarget,readRelationships,relationshipPart,scope,warnings}=options;
   const assets=[], sourceParts=[];
   const assigned=new Map(), references=new Map();
   function reference(id,rel,owner) {
-    if (!relTypes.has(relName(rel?.type))||!rel.target) return null;
+    /// 图表允许保留有效的附属关系，以免丢弃其他版本的图表资源。
+    if (!rel?.target || !(relTypes.has(relName(rel.type)) || (preserveRelationships && validRelationshipType(rel.type)))) return null;
     if (rel.external) return {id,type:rel.type,target:rel.target,external:true};
     const source=normalizeTarget(rel.target,owner);
     if (!parts[source]) { warnings.add('部分嵌入部件无法读取'); return null; }
@@ -85,7 +93,7 @@ function nativePackage(root,options) {
       if (references.has(drawingId)) assets[ref.asset].documentDrawingId=drawingId;
     }
   }
-  return {record:{markup:serialize(root),assets,references:[...references.values()]}, sourceParts};
+  return {record:{markup:serialize(root),assets,references:[...references.values()],...(preserveRelationships?{preserveRelationships:true}:{})}, sourceParts};
 }
 
 function drawingColor(node,theme) {
@@ -135,6 +143,35 @@ export function readSmartArt(graphic,attrs,options) {
   }};
 }
 
+/**
+ * @brief 读取 Word 图表并保留其原始图表、样式和工作簿部件。
+ * @param {Element} graphic DrawingML 图形节点。
+ * @param {object} attrs 图表在页面上的尺寸和位置。
+ * @param {object} options 当前文档的包读取上下文。
+ * @returns {object|null} 编辑器图表节点，无法找到图表关系时返回空值。
+ */
+export function readNativeChart(graphic, attrs, options) {
+  /// 检查图形内容并递归收集其图表关系和依赖部件。
+  const data = child(graphic,'graphicData');
+  const chart = elements(data).find(item => item.localName === 'chart' || item.localName === 'chartEx');
+  if (!chart) return null;
+  const { record, sourceParts } = nativePackage(graphic,options,{preserveRelationships:true});
+  const reference = record.references.find(item => ['chart','chartEx'].includes(relName(item.type)));
+  if (!reference) return null;
+  /// 对常见图表生成缓存预览，原始部件不受预览过程影响。
+  const root=reference.asset==null?null:options.read(sourceParts[reference.asset]);
+  const workbook=record.assets[reference.asset]?.relations.find(item=>relName(item.type)==='package');
+  const authored=readAuthoredChart(root,options.parts[sourceParts[workbook?.asset]]);
+  const preview=authored || readChartExPreview(root) || readChartPreview(root);
+  /// 原生着色地图的地区及值已经解析，可编辑时继续保留原部件，直到用户确认修改。
+  const chartModel=authored || (preview?.type==='map'?preview:null);
+  if (!preview) options.warnings.add('部分图表的预览需在 Word 中查看');
+  const theme = options.themePart && options.parts[options.themePart];
+  return { type:'wordChart', attrs:{ ...attrs, chartModel, chartPreview:preview,
+    nativeDrawing:{ ...record, ...(theme ? { theme:options.base64(theme) } : {}) },
+  } };
+}
+
 export function readOleObject(node,options) {
   const ole=all(node,'OLEObject')[0];
   if (!ole) return null;
@@ -151,16 +188,41 @@ export function readOleObject(node,options) {
   return {type:'wordOle',attrs};
 }
 
+/**
+ * @brief 计算高级图表部件与样式资源之间的相对目标。
+ * @param {string} owner 关系所在的部件路径。
+ * @param {string} destination 关系目标部件路径。
+ * @returns {string} 符合 OPC 规则的相对目标。
+ */
+function relativePart(owner,destination) {
+  /// 去掉共同的目录部分，再用上级路径连接不同的目录。
+  const from=owner.split('/').slice(0,-1),to=destination.split('/');
+  let common=0;
+  while (common<from.length&&from[common]===to[common]) common++;
+  return '../'.repeat(from.length-common)+to.slice(common).join('/');
+}
+
 function restorePackage(record,id,writer) {
   if (!record?.markup||!Array.isArray(record.assets)||!Array.isArray(record.references)) return null;
   const markup=parseXml(record.markup);
   if (!markup||!['graphic','object','pict'].includes(markup.localName)) return null;
-  const names=record.assets.map((asset,index)=>`word/nativeObjects/object${id}/part${index+1}.${/^[a-z\d]{1,12}$/.test(asset.extension)?asset.extension:'bin'}`);
-  const target=ref=>ref.external ? ref.target : names[ref.asset] ? `/${names[ref.asset]}` : '';
+  /// ChartEx 使用 Word 原生的标准子目录和相对关系，其他绘图保留原有分配路径。
+  const advanced=record.references.some(ref=>relName(ref.type)==='chartEx');
+  const names=record.assets.map((asset,index)=>{
+    if (asset.type===chartExPartType) return `word/charts/chartEx${id}.xml`;
+    if (advanced&&asset.type==='application/vnd.ms-office.chartstyle+xml') return `word/charts/chartEx${id}-style${index+1}.xml`;
+    if (advanced&&asset.type==='application/vnd.ms-office.chartcolorstyle+xml') return `word/charts/chartEx${id}-colors${index+1}.xml`;
+    if (advanced&&asset.extension==='xlsx') return `word/embeddings/chartEx${id}-data${index+1}.xlsx`;
+    return `word/nativeObjects/object${id}/part${index+1}.${/^[a-z\d]{1,12}$/.test(asset.extension)?asset.extension:'bin'}`;
+  });
+  const target=(ref,owner='word/document.xml')=>ref.external?ref.target:
+    !names[ref.asset]?'':advanced?relativePart(owner,names[ref.asset]):`/${names[ref.asset]}`;
+  /// 原生图表保留有效的扩展关系，其他对象继续使用既有的关系白名单。
+  const permitted=ref=>relTypes.has(relName(ref.type)) || (record.preserveRelationships && validRelationshipType(ref.type));
   const documentIds=new Map();
   for (const ref of record.references) {
     const item=target(ref);
-    if (item&&relTypes.has(relName(ref.type))) documentIds.set(ref.id,writer.addRel(ref.type,item,ref.external));
+    if (item&&permitted(ref)) documentIds.set(ref.id,writer.addRel(ref.type,item,ref.external));
   }
   for (const item of relationshipAttributes(markup)) {
     if (documentIds.has(item.value)) item.value=documentIds.get(item.value);
@@ -178,8 +240,8 @@ function restorePackage(record,id,writer) {
     const name=names[index];
     writer.parts[name]=data;
     if (safeType.test(part.type||'')) writer.types.push(`<Override PartName="/${name}" ContentType="${esc(part.type)}"/>`);
-    const entries=(part.relations||[]).filter(ref=>target(ref)&&relTypes.has(relName(ref.type))).map(ref=>
-      `<Relationship Id="${esc(ref.id)}" Type="${esc(ref.type)}" Target="${esc(target(ref))}"${ref.external?' TargetMode="External"':''}/>`);
+    const entries=(part.relations||[]).filter(ref=>target(ref,name)&&permitted(ref)).map(ref=>
+      `<Relationship Id="${esc(ref.id)}" Type="${esc(ref.type)}" Target="${esc(target(ref,name))}"${ref.external?' TargetMode="External"':''}/>`);
     if (entries.length) writer.xml(writer.relationshipPart(name),`<Relationships xmlns="${writer.packageNamespace}">${entries.join('')}</Relationships>`);
   }
   return markup;
@@ -269,4 +331,66 @@ export function writeSmartArt(attrs,id,writer,inGroup=false) {
   const nonVisual=`<wpg:cNvPr id="${id}" name="${name}"${attrs.alt?` descr="${esc(attrs.alt)}"`:''}${attrs.hidden?' hidden="1"':''}/>`;
   const transform=objectTransform(attrs,size,{inGroup:true}).replaceAll('a:xfrm','wpg:xfrm');
   return `<wpg:graphicFrame xmlns:a="${drawing}">${nonVisual}<wpg:cNvFrPr/>${transform}${content}</wpg:graphicFrame>`;
+}
+
+/**
+ * @brief 将保留的原生图表及其依赖关系写回 Word 文档。
+ * @param {object} attrs 图表属性与原始包数据。
+ * @param {number} id 当前文档中的绘图编号。
+ * @param {object} writer 文档包写入上下文。
+ * @returns {string} 包含图表的 Word 绘图 XML。
+ */
+/**
+ * @brief 为旧版 Office 保存可显示的高级图表备用绘图。
+ * @param {object} attrs 当前图表属性。
+ * @param {number} id 文档中唯一的绘图序号。
+ * @param {object} writer 包写入器。
+ * @returns {string} 可置于兼容分支中的 Word 绘图标记。
+ */
+function chartImageFallback(attrs,id,writer) {
+  /// 从同一图表数据生成清晰预览，并创建标准图片关系。
+  const image=chartPreviewImage(attrs.chartModel||attrs.chartPreview);
+  if (!image?.startsWith('data:image/png;base64,')) return '';
+  const name=`media/chartEx${id}-preview.png`;
+  writer.parts[`word/${name}`]=bytes(image.slice('data:image/png;base64,'.length));
+  const relation=writer.addRel('image',name);
+  const size=objectSize(attrs),title=esc(attrs.objectName||'图表');
+  const picture='http://schemas.openxmlformats.org/drawingml/2006/picture';
+  /// 备用图片和原有图表使用相同的尺寸和文字环绕设置。
+  const content=`<a:graphic xmlns:a="${drawing}"><a:graphicData uri="${picture}"><pic:pic xmlns:pic="${picture}">
+    <pic:nvPicPr><pic:cNvPr id="${id}" name="${title}"/><pic:cNvPicPr/></pic:nvPicPr>
+    <pic:blipFill><a:blip r:embed="${relation}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+    <pic:spPr>${objectTransform(attrs,size)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
+    </pic:pic></a:graphicData></a:graphic>`;
+  return wrapDrawing(attrs,id,size,content);
+}
+
+/**
+ * @brief 保存原生绘图并为高级图表生成兼容分支。
+ * @param {object} attrs 图表位置、格式与数据。
+ * @param {number} id 图表的文档对象标识。
+ * @param {object} writer 当前 Word 包写入器。
+ * @returns {string} 图表绘图标记。
+ */
+export function writeNativeChart(attrs, id, writer) {
+  /// 优先保留原始部件，为新建或已更新的数据生成完整的图表包。
+  const record=attrs.nativeDrawing || authoredChartPackage(attrs.chartModel);
+  const graphic = restorePackage(record,id,writer);
+  if (graphic?.localName !== 'graphic') return '';
+  /// 文档尚无主题时保留原图表引用的主题颜色。
+  const theme = record.theme;
+  if (theme && !writer.parts['word/theme/theme1.xml']) writer.writeTheme(bytes(theme),themeType);
+  /// 按当前尺寸和环绕方式重新包装原始图形。
+  const drawingMarkup=wrapDrawing(attrs,id,objectSize(attrs),serialize(graphic));
+  /// 将新版图表置于兼容性分支，保留 Word 对 ChartEx 内容的识别方式。
+  if (attr(child(graphic,'graphicData'),'uri')===chartExNamespace) {
+    const fallback=chartImageFallback(attrs,id,writer);
+    /// 地图分支使用本机 Word 保存时声明的 cx4 命名空间。
+    const map=(attrs.chartModel||attrs.chartPreview)?.type==='map';
+    const prefix=map?'cx4':'cx1';
+    const namespace=map?chartMapChoiceNamespace:chartExChoiceNamespace;
+    return `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:${prefix}="${namespace}">
+      <mc:Choice Requires="${prefix}">${drawingMarkup}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`;
+  }
+  return drawingMarkup;
 }

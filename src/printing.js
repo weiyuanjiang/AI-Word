@@ -3,10 +3,13 @@ import { dimensions, effectiveMargins, escapeHtml as h, facingPages, isBookFold,
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import objectStyles from './object-layout.css?raw';
 import importedWordStyles from './word-import-layout.css?raw';
+import tableDesignStyles from './table-design.css?raw';
 import { copyObjectLayout } from './object-layout.js';
 import { copyPositionedColumnPages } from './column-layout.js';
 import { columnDefinition, noColumnBalance } from './column-settings.js';
-import { asianGridRuns, borderCss, borderForPage, characterGrid, lineGrid, numberedLines } from './page-appearance.js';
+import { asianGridRuns, borderCss, borderForPage, characterGrid, lineGrid, numberedLines, wordInlineLayoutRuns, wordSectionFlow } from './page-appearance.js';
+import { wordDesignRules } from './word-design.js';
+import { wordReviewNotes,wordReviewStoryLayout } from './word-reference-comparison.js';
 
 const quoteCss = value => `"${String(value).replace(/["\\]/g, character => `\\${character}`).replace(/\r?\n/g, '\\a ').replace(/[\u0000-\u0008\u000b-\u001f]/g, '')}"`;
 
@@ -160,7 +163,47 @@ function applyPrintColumns(element,format,balance=false) {
   element.replaceChildren(...children);
 }
 
-function printSections(editor,output,lastLayout) {
+/**
+ * @brief 为打印正文应用节方向和仅用于显示的文字装饰。
+ * @param {HTMLElement} element 该节的打印根节点。
+ * @param {object} layout 该节的页面设置。
+ * @param {string} language 当前校对语言。
+ */
+function applyPrintTextFlow(element,layout,language) {
+  /// 整张纸的有效高度决定竖排换栏位置，横排继续使用正常打印宽度。
+  element.lang=language;
+  const flow=wordSectionFlow(layout);
+  if (flow) {
+    const {top,bottom}=effectiveMargins(layout);
+    Object.assign(element.style,flow,{height:`${Math.max(10,dimensions(layout)[1]-top-bottom-1)}mm`});
+    element.classList.add('print-writing-flow');
+  }
+  if (layout.textDirection!=='lrTbV'&&(!layout.hyphens||layout.hyphenateCaps)) return;
+  /// 使用相同的字形装饰生成打印内容，不在导出的文档正文插入修饰文本。
+  const doc=element.ownerDocument;
+  const walker=doc.createTreeWalker(element,NodeFilter.SHOW_TEXT);
+  const nodes=[];
+  for (let node=walker.nextNode();node;node=walker.nextNode()) nodes.push(node);
+  for (const node of nodes) {
+    if (node.parentElement.closest('.print-watermark,.word-object,.word-print-line-label')) continue;
+    const value=node.nodeValue;
+    const runs=wordInlineLayoutRuns(value,layout).sort((a,b)=>a[0]-b[0]);
+    if (!runs.length) continue;
+    const fragment=doc.createDocumentFragment();
+    let offset=0;
+    for (const [from,to,style] of runs) {
+      const span=doc.createElement('span');
+      span.className=style;
+      span.textContent=value.slice(from,to);
+      fragment.append(value.slice(offset,from),span);
+      offset=to;
+    }
+    fragment.append(value.slice(offset));
+    node.replaceWith(fragment);
+  }
+}
+
+function printSections(editor,output,lastLayout,language) {
   const boundaries=[];
   editor.state.doc.forEach(node => {
     if (node.type.name==='pageBreak' && node.attrs.section) boundaries.push(node.attrs);
@@ -199,6 +242,7 @@ function printSections(editor,output,lastLayout) {
       section.classList.add('print-vertical-flow');
     }
     section.append(...content);
+    applyPrintTextFlow(section,layout,language);
     applyPrintColumns(section,columnFormat,sections[i].following==='continuous'&&!noColumnBalance(layout));
     applyPrintGrid(section,layout);
     applyPrintLineSpace(section,layout);
@@ -207,11 +251,23 @@ function printSections(editor,output,lastLayout) {
   return rules.join('\n');
 }
 
-export function printContent(editor, document, review, value = editor.getHTML()) {
-  const layout = document.layout;
+export function printContent(editor, document, review, value = editor.getHTML(), preferences = {}) {
+  /// 打印原始视图时使用同一份原始注释定义和文末页眉页脚。
+  const changes=document.content?.attrs?.wordReferenceChanges;
+  const layout=wordReviewStoryLayout(document.layout,changes,review,'last');
   const [width, height] = dimensions(layout);
   const { top,bottom } = effectiveMargins(layout);
   const output = new DOMParser().parseFromString(DOMPurify.sanitize(value),'text/html');
+  /// 打印使用当前视角的栅格图，移除可交互的手柄和网格数据。
+  for (const model of output.querySelectorAll('[data-word-object="wordModel3D"]')) {
+    model.removeAttribute('data-model-glb');
+    model.removeAttribute('data-native-preview');
+    model.querySelector('[data-model-orbit]')?.remove();
+  }
+  /// 显示选项可以关闭打印 Word 原生绘图，文档内容保留原样。
+  if (preferences.printDrawings===false) {
+    output.querySelectorAll('[data-word-object]:not([data-word-object="image"])').forEach(node=>node.remove());
+  }
   copyObjectLayout(editor.view.dom,output.body);
   printLineNumbers(editor,output,layout);
   const positionedColumns=copyPositionedColumnPages(editor,output.body);
@@ -234,7 +290,7 @@ export function printContent(editor, document, review, value = editor.getHTML())
   output.querySelectorAll('[data-toc]').forEach(node => {
     node.innerHTML = `<strong>目录</strong>${headings.map(heading => `<p style="margin-left:${(heading.level-1)*12}pt"><a href="#${heading.id}">${h(heading.text)}</a></p>`).join('')}`;
   });
-  const notes = document.notes.filter(note => ['footnote','endnote'].includes(note.kind));
+  const notes=wordReviewNotes(document.notes,changes,review).filter(note=>['footnote','endnote'].includes(note.kind));
   if (notes.length) {
     const section = output.createElement('section');
     section.className = 'print-notes';
@@ -247,7 +303,9 @@ export function printContent(editor, document, review, value = editor.getHTML())
     mark.textContent = layout.watermark;
     output.body.prepend(mark);
   }
-  const pages = positionedColumns?pageRules('',layout):printSections(editor,output,layout);
+  /// 语言和方向分别应用于每个节，单一节使用正文容器设置。
+  const language=preferences.language||'zh-CN';
+  const pages=positionedColumns?pageRules('',layout):printSections(editor,output,layout,language);
   const hasSections = positionedColumns||Boolean(output.body.querySelector('.print-section'));
   const columnFormat=columnDefinition(layout);
   if (!hasSections && layout.columns===1 && ['center','bottom','justify'].includes(layout.verticalAlign)) {
@@ -267,12 +325,18 @@ export function printContent(editor, document, review, value = editor.getHTML())
     applyPrintColumns(content,columnFormat);
     output.body.append(content);
   }
+  if (!hasSections||positionedColumns) {
+    const flow=output.createElement('div');
+    flow.append(...output.body.childNodes);
+    applyPrintTextFlow(flow,layout,language);
+    output.body.append(flow);
+  }
   const themedHeading = layout.theme === 'elegant' ? '#365f44' : layout.theme === 'simple' ? '#333333' : '#2f5496';
   const css = `
     ${pages}
     * { box-sizing:border-box; -webkit-print-color-adjust:exact; }
     html,body { margin:0; color:#202020; background:${layout.color}; }
-    .document { font:10.5pt/1.15 DengXian, "Microsoft YaHei", sans-serif; white-space:pre-wrap; text-align:justify; overflow-wrap:break-word; ${layout.hyphens ? 'hyphens:auto;' : ''} }
+    .document { font:11pt/1.16 DengXian, "Microsoft YaHei", sans-serif; white-space:pre-wrap; text-align:left; overflow-wrap:break-word; ${layout.hyphens ? 'hyphens:auto;' : ''} }
     .print-column-run { min-height:1px; }
     .print-column-run + .print-column-run { break-before:page; }
     .print-column-page { position:relative; box-sizing:border-box; }
@@ -284,9 +348,13 @@ export function printContent(editor, document, review, value = editor.getHTML())
     .word-print-line-flow { padding-left:var(--word-print-line-gutter); box-decoration-break:clone; }
     .word-print-line-label { position:absolute; transform:translateX(-100%); font:8pt 'Segoe UI', sans-serif; color:#555; white-space:nowrap; }
     .print-vertical-flow { display:flex; flex-direction:column; min-height:var(--print-flow-height); justify-content:var(--print-vertical); }
+    .print-writing-flow { text-align:start; }
+    .print-writing-flow > :is(p,h1,h2,h3,h4,h5,h6) { margin-block:0 8pt; margin-inline:0; }
+    .word-cjk-rotated { display:inline-block; transform:rotate(-90deg); }
+    .word-hyphenate-manual { hyphens:manual; }
     h1,h2,h3,h4,h5,h6 { margin:12pt 0 5pt; line-height:1.2; color:${themedHeading}; break-after:avoid; }
     h1 { font-size:20pt; } h2 { font-size:16pt; } h3 { font-size:14pt; } h4 { font-size:12pt; } h5 { font-size:11pt; } h6 { font-size:10.5pt; }
-    p { margin:0 0 6pt; orphans:2; widows:2; } p:empty { min-height:1.15em; }
+    p { margin:0 0 8pt; orphans:2; widows:2; } p:empty { min-height:1.16em; }
     [data-paragraph-style="title"] { font-size:28pt; } [data-paragraph-style="subtitle"] { font-size:14pt; color:#666; }
     [data-paragraph-style="caption"] { font-size:9pt; color:#595959; }
     [data-paragraph-style="quote"], blockquote { margin:8pt 20pt; font-style:italic; color:#404040; }
@@ -303,7 +371,9 @@ export function printContent(editor, document, review, value = editor.getHTML())
     .print-watermark { position:fixed; z-index:-1; top:40%; left:50%; transform:translateX(-50%) rotate(-36deg); color:#0002; font-size:50pt; white-space:nowrap; }
     ${review === 'all' ? '[data-kind="insert"] { color:#1d5eae; text-decoration:underline; } [data-kind="delete"] { color:#bd223c; text-decoration:line-through; }' : ''}
     ${objectStyles}
-    ${importedWordStyles}`;
+    ${importedWordStyles}
+    ${tableDesignStyles}
+    ${wordDesignRules(layout,'.document')}`;
   return { html: output.body.innerHTML, css };
 }
 

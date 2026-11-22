@@ -1,8 +1,8 @@
-import { clamp, dimensions, escapeHtml as h, marginPresets, paperSizes } from './model.js';
+import { clamp, dimensions, escapeHtml as h, marginPresets, paperNames, paperSizes } from './model.js';
 import { $, icon, option } from './ui.js';
 
 const previewObservers = new WeakMap();
-const printMarginNames = { normal: '正常边距', narrow: '窄边距', moderate: '适中边距', wide: '宽边距' };
+const printMarginNames = { normal: '正常边距', narrow: '窄边距', moderate: '适中边距', wide: '宽边距', mirror:'对称页边距' };
 const printRangeChoices = [
   ['all', '打印所有页', '整个文档'],
   ['current', '打印当前页面', '仅当前页'],
@@ -13,7 +13,6 @@ const printRangeChoices = [
 const sides = ['top', 'bottom', 'left', 'right'];
 const rangesHelp = '输入页码或范围，例如 1,3,5-8。';
 
-const paperNames = { A4: 'A4', A3: 'A3', A5: 'A5', Letter: '信纸', Legal: '法律专用纸', B5: 'B5' };
 const printKey = id => ({
   'print-copies': 'copies', 'print-device': 'device', 'print-range-mode': 'rangeMode', 'print-pages': 'pages',
   'print-duplex': 'duplex', 'print-collate': 'collate', 'print-pages-per-sheet': 'pagesPerSheet',
@@ -60,7 +59,7 @@ export function renderPrintPanel(state) {
         ${printChoice('print-duplex', '单双面打印', 'FileText', [['simplex', '单面打印', '仅在纸面的一侧上进行打印'], ['longEdge', '双面打印', '翻转长边上的页面'], ['shortEdge', '双面打印', '翻转短边上的页面']], printing.duplex)}
         ${printChoice('print-collate', '对照', 'Columns2', [['on', '对照', '1,2,3　1,2,3　1,2,3'], ['off', '不对照', '1,1,1　2,2,2　3,3,3']], printing.collate)}
         ${printChoice('print-orientation', '纸张方向', 'File', [['portrait', '纵向'], ['landscape', '横向']], layout.orientation, 'paperOrientation')}
-        ${printChoice('print-paper', '纸张大小', 'RectangleVertical', Object.entries(paperSizes).map(([key, [width, height]]) => [key, paperNames[key] || key, `${width / 10} 厘米 × ${height / 10} 厘米`]), layout.size, 'paperSize')}
+        ${printChoice('print-paper', '纸张大小', 'RectangleVertical', Object.entries(layout.customPaper?{...paperSizes,custom:layout.customPaper}:paperSizes).map(([key, [width, height]]) => [key, paperNames[key] || key, `${width / 10} 厘米 × ${height / 10} 厘米`]), layout.size, 'paperSize')}
         ${marginChoice(layout)}
         ${printChoice('print-pages-per-sheet', '每版打印页数', 'PanelsTopLeft', [1, 2, 4, 6, 8, 9, 16].map(value => [String(value), `每版打印 ${value} 页`]), printing.pagesPerSheet)}
         <div class="print-properties"><button type="button" class="link-button" data-action="pageSetup">页面设置</button></div>

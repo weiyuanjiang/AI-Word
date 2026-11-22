@@ -13,7 +13,8 @@ export const verticalOrigins = ['bottomMargin','insideMargin','line','margin','o
 export const horizontalAligns = ['left','center','right','inside','outside'];
 export const verticalAligns = ['top','center','bottom','inside','outside'];
 export const objectSides = ['top','right','bottom','left'];
-export const objectTypes = new Set([...groupChildTypes,'wordOle']);
+/// 图表与嵌入对象共享选择、大小和环绕布局操作。
+export const objectTypes = new Set([...groupChildTypes,'wordOle','wordChart','wordModel3D','wordInk']);
 const wrapTypes = ['square','tight','through','topAndBottom','none'];
 const wrapSides = ['bothSides','left','right','largest'];
 const pixelsPerMillimeter = 96 / 25.4;

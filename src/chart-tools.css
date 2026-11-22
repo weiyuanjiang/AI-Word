@@ -1,0 +1,189 @@
+/** @file chart-tools.css
+ *  @brief 定义插入图表窗口、分类图库和数据工作表的尺寸与交互状态。
+ */
+.word-dialog.word-chart-dialog {
+  width:min(636px,calc(100vw - 24px));
+  height:min(601px,calc(100dvh - 20px));
+  max-height:calc(100dvh - 20px);
+  min-width: 0;
+  background:var(--word-chart-dialog-surface,#f6f6f6);
+}
+body.dark .word-chart-dialog { --word-chart-dialog-surface:var(--panel); }
+.word-chart-dialog form { display:flex; flex-direction:column; height:100%; }
+.word-chart-dialog .dialog-body {
+  display:flex; flex:1; min-height:0; max-height:none; flex-direction:column; padding:0 8px 8px;
+}
+.word-chart-tab {
+  height: 31px;
+  display: flex;
+  align-items: end;
+  padding-left: 0;
+  border-bottom: 1px solid var(--word-control-light-edge);
+}
+.word-chart-tab span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  font-size: 12px;
+  padding: 0 4px;
+  border: 1px solid var(--word-control-light-edge);
+  border-bottom-color: var(--panel);
+  margin-bottom: -1px;
+}
+.word-chart-type-body {
+  display: grid;
+  grid-template-columns: minmax(96px,116px) minmax(0,1fr);
+  gap: 12px;
+  padding-top: 10px;
+  flex:1; min-height:0;
+}
+.word-chart-categories {
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  padding: 0 10px 0 9px;
+  background: var(--panel);
+}
+.word-chart-categories button {
+  display: flex;
+  min-height: 24px;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 0 3px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  text-align: left;
+}
+.word-chart-categories button > .icon { color: #185abd; }
+.word-chart-categories .word-chart-type-icon,.word-chart-categories .icon { width: 16px; height: 16px; flex: 0 0 16px; }
+.word-chart-categories button:hover { background:var(--word-control-hover); }
+.word-chart-categories button[aria-selected='true'] { background:var(--word-chart-selection,#adc6e7); }
+body.dark .word-chart-dialog { --word-chart-selection:#294562; }
+#word-chart-types { min-width: 0; display: flex; flex-direction: column; align-items: stretch; overflow: auto; }
+.word-chart-subtypes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0;
+  min-height: 56px;
+  padding: 0;
+}
+.word-chart-subtypes button {
+  padding: 3px;
+  width: 56px;
+  height: 56px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: var(--panel);
+}
+.word-chart-subtypes button:is(:hover,[aria-selected='true']) { background: var(--word-control-open); border-color: #7098c9; }
+.word-chart-dialog :is(.word-chart-categories,.word-chart-subtypes) button:focus-visible {
+  outline:1px dotted currentColor; outline-offset:-2px;
+}
+.word-chart-subtypes .word-chart-type-icon { width: 100%; height: 100%; display: block; }
+.word-chart-example { display: grid; gap: 6px; padding-top: 14px; align-content: start; }
+.word-chart-example strong { font-size: 16px; font-weight: 500; }
+.word-chart-example img { display:block; width:min(100%,226px); aspect-ratio:226/138; border:4px solid #c6d5eb; }
+.word-chart-dialog .dialog-actions { padding:6px 8px 8px; min-height:37px; background:var(--word-chart-dialog-surface,#f6f6f6); }
+.word-chart-dialog .dialog-actions button { min-width:74px; height:25px; }
+.word-chart-empty { padding: 14px 8px; color: var(--muted); }
+/** @brief 本机文件选择和格式窗格遵循图表相关控件的行间距。 */
+.word-chart-local-templates,.word-chart-workbook-choice { display:grid; align-content:start; gap:8px; padding:5px; }
+.word-chart-local-templates[hidden] { display:none; }
+.word-chart-local-templates label { display:grid; gap:4px; }
+.word-chart-local-templates button { min-height:28px; text-align:left; border:1px solid var(--line); }
+.word-chart-format-pane { padding:4px; }
+.word-chart-format-pane details { border-top:1px solid var(--line); padding-top:9px; }
+.word-chart-format-line { display:flex; align-items:center; justify-content:space-between; gap:5px; min-height:29px; }
+.word-chart-format-line:has(input[type="checkbox"]) { justify-content:flex-start; }
+.word-chart-format-line :is(select,input[type="text"]) { width:132px; }
+.word-combo-settings { margin-top: 17px; padding: 6px 0; border-top: 1px solid var(--line); }
+.word-combo-settings strong { font-weight: 500; }
+.word-combo-settings table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+.word-combo-settings :is(th,td) { padding: 4px; text-align: left; border-bottom: 1px solid var(--line); }
+.word-combo-settings select { min-width: 117px; }
+.word-chart-sheet .word-chart-total input[type='checkbox'] { appearance: auto; min-width: 0; width: 14px; height: 14px; margin: 0 auto; }
+
+/** @brief 将数据对话框组织为带 Excel 行列标记的可滚动工作表。 */
+.word-dialog.word-chart-data-dialog { width: min(560px,94vw); min-width: 0; }
+.word-chart-data-dialog .dialog-body { padding: 8px 11px; }
+.word-chart-data-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.word-chart-data-toolbar button {
+  min-height: 25px;
+  padding: 2px 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
+.word-chart-data-toolbar .icon { width: 13px; height: 13px; color: #107c41; }
+.word-chart-data-toolbar button:hover:not(:disabled) { background: var(--word-control-hover); }
+.word-chart-data-preview { overflow: auto; max-height: min(270px,45vh); border: 1px solid var(--line); }
+.word-chart-sheet { border-spacing: 0; width: 100%; font: 12px 'Segoe UI','Microsoft YaHei',sans-serif; }
+.word-chart-sheet th { background: var(--chrome); font-weight: 400; padding: 3px 5px; text-align: center; }
+.word-chart-sheet td, .word-chart-sheet th { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 0; }
+.word-chart-sheet th:first-child { min-width: 24px; }
+.word-chart-sheet thead th { position: sticky; top: 0; z-index: 1; min-height: 22px; }
+.word-chart-sheet td input {
+  display: block;
+  padding: 2px 4px;
+  width: 100%;
+  min-width: 80px;
+  height: 24px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid transparent;
+  outline: 0;
+}
+.word-chart-sheet td input:focus { border-color: #107c41; box-shadow: inset 0 0 0 1px #107c41; }
+.word-chart-sheet td input[type='number'] { text-align: right; appearance: textfield; }
+.word-chart-sheet td input::-webkit-inner-spin-button { appearance: none; }
+.word-chart-data-settings { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+.word-chart-data-settings .dialog-field:first-child { flex: 1; }
+
+/** @brief 采用 Word 所嵌入的 Excel 数据窗口、表头尺寸和原生滚动条。 */
+.word-map-data-window { position:fixed; z-index:4; top:78px; left:0; right:0; width:min(662px,calc(100vw - 18px)); height:214px; margin-inline:auto; overflow:hidden; border:1px solid #686868; border-top-color:#107c41; border-radius:8px; background:var(--panel); box-shadow:1px 4px 10px #0003; }
+.word-map-data-window > header { display:flex; align-items:center; justify-content:space-between; height:28px; padding-left:7px; color:var(--muted); background:var(--panel); font-size:12px; touch-action:none; user-select:none; }
+.word-map-data-window > header button { display:grid; place-items:center; width:24px; height:24px; padding:0; border:0; background:transparent; }
+.word-map-data-window > header button:hover { color:#fff; background:#c42b1c; }
+.word-map-data-window > header svg { width:13px; height:13px; }
+.word-map-workbook { position:relative; height:calc(100% - 28px); padding:0 5px 6px; }
+.word-map-data-window .word-chart-data-preview { height:100%; max-height:none; border:0; scrollbar-color:#969696 var(--chrome); }
+.word-map-data-window .word-chart-sheet { width:654px; table-layout:fixed; }
+.word-map-data-window .word-chart-sheet :is(input,td,th) { min-width:0; height:19px; }
+.word-map-data-window .word-chart-sheet th:first-child { width:23px; }
+.word-map-data-window .word-chart-sheet td input { padding:0 3px; font:inherit; }
+.word-map-data-window .word-map-value input { text-align:right; }
+.word-map-data-window .word-chart-data-toolbar { position:absolute; z-index:2; display:grid; gap:2px; margin:0; width:136px; padding:2px; border:1px solid var(--line); background:var(--panel); box-shadow:0 3px 6px #0003; }
+.word-map-data-window .word-chart-data-toolbar[hidden] { display:none; }
+.word-map-data-window .word-map-status { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.word-dialog.word-map-format-dialog { width:min(390px,94vw); }
+
+/** @brief 图表样式预览保持统一比例，并按功能区剩余宽度显示。 */
+.word-chart-styles-strip { display:flex; align-self:center; height:61px; max-width:min(658px,49vw); border:1px solid var(--word-control-light-edge); }
+.word-chart-styles-strip > div { display:flex; overflow:hidden; }
+.word-chart-styles-strip > button { display:grid; place-items:center; flex:0 0 18px; padding:0; border-left:1px solid var(--line); border-radius:0; }
+.word-chart-styles-strip > button .icon { width:11px; height:11px; }
+.word-chart-format-tile { display:grid; place-items:center; flex:none; width:87px; min-height:54px; padding:3px; border:1px solid transparent; border-radius:0; }
+.word-chart-format-tile:is(:hover,[aria-pressed="true"]):not(:disabled) { background:var(--word-control-open); border-color:var(--word-control-light-edge); }
+.word-chart-format-tile img { display:block; width:79px; height:auto; }
+.word-chart-format-gallery { display:grid; grid-template-columns:repeat(3,87px); gap:2px; padding:3px; }
+.word-chart-palette { display:grid; grid-template-columns:50px 115px; gap:10px; min-width:190px; }
+.word-chart-palette-colors { display:flex; gap:2px; }
+.word-chart-palette-colors i { display:block; width:12px; height:14px; }
+
+/** @brief 地图元素菜单沿用 28 像素主行、48 像素位置行和独立的格式命令。 */
+.popup.word-map-elements { width:127px; min-width:0; padding:1px; border-radius:3px; }
+.word-map-elements > .menu-item { min-height:28px; padding:2px 6px 2px 8px; font-size:12px; gap:9px; white-space:nowrap; }
+.word-map-elements .word-chart-element-icon { width:18px; height:18px; flex:none; }
+.popup[data-popup^="chartMapElement-"] { width:162px; min-width:0; padding:0; border-radius:3px; }
+.popup[data-popup="chartMapElement-labels"] { width:186px; }
+.popup[data-popup^="chartMapElement-"] > .menu-item { border-radius:0; font-size:12px; }
+.popup .word-map-element-choice { min-height:48px; gap:14px; padding:5px 11px; }
+.word-map-element-choice .word-chart-element-icon { width:32px; height:32px; flex:none; }
+.word-map-element-choice[aria-pressed="true"] { background:var(--chrome); }
+.word-map-element-choice[aria-pressed="true"]:hover { background:var(--word-control-hover); }
+.popup .word-map-element-more { min-height:29px; padding-left:35px; border-top:1px solid var(--line); white-space:nowrap; }

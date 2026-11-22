@@ -1,9 +1,12 @@
 import { Fragment } from '@tiptap/pm/model';
 import { TextSelection } from '@tiptap/pm/state';
-import { CellSelection, isInTable, selectedRect } from '@tiptap/pm/tables';
+import { CellSelection, TableMap, cellAround, isInTable, selectedRect } from '@tiptap/pm/tables';
+import { createTable } from '@tiptap/extension-table';
 import { checkbox, choice, dialog, field, prompt } from './dialogs.js';
-import { clamp, colorIsValid } from './model.js';
+import { clamp, colorIsValid, escapeHtml as h } from './model.js';
 import { defaultCellMargins, sides, textDirections, verticalAlignments } from './table-formatting.js';
+import { loadQuickTables } from './quick-table-gallery.js';
+import {nativeTableLook,tableLookFlags,wordTableStyle} from './word-table-styles.js';
 import './table-tools.css';
 
 const zoomPixels = 96 / 2.54;
@@ -15,6 +18,8 @@ const cellAlignments = [['top','顶端对齐'],['center','居中'],['bottom','�
 const heightRules = [['atLeast','最小值'],['exact','固定值']];
 const delimiters = [['tab','制表符'],['comma','逗号'],['paragraph','段落标记'],['other','其他字符']];
 const marginLabels = { top:'上', right:'右', bottom:'下', left:'左' };
+/** @brief 新建表格的内外边框使用 Word 的半磅实线。 */
+const newTableBorders=Object.fromEntries([...sides,'insideH','insideV'].map(edge=>[edge,{style:'single',size:4,color:'000000'}]));
 
 function tableContext(editor) {
   if (!editor || !isInTable(editor.state)) return null;
@@ -306,6 +311,210 @@ function cellInlineContent(editor, cell) {
   return line;
 }
 
+/**
+ * @brief 将插入表格对话框中的列宽转换成像素。
+ * @param {string} value 宽度或“自动”。
+ * @returns {number|null} 有效宽度，自动调整使用零。
+ */
+function insertColumnWidth(value) {
+  /// 支持本机 Word 中常用的厘米、毫米和英寸显示形式。
+  const input=String(value??'').trim();
+  if (!input || input==='自动') return 0;
+  const dimension=/^(\d*\.?\d+)\s*(厘米|cm|毫米|mm|英寸|in|")?$/i.exec(input);
+  if (!dimension) return null;
+  const unit=dimension[2]?.toLowerCase();
+  const width=Number(dimension[1]) * (['in','英寸','"'].includes(unit)?96:['mm','毫米'].includes(unit)?zoomPixels/10:zoomPixels);
+  return width>=8 && width<=2400 ? Math.round(width) : null;
+}
+
+/**
+ * @brief 生成具有指定自动调整方式的表格并将光标放入第一格。
+ * @param {import('@tiptap/core').Editor} editor 当前编辑器。
+ * @param {object} settings 插入尺寸和表格布局。
+ * @returns {boolean} 本次插入是否成功。
+ */
+function insertWordTable(editor,settings) {
+  /// 一次事务提交表格及宽度属性，撤销时同时移除表格和格式。
+  const rows=clamp(Math.trunc(Number(settings.rows)||1),1,100);
+  const columns=clamp(Math.trunc(Number(settings.columns)||1),1,63);
+  const fixed=settings.layout==='fixed';
+  const width=fixed ? settings.width || Math.round(editor.view.dom.clientWidth/columns) : 0;
+  const source=createTable(editor.schema,rows,columns,false);
+  const content=[];
+  source.forEach(row=>{
+    const cells=[];
+    row.forEach(cell=>cells.push(width ? cell.type.create({...cell.attrs,colwidth:[width]},cell.content) : cell));
+    content.push(row.type.create({...row.attrs,...(settings.height?{rowHeight:settings.height,heightRule:'atLeast'}:{})},cells));
+  });
+  const table=source.type.create({
+    ...source.attrs,layout:fixed?'fixed':'autofit',
+    /// 初始网格来自 Word 表格样式，之后切换图库可以替换线型和颜色。
+    nativeTable:true,wordTableStyleId:'TableGrid',wordTableLook:nativeTableLook(tableLookFlags()),
+    cellMargins:{top:0,right:7.2,bottom:0,left:7.2},
+    preferredWidth:settings.width&&fixed?{value:Math.min(2400,columns*width),unit:'px'}:settings.layout==='content'?null:{value:100,unit:'pct'},
+    indent:settings.indent??null,
+  },content);
+  const transaction=editor.state.tr.replaceSelectionWith(table);
+  if (!transaction.docChanged) return false;
+  /// 使用事务的插入范围定位新表格，兼容段落中间和现有表格内插入。
+  const range=transaction.mapping.maps.at(-1);
+  range?.forEach((_oldStart,_oldEnd,start,end)=>transaction.doc.nodesBetween(start,end,(node,pos)=>{
+    if (node!==table) return true;
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(pos+3),1));
+    return false;
+  }));
+  commit(editor,transaction);
+  return true;
+}
+
+/**
+ * @brief 显示插入表格尺寸、自动调整和记忆设置。
+ * @param {object} defaults 之前记忆的插入值。
+ * @returns {Promise<object|null>} 确认的表格参数。
+ */
+async function showInsertTable(defaults) {
+  /// 使用固定列宽选项的独立输入区，保持三个自动调整选项互斥。
+  const modes=[['fixed','固定列宽(F)'],['content','根据内容调整表格(C)'],['window','根据窗口调整表格(W)']];
+  const modeRows=modes.map(([value,label])=>`<div class="word-table-fit-row"><label><input type="radio" name="layout" value="${value}" ${value===defaults.layout?'checked':''}>${label}</label>
+    ${value==='fixed'?`<input name="width" aria-label="固定列宽" value="${h(defaults.width||'自动')}">`:''}</div>`).join('');
+  const body=`<fieldset class="office-fieldset"><legend>表格尺寸</legend>
+    ${field('列数(L)','columns',defaults.columns,{type:'number',min:1,max:63,step:1,required:true})}
+    ${field('行数(R)','rows',defaults.rows,{type:'number',min:1,max:100,step:1,required:true})}
+    </fieldset><fieldset class="office-fieldset"><legend>“自动调整”操作</legend>${modeRows}</fieldset>
+    ${checkbox('为新表格记忆此尺寸(S)','remember',Boolean(defaults.remember))}`;
+  return dialog('插入表格',body,{
+    className:'office-native-dialog word-insert-table-dialog',
+    setup(form) {
+      /// 核对宽度并使其仅在固定列宽模式下可编辑。
+      const updateWidth=()=>{
+        const width=form.elements.width;
+        width.disabled=form.elements.layout.value!=='fixed';
+        width.setCustomValidity(!width.disabled&&insertColumnWidth(width.value)===null?'请输入有效的列宽或“自动”。':'');
+      };
+      form.oninput=updateWidth;
+      updateWidth();
+      form.elements.columns.focus();
+      form.elements.columns.select();
+    },
+  });
+}
+
+/**
+ * @brief 在正文中启用矩形绘制并按拖动尺寸插入表格。
+ * @param {import('@tiptap/core').Editor} editor 当前编辑器。
+ * @param {Function} isEditable 确认编辑器仍可编辑。
+ */
+function drawTable(editor,isEditable) {
+  /// 绘制态由同一取消信号管理，方向键和后续的工具操作可正常进入编辑器。
+  const surface=editor.view.dom;
+  const page=surface.closest('.page') || surface;
+  const events=new AbortController();
+  const options={capture:true,signal:events.signal};
+  const guide=document.createElement('div');
+  guide.className='word-drawn-table-guide';
+  guide.hidden=true;
+  document.body.append(guide);
+  page.classList.add('word-draw-table');
+  let start;
+  const finish=()=>{
+    events.abort();
+    guide.remove();
+    page.classList.remove('word-draw-table');
+  };
+  document.addEventListener('keydown',event=>{
+    if (event.key!=='Escape') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    finish();
+  },options);
+  document.addEventListener('pointerdown',event=>{
+    if (!page.contains(event.target) || event.button!==0) { finish(); return; }
+    /// 记录正文坐标，并抑制拖动期间的浏览器文字选择。
+    event.preventDefault();
+    event.stopPropagation();
+    start={x:event.clientX,y:event.clientY,pointer:event.pointerId,
+      position:editor.view.posAtCoords({left:event.clientX,top:event.clientY})?.pos ?? TextSelection.atEnd(editor.state.doc).from};
+  },options);
+  document.addEventListener('pointermove',event=>{
+    if (start?.pointer!==event.pointerId) return;
+    const dx=event.clientX-start.x, dy=event.clientY-start.y;
+    guide.hidden=false;
+    Object.assign(guide.style,{left:`${start.x+Math.min(0,dx)}px`,top:`${start.y+Math.min(0,dy)}px`,width:`${Math.abs(dx)}px`,height:`${Math.abs(dy)}px`});
+  },options);
+  document.addEventListener('pointercancel',finish,options);
+  document.addEventListener('pointerup',event=>{
+    if (start?.pointer!==event.pointerId) return;
+    /// 将屏幕矩形换算回未缩放的文档坐标，并定位初始单元格。
+    finish();
+    const rect=surface.getBoundingClientRect();
+    const scale=rect.width/Math.max(1,surface.clientWidth);
+    const width=Math.round(Math.abs(event.clientX-start.x)/scale);
+    const height=Math.round(Math.abs(event.clientY-start.y)/scale);
+    if (start.position==null || width<16 || height<14 || !isEditable()) return;
+    const indent=clamp(Math.round((Math.min(event.clientX,start.x)-rect.left)/scale),0,Math.max(0,surface.clientWidth-16));
+    editor.commands.setTextSelection(start.position);
+    insertWordTable(editor,{rows:1,columns:1,layout:'fixed',width:Math.min(width,surface.clientWidth-indent),height:Math.min(2400,height),indent});
+  },options);
+}
+
+/**
+ * @brief 使用橡皮擦模式在表格中移除外侧边框或合并相邻单元格。
+ * @param {import('@tiptap/core').Editor} editor 当前编辑器。
+ * @param {Function} enabled 仍在编辑器及表布局选项卡时为真。
+ */
+function eraseTableBorder(editor,enabled) {
+  const canvas=editor.view.dom;
+  const controller=new AbortController();
+  const options={capture:true,signal:controller.signal};
+  canvas.classList.add('word-table-eraser');
+
+  /** @brief 结束当前橡皮擦操作并恢复常规指针。 */
+  function finish() {
+    /// 使用同一取消信号终止所有监听器。
+    controller.abort();
+    canvas.classList.remove('word-table-eraser');
+  }
+
+  document.addEventListener('keydown',event=>{
+    if(event.key!=='Escape') return;
+    /// 退出专用工具时，避免 Escape 落到正文选择处理。
+    event.preventDefault();
+    finish();
+  },options);
+  document.addEventListener('pointerdown',event=>{
+    if(event.button!==0 || !enabled() || !canvas.contains(event.target)) { finish(); return; }
+    const cell=event.target.closest('td,th');
+    if(!cell) { finish(); return; }
+    const position=cellAround(editor.state.doc.resolve(editor.view.posAtDOM(cell,0)));
+    if(!position) return;
+    /// 从指针最近的边界找到同一张表格内的逻辑邻居。
+    const bounds=cell.getBoundingClientRect();
+    const edges=[['left',Math.abs(event.clientX-bounds.left)],['right',Math.abs(event.clientX-bounds.right)],
+      ['top',Math.abs(event.clientY-bounds.top)],['bottom',Math.abs(event.clientY-bounds.bottom)]];
+    const [edge,distance]=edges.sort((a,b)=>a[1]-b[1])[0];
+    if(distance>8) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const map=TableMap.get(position.node(-1));
+    const start=position.start(-1);
+    const offset=position.pos-start;
+    const adjacent=map.nextCell(offset,edge==='left'||edge==='right'?'horiz':'vert',edge==='left'||edge==='top'?-1:1);
+    if(adjacent==null) {
+      /// 外边框以 nil 明确覆盖表格样式，重新打开仍保持擦除。
+      const node=position.nodeAfter;
+      const wordBorders={...node.attrs.wordBorders,[edge]:{style:'nil'}};
+      commit(editor,editor.state.tr.setNodeMarkup(position.pos,undefined,{...node.attrs,wordBorders}));
+      return;
+    }
+    /// 合并命令保留单元格文本并处理跨度，非法选区保持原表格。
+    const selection=CellSelection.create(editor.state.doc,position.pos,start+adjacent);
+    const transaction=editor.state.tr.setSelection(selection);
+    if(!editor.can().chain().command(({tr})=>{tr.setSelection(selection);return true;}).mergeCells().run()) return;
+    commit(editor,transaction,false);
+    editor.commands.mergeCells();
+  },options);
+}
+
 export function tableActions(app) {
   const getEditor = () => app.isEditable() ? app.editor : null;
   const inTable = action => (...args) => {
@@ -330,17 +539,41 @@ export function tableActions(app) {
   });
 
   return {
+    /** @brief 网格选择使用与尺寸对话框相同的固定列宽插入逻辑。 */
+    insertGrid: value => {
+      const editor=getEditor();
+      if (!editor) return;
+      const [rows,columns]=String(value).split(',').map(Number);
+      insertWordTable(editor,{rows,columns,layout:'fixed'});
+    },
     tableDialog: async () => {
       const editor = getEditor();
       if (!editor) return;
-      const context = tableContext(editor);
-      if (context) return tableProperties(editor,context);
-      const result = await dialog('插入表格',field('列数','columns',3,{...sizeInput,min:1,max:63,step:1})+field('行数','rows',2,{...sizeInput,min:1,max:100,step:1})+
-        field('“自动调整”操作','layout','window',{options:[['fixed','固定列宽'],['content','根据内容调整表格'],['window','根据窗口调整表格']]}));
-      if (!result) return;
-      editor.chain().focus().insertTable({rows:clamp(Number(result.rows)||1,1,100),cols:clamp(Number(result.columns)||1,1,63),withHeaderRow:false}).run();
-      const inserted = tableContext(editor);
-      if (inserted) tableDefaultWidth(editor,inserted,result.layout);
+      /// 对话框的参数可以为后续新表格记忆，修改现有表格时使用独立属性命令。
+      const result=await showInsertTable(app.state.prefs.insertTableDefaults || {rows:2,columns:5,layout:'fixed'});
+      if (!result || getEditor()!==editor) return;
+      if (!insertWordTable(editor,{...result,width:insertColumnWidth(result.width)})) return;
+      app.state.prefs.insertTableDefaults=result.remember ? {...result,remember:true} : null;
+      app.persistPreferences();
+    },
+    tableProperties: inTable(tableProperties),
+    drawTable: () => {
+      /// 绘制仅在可编辑视图中启用。
+      const editor=getEditor();
+      if (editor) drawTable(editor,()=>getEditor()===editor);
+    },
+    /** @brief 在表布局中启用实体边框橡皮擦。 */
+    eraseTableBorder: inTable(editor=>{
+      /// 在切换窗格或文档后停止操作现有表格。
+      eraseTableBorder(editor,()=>getEditor()===editor&&app.state.tab==='table');
+    }),
+    quickTable: async name => {
+      /// 插入模板的实际段落和表格，保留表格合并与内置示例文字。
+      const editor=getEditor();
+      if (!editor) return;
+      const templates=await loadQuickTables();
+      const blocks=templates.get(name);
+      if (blocks?.length && getEditor()===editor) editor.chain().focus().insertContent(blocks).run();
     },
     selectTable: inTable(chooseCells),
     splitTable: inTable(splitAtRow),
@@ -368,6 +601,24 @@ export function tableActions(app) {
       const transaction = editor.state.tr;
       updateRows(transaction,context,()=>({repeatHeader:repeat}),0,last);
       commit(editor,transaction);
+    }),
+    /** @brief 应用功能区选中的表格样式，并保留直接设置的单元格格式。 */
+    tableStyle:inTable((_editor,context,id)=>{
+      /// 兼容之前创建的默认实线表格，将原来的默认线条交给新样式。
+      const style=wordTableStyle({wordTableStyleId:id}),attrs=context.table.attrs;
+      if (!style) return;
+      const legacyGrid=!attrs.wordTableStyleId&&Object.entries(newTableBorders).every(([side,edge])=>{
+        const existing=attrs.wordBorders?.[side];
+        return existing?.style===edge.style&&existing.size===edge.size&&existing.color===edge.color;
+      });
+      updateTable({nativeTable:true,wordTableStyleId:style.id,wordTableStyleName:style.name,
+        wordTableLook:attrs.wordTableLook||nativeTableLook(tableLookFlags()),wordBorders:legacyGrid?null:attrs.wordBorders});
+    }),
+    /** @brief 切换标题、汇总、首末列或镶边选项。 */
+    tableLook:inTable((_editor,context,key)=>{
+      /// 样式条件和打印时重复标题行分别保存。
+      const flags=tableLookFlags(context.table.attrs.wordTableLook);
+      if (Object.hasOwn(flags,key)) updateTable({wordTableLook:nativeTableLook({...flags,[key]:!flags[key]})});
     }),
     tableCellAlign: inTable((editor,context,value)=>prioritizeCells(editor,context,...String(value).split('-'))),
     tableTextDirection: inTable((editor,context,arg)=>{

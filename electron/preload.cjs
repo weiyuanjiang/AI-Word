@@ -8,6 +8,18 @@ contextBridge.exposeInMainWorld('desktop', {
   documentNumber: () => invoke('app:document-number'),
   titleTheme: dark => invoke('app:title-theme',dark),
   preferences: value => invoke('app:preferences', value),
+  /** @brief 使用系统目录选择器设置默认文件位置。 */
+  chooseFolder: directory => invoke('app:choose-folder',directory),
+  /** @brief 读取信任中心策略、版本和当前记录摘要。 */
+  trustSettings: () => invoke('app:trust-settings'),
+  /** @brief 保存设置窗口已确认的策略更改。 */
+  updateTrustSettings: change => invoke('app:trust-update',change),
+  /** @brief 在主进程重新核实文件后启用编辑。 */
+  enableTrustEditing: () => invoke('document:trust-editing'),
+  /** @brief 同步其他文档窗口已经应用的信任中心策略。 */
+  onTrustSettings: handler => listen('app:trust',handler),
+  /** @brief 异步读取供字体下拉列表使用的本机字体名称。 */
+  installedFonts: () => invoke('app:fonts'),
   storeMacro: macro => invoke('app:store-macro',macro),
   removeMacro: id => invoke('app:remove-macro',id),
   onMacroList: handler => listen('app:macro-list',handler),
@@ -34,6 +46,10 @@ contextBridge.exposeInMainWorld('desktop', {
   focusOpen: filename => invoke('document:focus-open',filename),
   onDocumentChange: handler => listen('document:changed',handler),
   open: directory => invoke('document:open',directory),
+  /** @brief 保存用户选择导出的本地界面配置。 */
+  exportUiPreferences:value=>invoke('app:export-ui-preferences',value),
+  /** @brief 从比较对话框选择原文档或修订文档。 */
+  comparisonFile: role => invoke('document:comparison-file',role),
   openRecent: path => invoke('document:recent', path),
   openStartup: () => invoke('document:startup'),
   openDrop: file => invoke('document:drop', webUtils.getPathForFile(file)),
@@ -51,8 +67,16 @@ contextBridge.exposeInMainWorld('desktop', {
   latestDraft: () => invoke('document:latest-draft'),
   resolvedDraft: id => invoke('document:resolved-draft',id),
   rename: title => invoke('document:rename',title),
+  /** @brief 请求系统显示当前本地文件的位置。 */
+  showFileLocation:()=>invoke('document:show-location'),
+  /** @brief 通过本地文件选择器读取主题。 */
+  pickDesignTheme:()=>invoke('document:pick-theme'),
+  /** @brief 保存从当前文档导出的本地主题或样式资源。 */
+  saveDesignFile:(kind,title,bytes)=>invoke('document:save-design',kind,title,bytes),
   confirm: title => invoke('document:confirm', title),
   image: () => invoke('document:image'),
+  /** @brief 打开系统模型选择器并读取所选的本地模型。 */
+  model3D: () => invoke('document:model-3d'),
   screenshotSources: () => invoke('document:screenshot-sources'),
   screenshot: id => invoke('document:screenshot',id),
   csv: () => invoke('document:csv'),

@@ -1,0 +1,76 @@
+/** @file word-model-tools.css
+ *  @brief 三维模型旋转手柄、视图库和精确角度设置的界面样式。
+ */
+
+/* 模型的浮动外框由公共对象组件布局，预览只占据外框内部。 */
+.word-model-drag-preview { display:block; position:absolute; inset:0; width:100%; height:100%; visibility:hidden; pointer-events:none; }
+.word-model-drag-preview.ready { visibility:visible; }
+.word-model-reflected { display:block; position:absolute; inset-inline-start:0; width:100%; height:100%; transform:scaleY(-1); pointer-events:none; }
+.word-model-surface[style*="--word-model-bevel"]::after { content:''; position:absolute; inset:0; pointer-events:none;
+  box-shadow:inset var(--word-model-bevel) var(--word-model-bevel) var(--word-model-bevel) #fff8,
+    inset calc(var(--word-model-bevel) * -1) calc(var(--word-model-bevel) * -1) var(--word-model-bevel) #2734478c; }
+.word-model-surface:has(.word-model-drag-preview.ready) .word-model-poster { visibility:hidden; }
+.word-model-empty { display:grid; width:100%; height:100%; place-items:center; color:var(--muted); }
+.word-model-orbit { display:none; position:absolute; top:50%; left:50%; z-index:2; transform:translate(-50%,-50%);
+  width:48px; height:48px; padding:0; border:1px solid #fff; border-radius:50%; background:#555c; color:#fff; cursor:grab; touch-action:none; }
+.word-model-orbit svg { width:100%; height:100%; }
+.word-model-orbit:active { cursor:grabbing; }
+.ProseMirror[contenteditable='true'] .ProseMirror-selectednode .word-model-orbit { display:grid; place-items:center; }
+.model-pan-zoom .ProseMirror-selectednode .word-model-surface { cursor:move; touch-action:none; }
+
+/* 模型来源和重置菜单与功能区的分割按钮端对齐。 */
+.popup[data-popup='modelSources'] { min-width:155px; }
+.popup[data-popup='modelReset'] { min-width:174px; }
+.word-model-views-strip,.word-model-views-strip>div { display:flex; align-items:stretch; }
+.word-model-views-strip { height:61px; border:1px solid #c3c3c3; border-radius:3px; overflow:hidden; }
+.word-model-views-strip>button { width:24px; padding:0; border:0; border-left:1px solid var(--line); border-radius:0; background:var(--panel); }
+.word-model-views-strip>button svg { width:10px; height:10px; }
+.word-model-adjust .r-split-large { width:48px; }
+.word-model-adjust .r-split-large:has([data-action='resetModel3D']) { width:55px; }
+.word-model-ribbon-views .word-model-views-strip { margin-top:7px; }
+/** @brief 视图库以原生单元格和高 DPI 采样尺寸绘制，展开时对齐胶片条。 */
+.popup[data-popup='modelViews'] { padding:0; border-color:#575757; border-radius:3px; min-width:460px; }
+.word-model-view-grid { display:grid; grid-template-columns:repeat(6,72px); padding:0 26px 14px 0; }
+.word-model-view { display:grid; place-items:center; border:1px solid transparent; border-radius:0; min-width:0;
+  width:72px; height:56px; padding:2px; background:transparent; }
+.word-model-view img { width:48px; height:48px; object-fit:contain; }
+.word-model-view svg { width:26px; height:26px; color:#2573a7; }
+.word-model-view:hover,.word-model-view[aria-pressed='true'] { border-color:var(--line); background:var(--hover); }
+.word-model-view-grid .word-model-view[aria-pressed='true'] { border-color:#6e6e6e; background:var(--panel); }
+.word-model-views-strip .word-model-view { height:59px; }
+.word-model-ribbon-size { display:flex; align-items:center; gap:3px; min-height:24px; white-space:nowrap; }
+.word-model-ribbon-size svg { width:16px; height:16px; }
+.word-model-ribbon-size input { width:55px; text-align:right; }
+
+/* 在同一窗格内按各自范围调节角度与摄影机。 */
+.side-pane:has(.word-model-format-tools) { flex-basis:286px; padding-inline:10px; }
+.word-model-format-tools { display:flex; flex:0 0 45px; align-items:flex-start; gap:6px; padding:0 1px 12px; border-bottom:1px solid var(--line); }
+.word-model-format-icon { display:grid; place-items:center; position:relative; width:31px; height:31px; padding:3px;
+  color:#6b6b6b; background:transparent; border:1px solid transparent; border-radius:4px; }
+.word-model-format-icon[aria-selected='true'] { color:#285f86; border-color:#9b9b9b; background:var(--chrome); }
+.word-model-format-icon[aria-selected='true']::after { content:''; position:absolute; bottom:-20px; left:10px; width:10px; height:10px;
+  transform:rotate(45deg); border:1px solid var(--line); border-right:0; border-bottom:0; background:var(--panel); }
+.word-model-format-tools .word-model-format-icon svg { width:23px; height:23px; }
+.word-model-settings { padding:6px 5px 7px; }
+.word-model-settings summary { cursor:pointer; font-weight:600; margin-bottom:0; }
+.word-model-settings[open] summary { margin-bottom:6px; }
+.word-model-field,.word-model-preset,.word-model-angle-row { display:flex; align-items:center; gap:4px; margin:4px 0; }
+.word-model-field span,.word-model-preset span { width:65px; }
+.word-model-field input { width:101px; height:24px; text-align:left; padding:0 4px; }
+.word-model-angle-row input::-webkit-inner-spin-button { opacity:1; }
+.word-model-preset { justify-content:space-between; }
+.word-model-angle-row button,.word-model-preset button { display:inline-flex; align-items:center; gap:2px; height:25px; padding:1px 2px;
+  border:1px solid #bdbdbd; background:var(--panel); border-radius:3px; }
+.word-model-settings button svg { width:19px; height:19px; }
+.word-model-preset button svg+svg { width:9px; }
+.word-model-settings>div,.word-model-settings>label,.word-model-settings>button { margin-left:15px; }
+.word-model-camera-group { margin-top:9px; }
+.word-model-fit-option { display:flex; align-items:center; gap:4px; margin-block:6px; white-space:nowrap; }
+.word-model-fit-option input { width:13px; height:13px; margin:0; accent-color:#0078d4; }
+.word-model-fit { margin-top:6px; min-width:55px; padding:2px 5px; border:1px solid #bdbdbd; }
+.word-model-style-choice { display:flex; align-items:center; gap:5px; min-height:24px; }
+.word-model-style-choice input { margin:0; accent-color:#0078d4; }
+.word-model-textbox .word-model-field span { width:116px; }
+.word-model-textbox .word-model-field select { width:100px; }
+.word-dialog.word-model-progress { width:338px; }
+.word-model-progress progress { display:block; width:100%; }

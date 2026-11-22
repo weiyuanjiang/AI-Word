@@ -1,0 +1,75 @@
+/** @file table-design.css
+ *  @brief 表设计功能区、样式图库和条件表格版式。
+ */
+
+/** @brief 复选框按各三行的两列排布，使用紧凑的 Office 字号与控件。 */
+.word-table-look { display:grid; grid-template-rows:repeat(3,24px); grid-auto-flow:column; column-gap:7px; }
+.word-table-look label { display:flex; align-items:center; gap:4px; white-space:nowrap; font-size:12px; }
+.word-table-look input { width:13px; height:13px; margin:0; }
+
+/** @brief 表格样式在胶片条中展示七种相邻方案，支持横向剩余空间。 */
+.word-table-style-strip { display:flex; min-width:144px; max-width:min(525px,50vw); align-items:stretch; height:61px; border:1px solid var(--word-control-light-edge); }
+.word-table-style-strip > div { display:flex; align-items:stretch; overflow:hidden; }
+.word-table-style-strip > button { display:grid; place-items:center; padding:0; width:20px; flex:none; border-left:1px solid var(--line); border-radius:0; }
+.word-table-style-strip > button .icon { width:10px; height:10px; }
+.word-table-style-tile { display:grid; place-items:center; width:72px; min-height:56px; padding:4px; border:1px solid transparent; border-radius:1px; flex:none; }
+.word-table-style-tile:is(:hover,:focus-visible,[aria-pressed="true"]):not(:disabled) { outline:0; border-color:var(--word-control-edge); background:var(--word-control-open); }
+.word-table-style-preview { display:block; width:62px; height:42px; }
+
+/** @brief 展开图库采用分组表头、七列缩略图和底部清除命令。 */
+.popup[data-popup="tableStyles"] { width:min(534px,calc(100vw - 14px)); max-width:none; min-width:0; padding:1px; border-radius:3px; }
+.word-table-style-groups { max-height:min(448px,63vh); overflow:auto; }
+.word-table-style-groups section + section { border-top:1px solid var(--line); }
+.word-table-style-groups .popup-title { padding:6px 10px 2px; font-size:12px; }
+.word-table-style-tiles { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); }
+.word-table-style-tiles .word-table-style-tile { width:100%; min-width:0; }
+.word-table-style-tiles .word-table-style-preview { width:min(100%,62px); }
+.popup[data-popup="tableStyles"] > .menu-item { border-top:1px solid var(--line); font-size:12px; }
+
+/** @brief 样式条件仅作用于当前表格的直系行和单元格，正文格式可在其上直接覆盖。 */
+.document table[data-word-table-style] {
+  --word-styled-cell-fill:initial;
+  --word-styled-cell-text:initial;
+  --word-styled-cell-weight:initial;
+}
+.document table[data-word-table-style] > :is(tbody,thead,tfoot) > tr > :is(td,th) {
+  background-color:var(--word-styled-cell-fill,transparent);
+  color:var(--word-styled-cell-text,inherit);
+  font-weight:var(--word-styled-cell-weight,inherit);
+}
+.document table[data-word-table-look~="bandV"] > :is(tbody,thead,tfoot) > tr > :is(td,th):nth-child(odd) {
+  --word-styled-cell-fill:var(--word-style-banded);
+}
+.document table[data-word-table-look~="bandV"][data-word-table-look~="firstColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):nth-child(odd) {
+  --word-styled-cell-fill:transparent;
+}
+.document table[data-word-table-look~="bandV"][data-word-table-look~="firstColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):nth-child(even) {
+  --word-styled-cell-fill:var(--word-style-banded);
+}
+.document table[data-word-table-look~="bandH"] > tbody > tr:where(:nth-child(odd of :not(.word-table-page-gap,.word-table-repeat-row))) > :is(td,th),
+.document table[data-word-table-look~="bandH"][data-word-table-look~="firstRow"]:where(:not(:has(> thead))) > tbody > tr:where(:nth-child(even of :not(.word-table-page-gap,.word-table-repeat-row))) > :is(td,th) {
+  --word-styled-cell-fill:var(--word-style-banded);
+}
+.document table[data-word-table-look~="bandH"][data-word-table-look~="firstRow"]:where(:not(:has(> thead))) > tbody > tr:where(:nth-child(odd of :not(.word-table-page-gap,.word-table-repeat-row))) > :is(td,th) {
+  --word-styled-cell-fill:transparent;
+}
+.document table[data-word-table-look~="firstColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):first-child {
+  --word-styled-cell-weight:var(--word-style-weight,inherit);
+}
+.document table[data-word-table-first-fill][data-word-table-look~="firstColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):first-child {
+  --word-styled-cell-fill:var(--word-style-first);
+}
+.document table[data-word-table-look~="lastColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):last-child {
+  --word-styled-cell-weight:var(--word-style-weight,inherit);
+}
+.document table[data-word-table-look~="lastRow"] > :is(tbody,tfoot):last-child > tr:last-child > :is(td,th) {
+  --word-styled-cell-weight:var(--word-style-weight,inherit);
+  border-top:var(--word-style-total-border,none);
+}
+.document table[data-word-table-style][data-word-table-look~="firstRow"] > thead > tr:first-child > :is(td,th),
+.document table[data-word-table-style][data-word-table-look~="firstRow"]:not(:has(> thead)) > tbody:first-of-type > tr:first-child > :is(td,th),
+.document table[data-word-table-style][data-word-table-look~="firstRow"] > tbody > tr.word-table-repeat-row > :is(td,th) {
+  --word-styled-cell-fill:var(--word-style-header);
+  --word-styled-cell-text:var(--word-style-header-text);
+  --word-styled-cell-weight:var(--word-style-weight,inherit);
+}

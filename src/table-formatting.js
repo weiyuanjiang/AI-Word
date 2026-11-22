@@ -1,6 +1,8 @@
 import { Extension } from '@tiptap/core';
 import { TableView } from '@tiptap/extension-table';
 import { clamp, colorIsValid } from './model.js';
+import { nativeTableLook, tableLookOptions, tableStylePresentation, wordTableStyle } from './word-table-styles.js';
+import { blockRevisionHTML } from './word-comparison-state.js';
 
 export const sides = ['top', 'right', 'bottom', 'left'];
 export const alignments = ['left', 'center', 'right'];
@@ -117,12 +119,20 @@ function borderStyle(edge, fallback) {
   return `${size/8}pt ${kind} ${color}`;
 }
 
-function tableBorderStyles(borders) {
+/**
+ * @brief 将手工边框写入表格，未设置的边缘使用当前表格样式。
+ * @param {object} borders 表格的直接线型设置。
+ * @param {boolean} [styled=false] 表格是否有可识别的样式。
+ * @returns {string[]} 表格和单元格共享的边框声明。
+ */
+function tableBorderStyles(borders,styled=false) {
+  /// 表格外框和单元格内框共用同一边缘查找方式。
+  const edge=side=>styled&&!borders?.[side]?`var(--word-style-border-${side},none)`:borderStyle(borders?.[side],'#000');
   return [
-    ...sides.map(side=>`border-${side}:${borderStyle(borders?.[side],'#000')}`),
-    `--word-table-top-border:${borderStyle(borders?.top,'#000')}`,
-    `--word-inside-horizontal:${borderStyle(borders?.insideH,'#000')}`,
-    `--word-inside-vertical:${borderStyle(borders?.insideV,'#000')}`,
+    ...sides.map(side=>`border-${side}:${edge(side)}`),
+    `--word-table-top-border:${edge('top')}`,
+    `--word-inside-horizontal:${edge('insideH')}`,
+    `--word-inside-vertical:${edge('insideV')}`,
   ];
 }
 
@@ -152,10 +162,20 @@ export const TableFormatting = Extension.create({
           nativeTable: {
             default: false,
             parseHTML: element => element.dataset.wordNativeTable === 'true',
-            renderHTML: attrs => attrs.nativeTable ? { 'data-word-native-table':'true',style:tableBorderStyles(attrs.wordBorders).join(';') } : {},
+            renderHTML: attrs => attrs.nativeTable ? { 'data-word-native-table':'true',style:tableBorderStyles(attrs.wordBorders,Boolean(wordTableStyle(attrs))).join(';') } : {},
           },
-          wordTableStyleId: { default:null, rendered:false },
-          wordTableLook: { default:null, rendered:false },
+          /** @brief 将样式及条件同步到复制粘贴和打印使用的 HTML。 */
+          wordTableStyleId: {
+            default:null,
+            parseHTML:element=>element.dataset.wordTableStyle||null,
+            renderHTML:tableStylePresentation,
+          },
+          wordTableStyleName: { default:null, rendered:false },
+          wordTableLook: {
+            default:null,rendered:false,
+            parseHTML:element=>element.hasAttribute('data-word-table-look')?nativeTableLook(Object.fromEntries(
+              tableLookOptions.map(([key])=>[key,element.dataset.wordTableLook.split(' ').includes(key)]))):null,
+          },
           wordBorders: { default:null, rendered:false },
           altTitle: {
             default: '', parseHTML: element => element.dataset.wordAltTitle || '',
@@ -221,7 +241,17 @@ export class WordTableView extends TableView {
   }
 
   present(attrs) {
+    /// 实时表格的外框参与原始状态、最终状态和审阅标记的筛选。
+    const revision=blockRevisionHTML(attrs.wordBlockRevision);
+    for (const key of ['data-word-block-revision','data-revision','data-kind','data-revision-category','data-revision-author']) {
+      if (revision[key]) this.dom.setAttribute(key,revision[key]);
+      else this.dom.removeAttribute(key);
+    }
     const styles = [tableLayoutStyle(attrs), alignmentStyle(attrs.alignment)];
+    /// 选区中的真实表格与打印 HTML 共享样式属性及主题变量。
+    const design=tableStylePresentation(attrs);
+    if (design.style) styles.push(design.style);
+    for (const [key,value] of Object.entries(design)) if (key!=='style') this.table.setAttribute(key,value);
     if (attrs.cellMargins) {
       for (const side of sides) {
         const value = pixels(attrs.cellMargins[side], 0, 400);
@@ -233,12 +263,12 @@ export class WordTableView extends TableView {
     this.table.style.cssText += styles.filter(Boolean).join(';');
     if (attrs.altTitle) this.table.setAttribute('aria-label', attrs.altTitle);
     if (attrs.altDescription) this.table.setAttribute('aria-description', attrs.altDescription);
-    if (attrs.gridlines) this.table.classList.add('word-table-gridlines');
+    this.table.classList.toggle('word-table-gridlines',Boolean(attrs.gridlines));
     this.dom.classList.toggle('word-native-table-wrapper',attrs.nativeTable);
     this.table.toggleAttribute('data-word-native-table',attrs.nativeTable);
     if (attrs.nativeTable) {
       this.table.dataset.wordNativeTable='true';
-      this.table.style.cssText += tableBorderStyles(attrs.wordBorders).join(';');
+      this.table.style.cssText += tableBorderStyles(attrs.wordBorders,Boolean(design.style)).join(';');
     }
   }
 }

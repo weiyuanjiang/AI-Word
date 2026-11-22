@@ -4,8 +4,15 @@ import { officeFontVectors } from './office-font-vectors.js';
 import { officeInsertVectors } from './office-insert-vectors.js';
 import { officePageVectors } from './office-page-vectors.js';
 import { officeParagraphVectors } from './office-paragraph-vectors.js';
+import { officeReviewVectors } from './office-review-vectors.js';
+import { officeTabVectors } from './office-tab-vectors.js';
+import { officeModelVectors } from './word-model-icons.js';
+import { officeHomeVectors } from './office-home-vectors.js';
+import { officeWindowVectors } from './office-window-vectors.js';
 
 export const wordCommandImages = {
+  /** @brief 三维对象的图标独立于通用重置和替换文字图标。 */
+  resetModel3D:'ModelReset',modelReset:'ModelReset',modelAlt:'ModelAltText',
   save:'FileSave', undo:'Undo', redo:'RedoOrRepeat', new:'FileNewDefault', openFromShortcut:'FileOpen', closeDocument:'FileClose',
   'openBackstage:print':'PrintPreviewAndPrint', 'openBackstage:saveAs':'FileSaveAs', 'openBackstage:open':'FileOpenUsingBackstage',
   'quickSetting:quickOpen':'FileOpen', 'quickSetting:quickNew':'FileNewDefault', 'quickSetting:quickPrint':'FilePrint',
@@ -14,23 +21,28 @@ export const wordCommandImages = {
   pasteText:'PasteTextOnly', formatPainter:'FormatPainter', clipboardPane:'ShowClipboard',
   'mark:bold':'Bold', 'mark:italic':'Italic', 'mark:underline':'Underline', 'mark:strike':'Strikethrough',
   'mark:subscript':'Subscript', 'mark:superscript':'Superscript', clearFormat:'ClearFormatting',
-  fontColor:'FontColorPicker', highlight:'TextHighlightColorPicker', case:'ChangeCase',
+  fontColor:'FontColorPicker', highlight:'TextHighlightColorPicker', case:'ChangeCase',textEffects:'TextEffectsGallery',
   growFont:'FontSizeIncrease', shrinkFont:'FontSizeDecrease', shadeText:'CharacterShading',
   ruby:'PhoneticGuide', enclose:'EncloseCharacters', characterBorder:'CharacterBorder', fontDialog:'FontDialog',
   bulletList:'Bullets', orderedList:'Numbering', lists:'MultilevelList', horizontal:'HorizontalLineInsert',
   'listDepth:sink':'IndentIncrease', 'listDepth:lift':'IndentDecrease',
   'indent:-18':'IndentDecrease', 'indent:18':'IndentIncrease',
   'align:left':'AlignLeft', 'align:center':'AlignCenter', 'align:right':'AlignRight', 'align:justify':'AlignJustify',
-  spacing:'LineSpacingGallery', shade:'Shading', borders:'BordersGallery', firstLine:'IndentIncrease',
+  'align:distributed':'ParagraphDistributed',
+  spacing:'LineSpacingGallery', shade:'Shading', borders:'BordersGallery',paragraphBorder:'BordersGallery',asianLayout:'FirstLineIndent', firstLine:'IndentIncrease',
   sort:'SortDialog', marks:'ShowAll', paragraphDialog:'ParagraphDialog',
-  styles:'QuickStylesGallery', stylesPane:'StylesPane', search:'FindDialog', find:'FindDialog', findDialog:'AdvancedFind',
-  replaceDialog:'ReplaceDialog', select:'SelectMenu', selectAll:'SelectAll', editing:'FindDialog',
+  styles:'QuickStylesGallery', stylesPane:'StylesPane', search:'NavigationPaneFind', find:'NavigationPaneFind', findDialog:'AdvancedFind',
+  newQuickStyle:'QuickStylesNew', applyStyles:'QuickStylesApply', selectObjects:'SelectMenu',
+  replaceDialog:'ReplaceDialog', select:'SelectMenu', selectAll:'SelectAll', editing:'NavigationPaneFind',
   dictation:'Dictate', dictate:'Dictate', proof:'Editor', goto:'GoTo',
   cover:'CoverPageInsertGallery', blankPage:'BlankPageInsert', pageBreak:'PageBreakInsertWord',
-  insertTable:'TableInsertGallery', tableDialog:'TableProperties', pictures:'PictureInsertFromFile', insertOleWorksheet:'TableExcelSpreadsheetInsert',
+  /// 插入表格、属性、绘制和转换使用各自的 Word 命令图标。
+  insertTable:'TableInsertGallery', tableDialog:'TableInsertDialogWord', tableProperties:'TableProperties',
+  drawTable:'TableDrawTable', textConvertTable:'TableConvertTextToTable', quickTables:'TableInsertGallery',
+  pictures:'PictureInsertFromFile', insertOleWorksheet:'TableExcelSpreadsheetInsert',
   picture:'PictureInsertFromFile', shapes:'ShapesInsertGallery', insertIcons:'IconInsertFromFile',
-  modelInfo:'Insert3DModel', diagram:'SmartArtInsert', chart:'ChartInsert', screenImage:'ScreenshotInsertGallery',
-  videoLink:'OnlineVideoInsert', links:'HyperlinkInsert', link:'HyperlinkInsert', bookmark:'BookmarkInsert',
+  insertModel3D:'Insert3DModel', modelSources:'Insert3DModel', diagram:'SmartArtInsert', chart:'ChartInsert', screenImage:'ScreenshotInsertGallery',
+  links:'HyperlinkInsert', link:'HyperlinkInsert', bookmark:'BookmarkInsert',
   crossReference:'CrossReferenceInsert', newComment:'InsertNewComment',
   headers:'HeaderInsertGallery', footers:'FooterInsertGallery', pageNumbers:'PageNumberInsertGallery',
   textBox:'TextBoxInsertGallery', parts:'QuickPartsInsertGallery', wordArt:'WordArtInsertGallery', dropCap:'DropCapGallery',
@@ -70,9 +82,9 @@ export const wordCommandImages = {
   'mergeNavigate:first':'MailMergeGoToFirstRecord', 'mergeNavigate:last':'MailMergeGoToLastRecord',
   'mergeNavigate:-1':'MailMergeGoToPreviousRecord', 'mergeNavigate:1':'MailMergeGoToNextRecord',
   wordCount:'WordCount', thesaurus:'Thesaurus', readAloud:'ReadAloud', accessibility:'AccessibilityChecker',
-  translate:'TranslateMenu', deleteComment:'CommentDelete',
-  'commentNavigate:-1':'CommentPrevious', 'commentNavigate:1':'CommentNext',
-  tracking:'TrackChanges', reviewDisplay:'ReviewDisplayForReview', revisions:'ReviewingPane',
+  translate:'TranslateMenu', deleteComment:'ReviewDeleteComment', comments:'ShowCommentGutter',
+  'commentNavigate:-1':'ReviewPreviousCommentWord', 'commentNavigate:1':'ReviewNextCommentWord',
+  tracking:'ReviewTrackChanges', reviewDisplay:'ReviewDisplayForReview', revisions:'ReviewingPane',
   accept:'ReviewAcceptChange', reject:'ReviewRejectChange', 'revisionNavigate:-1':'ReviewPreviousChange',
   'revisionNavigate:1':'ReviewNextChange', compare:'ReviewCompare', restrict:'RestrictEditing',
   readMode:'ReadingMode', printMode:'PrintLayoutView', webMode:'WebLayoutView', outline:'OutlineView',
@@ -123,7 +135,7 @@ export const wordLabelImages = {
 export const wordFallbackImages = {
   Clipboard:'Paste', Copy:'Copy', Scissors:'Cut', Paintbrush:'FormatPainter', Save:'FileSave',
   FolderOpen:'FileOpen', FilePlus2:'FileNewDefault', Printer:'PrintPreviewAndPrint', Undo2:'Undo', Redo2:'RedoOrRepeat',
-  Search:'FindDialog', Replace:'ReplaceDialog', Layers:'SelectionPane', Image:'PictureInsertFromFile',
+  Search:'NavigationPaneFind', Replace:'ReplaceDialog', Layers:'SelectionPane', Image:'PictureInsertFromFile',
   Folder:'FileOpen', Files:'FileSaveAs', FileText:'FileNewDefault', House:'FileNewDefault',
   Link2:'HyperlinkInsert', Table:'TableInsertGallery', ChartColumn:'ChartInsert', BookOpen:'ReadingMode',
   Globe:'WebLayoutView', MessageSquarePlus:'InsertNewComment', CircleHelp:'Help', Mic:'Dictate',
@@ -163,10 +175,31 @@ const wordLayoutInputImages = {
   indentLeft:'ParagraphIndentLeft', indentRight:'ParagraphIndentRight',
   spaceBefore:'ParagraphSpaceBefore', spaceAfter:'ParagraphSpaceAfter',
 };
-const wordVectorImages = { ...officeFontVectors, ...officeParagraphVectors, ...officeInsertVectors, ...officePageVectors };
+/** @brief 将功能区大型图标及其原始坐标统一登记。 */
+const officeLargeVectors={...officeInsertVectors,...officeReviewVectors,...officeTabVectors,...officeModelVectors,...officeHomeVectors};
 
+/** @brief 汇总各选项卡的可缩放图标，保留每个命令各自的坐标系。 */
+const wordVectorImages={...officeFontVectors,...officeParagraphVectors,...officePageVectors,...officeWindowVectors,...officeLargeVectors};
+
+/** @brief 扩展命令使用各自的 Word 矢量图标标识。 */
+const wordTabImages = {
+  nextNotes:'FootnoteNext', footnoteSettings:'FootnoteShow', bibliographyMenu:'BibliographyGallery',
+  chineseEnvelope:'EnvelopeChineseDialog', matchMergeFields:'MailMergeMatchFields', updateMergeLabels:'MailMergeUpdateLabels', findRecipient:'MailMergeFindRecipient',
+  spellOptions:'SpellingAndGrammar', reviewMarkup:'ReviewShowMarkup', markupFilter:'ReviewFilterMarkup',
+  reviewPane:'ReviewingPane', compareMenu:'ReviewCompare', protectMenu:'RestrictEditing', sidePages:'PageMovementSideToSide',
+  quickChartLayout:'ChartQuickLayout', chartElements:'ChartAddElement', chartColors:'ChartChangeColors',
+  selectChartData:'ChartSelectData', editChartDataMenu:'ChartEditData', chartEditData:'ChartEditData', chartChangeType:'ChartChangeType',
+};
+
+/**
+ * @brief 以功能区控件的命令及语义定位适合的图标。
+ * @param {HTMLElement} marker 图标占位元素。
+ * @returns {object|null} 矢量绘制信息或备用图集位置。
+ */
 export function nativeImageFor(marker) {
   const glyph=marker.dataset.icon;
+  /// 文件导航和搜索框使用线条图标，避免将通用图形误映射为功能区命令图像。
+  if (marker.closest('.backstage-nav, .recent-search, .nav-search')) return null;
   if (glyph==='ChevronDown' || marker.classList.contains('chevron') || marker.closest('.close-button, .window-button')) return null;
   const control=marker.closest('button');
   const action=control?.dataset.menu||control?.dataset.action;
@@ -180,15 +213,16 @@ export function nativeImageFor(marker) {
     : action==='writingDirection' ? 'TextDirectionGalleryWord' : undefined;
   const candidates = [
     marker.dataset.officeIcon, contextImage, wordLabelImages[title],
-    wordCommandImages[`${action}:${arg}`], wordCommandImages[action], wordFallbackImages[glyph],
+    wordCommandImages[`${action}:${arg}`], wordTabImages[action], wordCommandImages[action], wordFallbackImages[glyph],
   ];
   const hasSwatch=control?.classList.contains('split-main')&&control.querySelector('.command-swatch');
   for (const candidate of candidates.filter(Boolean)) {
     const modern=wordModernAliases[candidate]||candidate;
     const baseName=`${modern}Base`;
-    const modernName=hasSwatch&&(Object.hasOwn(wordVectorImages,baseName)||Object.hasOwn(modernIndex,baseName))?baseName:modern;
+    /// 优先查找精确命令矢量，其次查找设备支持的现代图集。
+    const modernName=hasSwatch&&(Object.hasOwn(wordVectorImages,baseName)||Object.hasOwn(modernIndex,baseName))?baseName:Object.hasOwn(officeLargeVectors,candidate)?candidate:modern;
     if (Object.hasOwn(wordVectorImages,modernName)) {
-      const viewBox=Object.hasOwn(officeInsertVectors,modernName)?'0 0 32 32':'0 0 16 16';
+      const viewBox=Object.hasOwn(officeLargeVectors,modernName)?'0 0 32 32':'0 0 16 16';
       return {name:modernName,vector:wordVectorImages[modernName],viewBox};
     }
     if (Object.hasOwn(modernIndex,modernName)) {

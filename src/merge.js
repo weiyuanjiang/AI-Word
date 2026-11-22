@@ -39,7 +39,8 @@ export function mergeRecord(content, values, index, noteMap = new Map()) {
   function transform(node) {
     if (node.type==='mergeField') {
       const value=node.attrs.name==='记录编号' ? String(index+1) : values[node.attrs.name];
-      return value ? textNode(value) : null;
+      /// 保留合并域所在文字的加粗、颜色、链接及其他格式，空值仍显示为空白。
+      return value!=null&&String(value)!=='' ? textNode(String(value),node.marks) : null;
     }
     const result={...node};
     if (node.type==='footnote' && noteMap.has(node.attrs.id)) result.attrs={...node.attrs,...noteMap.get(node.attrs.id)};
@@ -53,7 +54,14 @@ export function mergeRecord(content, values, index, noteMap = new Map()) {
   return transform(content);
 }
 
-export function mergeDocuments(source, records) {
+/**
+ * @brief 生成所选收件人的邮件合并文档。
+ * @param {object} source 合并前的正文、版式和备注。
+ * @param {object[]} records 选中的连续收件人记录。
+ * @param {number} [firstIndex=0] 第一条记录在数据源中的原始索引。
+ * @returns {object} 包含各条记录及独立备注的合并文档。
+ */
+export function mergeDocuments(source, records, firstIndex=0) {
   const content = [], notes = [];
   for (const [index,values] of records.entries()) {
     const noteMap=new Map();
@@ -64,7 +72,8 @@ export function mergeDocuments(source, records) {
       noteMap.set(note.id,{ id:next.id,...(next.label ? {label:next.label} : {}) });
     }
     if (index>0) content.push({ type:'pageBreak' });
-    content.push(...(mergeRecord(source.content,values,index,noteMap).content || [paragraph()]));
+    /// 记录编号来自数据源，页分隔符仍按输出的顺序插入。
+    content.push(...(mergeRecord(source.content,values,firstIndex+index,noteMap).content || [paragraph()]));
   }
   return { ...source,title:`${source.title} - 合并`,path:null,source:null,content:{ type:'doc',content },notes,dirty:true };
 }

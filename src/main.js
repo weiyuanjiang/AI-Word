@@ -2,22 +2,29 @@ import './style.css';
 import './workspace.css';
 import './office-controls.css';
 import './word-import-layout.css';
+import './word-equations.css';
+import './word-ink-tools.css';
 import * as fileScreens from './backstage.js';
 import * as wordDialogs from './dialogs.js';
 import { createEditor, getHeadings, highlightSearch, paginateEditor, replaceMatches } from './editor.js';
 import { paginateColumns } from './column-layout.js';
 import { dialog, dismissDialog, field, prompt, showOptions } from './dialogs.js';
 import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
+import { undoDepth } from '@tiptap/pm/history';
 import { menuContent } from './menus.js';
-import { clamp, defaultPreferences, dimensions, effectiveMargins, escapeHtml as h, facingPages, getStats, languageLabels, makeDocument, normalizeLayout, paragraph, templates } from './model.js';
+import { clamp, defaultPreferences, dimensions, effectiveMargins, escapeHtml as h, facingPages, getStats, languageLabels, makeDocument,
+  normalizeLayout, normalizeWordThemeScheme, paragraph, templates } from './model.js';
 import { printContent, renderPdf, sheetPrintPayload } from './printing.js';
 import { showNativeLayout } from './native-layout-view.js';
-import { characterGrid, lineGrid, renderPageAppearance } from './page-appearance.js';
-import { getRibbonCommands, renderRibbon, tabs } from './ribbon.js';
+import { characterGrid, lineGrid, renderPageAppearance, wordSectionFlow } from './page-appearance.js';
+import { getRibbonCommands, miniFormatRibbon, renderRibbon, tabs } from './ribbon.js';
 import { $, $$, button, close, icon, menuItems, paintIcons } from './ui.js';
 import { readDocx, writeDocx } from './word-format.js';
+import { fieldName } from './word-fields.js';
 import { decodeText } from './merge.js';
 import { createActions, renderSidePane } from './actions.js';
+import { applyWordReferenceVersions,wordReferenceChanges,wordReviewStoryLayout } from './word-reference-comparison.js';
+import { wordComparisonSources } from './word-comparison-dialog.js';
 import { flushSmartArt, smartArtMenu, smartArtRibbonState, syncSmartArtPane } from './smart-art-design.js';
 import { createDocumentSync } from './window-sync.js';
 import * as findOptions from './find-options.js';
@@ -28,6 +35,20 @@ import { createOleTools, markOleSource, oleOnCanvas } from './ole-tools.js';
 import { chooseDocumentIcon, chooseScreenshot, prepareInsertedDocument } from './insert-tools.js';
 import { objectGroupAvailability, selectObjectOnCanvas } from './object-tools.js';
 import { objectTypes, wrappingMode } from './object-layout.js';
+import { syncFormattingMarks } from './formatting-marks.js';
+import { wordDesignRules, wordDesignSpacing } from './word-design.js';
+import { readThemeFile, writeStyleSetFile, writeThemeFile } from './word-design-files.js';
+import { fontPickerMenu, fontSizePoints } from './font-picker.js';
+import { wordSelectionFont } from './word-typography.js';
+import { loadQuickTables, quickTableMenu } from './quick-table-gallery.js';
+import { loadWordMapBoundaries } from './chart-map-boundaries.js';
+import { dismissMapDataWindow } from './chart-tools.js';
+import { showTrustCenter } from './word-trust-ui.js';
+import { tableDesignSelection } from './table-design.js';
+import { bindRibbonTips, previewRibbonCommand } from './ribbon-preview.js';
+import { wordQuickAccessCommands, wordQuickAccessOrder, wordQuickAccessVisible, wordShortcutCommands, wordShortcutKey } from './word-ui-preferences.js';
+import { importWordPdf } from './word-pdf-import.js';
+import { activeQuickStyle, quickCustomStyleRules, quickStyleChoices } from './word-quick-styles.js';
 
 const desktop = window.desktop;
 const { renderBackstage, renderRecent } = fileScreens;
@@ -35,6 +56,10 @@ const state = {
   prefs: { ...defaultPreferences }, document: makeDocument(), open: false, backstage: 'home', recovery: null,
   tab: 'home', recent: [], recentFilter: 'all', navTab: 'headings', mode: 'print', focus: false, collapsed: false,
   tracking: false, review: 'all', side: '', comment: '', restricted: false, pages: 1, printPages: null,
+  reviewFlags:{comments:true,content:true}, reviewPane:'vertical', reviewAuthor:'', reviewAuthors:[], trackingMode:'everyone',
+  protectedView:false,
+  /** @brief 当前便携版配置中的策略，由所有文档窗口共享。 */
+  trust:null,
   find: { query: '', replacement: '', matchCase: false, matches: [], index: -1, replace: false },
   merge: { headers: [], records: [], index: 0, preview: false, highlighted: false, kind: '信函' },
   revision: 0, defaultLayout: {}, sources: [], citationStyle: 'APA',
@@ -48,6 +73,10 @@ const navigation = $('#navigation');
 const ribbon = $('#ribbon');
 const tabStrip = $('#tabs');
 const canvas = $('#canvas');
+/** @brief 用局部样式表应用当前文档的设计规则。 */
+const designStyles=document.head.appendChild(document.createElement('style'));
+/** @brief 将审阅者筛选应用到正文中的对应批注和修订。 */
+const reviewStyles=document.head.appendChild(document.createElement('style'));
 const nativeLayoutContainer = $('#word-layout-view');
 const page = $('#page');
 const lowerCanvas = $('#lower-canvas');
@@ -56,19 +85,60 @@ const pageStat = $('#page-stat');
 const wordStat = $('#word-stat');
 const statusNote = $('#status-note');
 const popup = $('#popup');
+const miniToolbar = $('#mini-toolbar');
 const pane = $('#side-pane');
 const commandSearch = $('#command-search');
 let editor;
 let primaryEditor;
 let lowerEditor;
+
+/** @brief 缓存当前文档中与引用、批注和修订命令有关的结构。 */
+const ribbonDocumentState=new WeakMap();
+
+/**
+ * @brief 按当前编辑器文档计算需要启用的引用和修订命令。
+ * @param {import('@tiptap/pm/model').Node} doc ProseMirror 文档。
+ * @returns {object} 结构和修订标志。
+ */
+function ribbonReferences(doc) {
+  /// 选区移动沿用结构缓存，正文改变时重新统计。
+  if (!ribbonDocumentState.has(doc)) {
+    const info={toc:false,figures:false,index:false,authorities:false,revisions:false,authors:new Set()};
+    /// 批注及页眉页脚等独立修订也可通过功能区统一审阅。
+    for (const item of wordReferenceChanges(doc.attrs.wordReferenceChanges)) if (!item.status) {
+      info.revisions=true;
+      if (item.author) info.authors.add(item.author);
+    }
+    doc.descendants(node=>{
+      info.toc ||= Boolean(node.attrs.wordToc||node.type.name==='tableOfContents');
+      info.figures ||= node.attrs.wordStyleId==='TableofFigures';
+      /// 本机 Word 保存后的本地化样式编号可通过结果域识别。
+      const code=node.type.name==='wordField'?fieldName(node.attrs.instruction):'';
+      info.index ||= code==='INDEX'||node.attrs.wordStyleId==='Index1';
+      info.authorities ||= code==='TOA'||node.attrs.wordStyleId==='TableofAuthorities';
+      /// 审阅功能区同时识别格式区块、表格及行内对象的修订。
+      const block=node.attrs.wordBlockRevision;
+      info.revisions ||= Boolean(block)||node.marks.some(mark=>mark.type.name==='revision');
+      if (block?.author) info.authors.add(block.author);
+      for (const mark of node.marks) if (mark.type.name==='revision'&&mark.attrs.author) info.authors.add(mark.attrs.author);
+    });
+    ribbonDocumentState.set(doc,info);
+  }
+  return ribbonDocumentState.get(doc);
+}
 let busy = false;
 let recoveryTimer;
+/** @brief 最后一次成功保存的自动恢复副本，供关闭文档时选择保留。 */
+let lastRecoveryDraft=null;
 let autosaveTimer;
 let toastTimer;
 let refreshTimer;
 let preferencesTimer;
 let popupAnchor;
 let lastPopup;
+/** @brief 从主菜单向外展开的各级功能区菜单。 */
+const submenuPanels=[];
+let submenuTimer;
 let activeCanvas = canvas;
 let scrollRelayTimer;
 let ignoreRelayedScrollUntil = 0;
@@ -118,21 +188,36 @@ function notify(message) {
 }
 
 function context() {
+  /// 功能区根据批注数量及当前选中的批注确定命令状态。
+  const comments=state.document.notes.filter(note=>note.kind==='comment');
+  /// 从文档结构与应用状态生成选项卡的禁用条件和当前值。
+  const referenceState=ribbonReferences(editor.state.doc);
+  state.reviewAuthors=[...new Set([...referenceState.authors,...comments.map(note=>note.author).filter(Boolean)])];
   return { editor,prefs:state.prefs,mode:state.mode,tracking:state.tracking,mergeCount:state.merge.records.length,recipient:state.merge.index,
+    mergeKind:state.merge.kind,mergePreview:state.merge.preview,mergeHighlighted:state.merge.highlighted,
+    reviewDisplay:state.review,hasRevisions:referenceState.revisions,citationStyle:state.citationStyle,referenceState,
+    noteCount:state.document.notes.length-comments.length,
     split:state.split,comparison:state.comparison,windowCount:state.windows.length,editingHeader:state.headerStory?.kind,
     storyLayout:state.headerStory ? sections()[state.headerStory.section]?.layout : null,macroStatus:state.macroStatus,objectGroup:state.objectGroup,
-    ribbonColors:state.ribbonColors,nativeLayoutAvailable:Boolean(state.document.path || state.document.source),smartArt:smartArtRibbonState(app) };
+    ribbonColors:state.ribbonColors,nativeLayoutAvailable:Boolean(state.document.path || state.document.source),smartArt:smartArtRibbonState(app),
+    designLayout:state.document.layout,commentCount:comments.length,selectedComment:comments.some(note=>note.id===state.comment),
+    inkTool:state.inkTool||'select',inkPens:state.inkPens,inkHidden:state.inkHidden,contentDesignMode:state.contentDesignMode,
+    modelPanZoom:Boolean(state.modelPan&&state.modelPan===editor.state.selection.node?.attrs.objectId) };
 }
 
 function renderTabStrip() {
   const objectKind=editor?.state.selection.node?.type.name;
-  const contextual = state.headerStory ? ['headerFooter'] : objectKind==='image' ? ['picture'] : objectKind==='wordSmartArt' ? ['smartArtDesign','smartArtFormat'] : objectTypes.has(objectKind) ? ['shapeFormat'] :
+  /// 图表选中时展示设计和格式选项卡，其他对象沿用各自的上下文命令。
+  const contextual = state.headerStory ? ['headerFooter'] : objectKind==='wordEquation' ? ['equation'] : objectKind==='image' ? ['picture'] : objectKind==='wordSmartArt' ? ['smartArtDesign','smartArtFormat'] : objectKind==='wordChart' ? ['chartDesign','chartFormat'] : objectKind==='wordModel3D' ? ['model3D'] : objectTypes.has(objectKind)&&objectKind!=='wordInk' ? ['shapeFormat'] :
     editor?.isActive('table') ? ['tableDesign','table'] : [];
-  const conditional = ['tableDesign','table','picture','shapeFormat','smartArtDesign','smartArtFormat','headerFooter'];
+  const conditional = ['tableDesign','table','picture','shapeFormat','smartArtDesign','smartArtFormat','chartDesign','chartFormat','model3D','headerFooter','equation'];
   if (conditional.includes(state.tab) && !contextual.includes(state.tab)) state.tab = 'home';
   const hidden = state.prefs.hiddenRibbonTabs || [];
   if (hidden.includes(state.tab)) state.tab = Object.keys(tabs).find(key=>key!=='file'&&!conditional.includes(key)&&!hidden.includes(key)) || 'home';
-  const buttons = Object.entries(tabs).filter(([key]) => !hidden.includes(key) && (!conditional.includes(key) || contextual.includes(key)));
+  /// 使用选项页保存的主选项卡顺序，文件和上下文选项卡保留位置。
+  const mainTabs=Object.keys(tabs).filter(key=>key!=='file'&&!conditional.includes(key));
+  const order=[...new Set([...(state.prefs.ribbonTabOrder||[]),...mainTabs])].filter(key=>mainTabs.includes(key));
+  const buttons = ['file',...order,...contextual].filter(key=>!hidden.includes(key)).map(key=>[key,tabs[key]]);
   if (state.prefs.developer) buttons.push(['developer','开发工具']);
   const structure = buttons.map(([key])=>key).join(' ');
   if (tabStrip.dataset.ribbonTabs === structure) {
@@ -168,10 +253,13 @@ function syncRibbon() {
   if (!editor || !state.open) return;
   const history=editor.can();
   $('#quick-access [data-action="undo"]').disabled=!editor.isEditable||!history.undo();
+  $('#quick-access [data-menu="undoHistory"]').disabled=!editor.isEditable||!history.undo();
   $('#quick-access [data-action="redo"]').disabled=!editor.isEditable||!history.redo();
   state.objectGroup=objectGroupAvailability(editor,state.selectedObjectIds);
   const object=editor.state.selection.node;
   state.objectWrapMode=objectTypes.has(object?.type.name)?wrappingMode(object.attrs):null;
+  /// 已打开的 Word 文件首次选中三维对象时，也使用真实网格更新视图条。
+  if (object?.type.name==='wordModel3D') editorActions.prepareModelViews();
   renderRibbonContent();
 }
 
@@ -390,14 +478,24 @@ function findLocation(command) {
 }
 
 function syncPage() {
+  /// 同一份文档在主编辑区和拆分编辑区共用设计方案。
+  const scope='#workspace .document';
+  const design=wordDesignRules(state.document.layout,scope)+quickCustomStyleRules(state.document.nativeStyles,scope);
+  if (designStyles.textContent!==design) designStyles.textContent=design;
   const active = activeSection();
   visibleSection=active.index;
-  const layout = active.layout;
+  const layout=reviewSectionLayout(active);
   const margins=effectiveMargins(layout);
   const [width,height] = dimensions(layout);
+  /// 隐藏页面间空白时压缩页边距所占的显示空间，保留真实打印尺寸。
+  const compactPages=state.mode==='print'&&state.prefs.pageWhiteSpace===false;
+  const displayHeight=compactPages?height-margins.top-margins.bottom+3:height;
   for (const sheet of [$('#sheet-wrap'),$('#lower-sheet-wrap')]) {
     sheet.style.setProperty('--paper-width',`${width}mm`);
     sheet.style.setProperty('--paper-height',`${height}mm`);
+    sheet.style.setProperty('--visual-page-height',`${displayHeight}mm`);
+    /// 竖排文档的文字栏高度取真实正文范围，独立于页面空白的显示方式。
+    sheet.style.setProperty('--word-text-body-height',`${Math.max(10,height-margins.top-margins.bottom)}mm`);
     sheet.style.setProperty('--zoom',state.prefs.zoom/100);
     sheet.style.setProperty('--columns',layout.columns);
     sheet.style.setProperty('--page-color',layout.color);
@@ -415,6 +513,7 @@ function syncPage() {
     pane.className = `canvas ${state.mode}-mode${state.prefs.grid?' grid':''}${layout.hyphens?' hyphens':''}`;
     pane.classList.toggle('layout-grid-lines',lineGrid(layout));
     pane.classList.toggle('layout-grid-chars',layout.documentGrid==='linesAndChars');
+    pane.classList.toggle('hide-page-space',compactPages);
   }
   $('#ruler').hidden = !state.prefs.ruler || state.mode === 'web';
   if (nativeLayoutView) nativeLayoutView.setZoom(state.prefs.zoom);
@@ -442,7 +541,22 @@ function syncPage() {
 }
 
 function getPageHeight() {
-  return (dimensions(activeSection().layout)[1]*96/25.4+(canvasPageCounts.get(activeCanvas)>1 ? canvasPageGap : 0))*(state.prefs.zoom/100);
+  /// 根据页面的显示高度和当前缩放计算垂直翻页步长。
+  const layout=activeSection().layout;
+  const margins=effectiveMargins(layout);
+  const compact=state.mode==='print'&&state.prefs.pageWhiteSpace===false;
+  const height=dimensions(layout)[1]-(compact?margins.top+margins.bottom-3:0);
+  const gap=compact?2:canvasPageGap;
+  return (height*96/25.4+(canvasPageCounts.get(activeCanvas)>1?gap:0))*(state.prefs.zoom/100);
+}
+
+/**
+ * @brief 返回横页模式在当前缩放下每页的横向跨度。
+ * @returns {number} 纸宽及页面间距的屏幕像素数。
+ */
+function sidePageWidth() {
+  /// 页宽来自当前纸张设置，间隔与文档页面分隔线一致。
+  return (dimensions(activeSection().layout)[0]*96/25.4+canvasPageGap)*state.prefs.zoom/100;
 }
 
 function schedulePagination() {
@@ -450,27 +564,45 @@ function schedulePagination() {
   pageFrame = requestAnimationFrame(() => {
     pageFrame = null;
     if (!primaryEditor || workspace.hidden || editor.view.composing || state.mode==='native') return;
-    const layout = activeSection().layout;
-    const layouts=sections();
+    const layout=reviewSectionLayout(activeSection());
+    const layouts=sections().map(section=>({...section,layout:reviewSectionLayout(section)}));
     const margins=effectiveMargins(layout);
     const sheetMode=['print','read'].includes(state.mode);
-    const multi=sheetMode&&layouts.some(item=>item.layout.columns>1);
-    const paged = sheetMode && !multi;
+    /// 统一方向的竖排节使用整张页面的文字流，混合节在各自正文块上设置方向。
+    const vertical=layouts.some(item=>wordSectionFlow(item.layout));
+    const flow=layouts.every(item=>item.layout.textDirection===layout.textDirection)?wordSectionFlow(layout):null;
+    const multi=sheetMode&&!vertical&&layouts.some(item=>item.layout.columns>1);
+    const paged=sheetMode&&!multi&&!flow;
     const mmToPixels = value => value*96/25.4;
-    const height = mmToPixels(dimensions(layout)[1]);
-    const metrics = { pageHeight:height,top:mmToPixels(margins.top),bottom:mmToPixels(margins.bottom),
-      zoom:state.prefs.zoom/100,gap:canvasPageGap,flipMargins:facingPages(layout),
+    /// 分页测量使用当前页面显示状态，打印依然使用原生边距。
+    const compact=state.mode==='print'&&state.prefs.pageWhiteSpace===false;
+    const height=mmToPixels(dimensions(layout)[1]-(compact?margins.top+margins.bottom-3:0));
+    const metrics = { pageHeight:height,top:mmToPixels(compact?1.5:margins.top),bottom:mmToPixels(compact?1.5:margins.bottom),
+      zoom:state.prefs.zoom/100,gap:compact?2:canvasPageGap,flipMargins:facingPages(layout),
       evenOffset:mmToPixels(effectiveMargins(layout,2).left-margins.left) };
     for (const [view,region,sheet] of [[primaryEditor,canvas,page],[lowerEditor,lowerCanvas,lowerPage]]) {
       if (!view) continue;
       region.classList.toggle('page-flow',paged);
-      const singleCount=paginateEditor(view,paged?metrics:null,layout.documentGrid==='snapToChars');
+      /// 设置阅读语言以便 Chromium 离线文字排版选择对应的断字规则。
+      const prose=view.view.dom;
+      prose.lang=state.prefs.language||'zh-CN';
+      prose.style.writingMode=flow?.writingMode||'';
+      prose.style.textOrientation=flow?.textOrientation||'';
+      if (flow) prose.dataset.wordFlow='vertical';
+      else delete prose.dataset.wordFlow;
+      const singleCount=paginateEditor(view,paged?metrics:null,layout.documentGrid==='snapToChars',{sections:layouts,mixed:vertical&&!flow});
       const count=paginateColumns(view,layouts,multi?metrics:null)??singleCount;
       region.classList.toggle('page-segmented',count>1);
-      sheet.style.minHeight = count>1 ? `${height*count+canvasPageGap*(count-1)}px` : '';
+      sheet.style.minHeight = count>1 ? `${height*count+metrics.gap*(count-1)}px` : '';
       const estimate=Math.max(1,Math.ceil((sheet.getBoundingClientRect().height/metrics.zoom-1)/height));
       renderPageAppearance(view,sheet,layouts,layout,sheetMode?{...metrics,gap:count>1?metrics.gap:0}:null,count||estimate);
-      canvasPageCounts.set(region,count);
+      /// 横页用可编辑的横向分栏布局，依据内容溢出计算页数和画布宽度。
+      if (state.mode==='side') {
+        const step=sidePageWidth()/metrics.zoom;
+        const horizontalCount=Math.max(1,Math.floor((prose.scrollWidth-prose.clientWidth+step*.55)/step)+1);
+        sheet.style.setProperty('--side-page-count',horizontalCount);
+        canvasPageCounts.set(region,horizontalCount);
+      } else canvasPageCounts.set(region,count);
     }
     syncStatus();
   });
@@ -483,7 +615,7 @@ function setStatusText(element,text) {
 function syncCurrentPage() {
   if (!pageStatus || pageStatus.region!==activeCanvas || workspace.hidden) return;
   const { region, count, height, native } = pageStatus;
-  const current = native?.currentPage() || Math.min(count,Math.floor(region.scrollTop/height)+1);
+  const current = native?.currentPage() || Math.min(count,Math.floor(state.mode==='side'?region.scrollLeft/sidePageWidth():region.scrollTop/height)+1);
   setStatusText(pageStat,`第 ${current} 页，共 ${count} 页`);
 }
 
@@ -522,36 +654,88 @@ function syncStatus() {
   setStatusText(statusNote,state.document.dirty ? '未保存的更改' : state.document.path ? '已保存' : state.document.source ? '已打开副本' : '文本预测: 关闭');
 }
 
+/** @brief 更新窗口标题及保存状态，保持系统任务栏名称与正文一致。 */
 function syncWindowTitle() {
+  /// 本地保存的文件显示真实名称，空白文档使用 Word 窗口标题。
   const title = state.open ? `${state.windows.find(item=>item.id===state.windowId)?.title || state.document.title} - Word` : 'Word';
-  $('#doc-title').textContent = title;
+  const filename=state.document.path?.split(/[\\/]/).at(-1);
+  const visible=state.open&&filename&&!state.backstage;
+  const control=$('#doc-title'),status=$('#doc-title-state');
+  $('#doc-title-text').textContent=visible?filename:title;
+  status.textContent=state.document.dirty?'未保存':'已保存';
+  status.hidden=!visible;
+  $('#doc-title-arrow').hidden=!visible;
+  control.classList.toggle('saved-title',Boolean(visible));
+  control.disabled=!visible||state.protectedView;
+  control.title=visible?'重命名文档或查看保存位置':title;
   document.title = title;
+}
+
+/** @brief 应用快速访问工具栏的位置、按钮显示及顺序。 */
+function syncQuickAccess() {
+  /// 工具栏沿用相同 DOM 元素，迁移位置时保留所有命令和图标。
+  const bar=$('#quick-access'),below=$('#quick-access-below');
+  const placement=state.prefs.quickBelowRibbon?below:$('#titlebar');
+  if (bar.parentElement!==placement) {
+    if (placement===below) below.append(bar);
+    else placement.insertBefore(bar,$('#doc-title'));
+  }
+  below.hidden=placement!==below||bar.hidden;
+  for (const key of wordQuickAccessOrder(state.prefs.quickOrder)) {
+    /// 撤消主按钮和列表共用一个位置，其余命令单独排序。
+    const command=wordQuickAccessCommands.find(item=>item[0]===key);
+    const control=$('#'+command[3],bar);
+    control.hidden=!wordQuickAccessVisible(state.prefs,command);
+    bar.insertBefore(control,$('#quick-macros'));
+  }
 }
 
 function renderShell() {
   const showingFile = Boolean(state.backstage);
   document.body.classList.toggle('startup',!state.open);
   document.body.classList.toggle('focus-mode',state.focus && !showingFile);
+  /// 平移光标只在拥有当前摄影机手势的窗口内显示。
+  document.body.classList.toggle('model-pan-zoom',Boolean(state.modelPan));
   document.body.classList.toggle('ribbon-collapsed',state.collapsed);
   document.body.classList.toggle('show-marks',state.prefs.marks);
+  /// 分别应用段落标记、空白字符标记和突出显示的可见性设置。
+  document.body.classList.toggle('show-paragraph-marks',Boolean(state.prefs.paragraphMarks));
+  document.body.classList.toggle('hide-highlights',state.prefs.showHighlights===false);
+  /// 显示设置只影响编辑视图，保留文档中的绘图和锚点。
+  document.body.classList.toggle('hide-drawing-objects',state.prefs.showDrawingObjects===false);
+  document.body.classList.toggle('hide-crop-marks',state.prefs.showCropMarks===false);
+  for (const view of [primaryEditor,lowerEditor]) syncFormattingMarks(view,state.prefs);
   const dark = state.prefs.theme==='dark' || (state.prefs.theme==='system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.body.classList.toggle('dark',dark);
   if (lastTitleTheme!==dark) { lastTitleTheme=dark; desktop.titleTheme(dark).catch(report); }
-  document.body.classList.toggle('review-final',state.review==='final');
+  const simpleReview=state.review==='simple';
+  document.body.classList.toggle('review-final',state.review==='final'||!state.reviewFlags.content||simpleReview);
+  document.body.classList.toggle('review-simple',simpleReview&&state.reviewFlags.content);
   document.body.classList.toggle('review-original',state.review==='original');
   document.body.classList.toggle('highlight-merge',state.merge.highlighted);
   document.body.classList.toggle('reduce-motion',Boolean(state.prefs.reduceMotion));
-  document.body.classList.toggle('hide-comments',state.review==='final');
-  $('#quick-access').hidden = showingFile;
+  document.body.classList.toggle('hide-comments',state.review==='final'||!state.reviewFlags.comments);
+  $('.work-area').classList.toggle('horizontal-review-pane',state.side==='revisions'&&state.reviewPane==='horizontal');
+  /// 其他审阅者的修订按当前正文显示，筛选范围只影响标记。
+  const author=state.reviewAuthor;
+  const excluded=author?state.document.notes.filter(note=>note.kind==='comment'&&note.author!==author).map(note=>`.document [data-comment-id="${CSS.escape(note.id)}"]`):[];
+  const other=author?`:not([data-revision-author="${CSS.escape(author)}"])`:'';
+  const visibleAuthor=author?`body:not(.review-original) .document [data-kind="delete"]${other}{display:none} .document [data-kind="insert"]${other}{color:inherit;text-decoration:none}`:'';
+  const hiddenComments=excluded.length?`${excluded.join(',')}{background:transparent;border:0}`:'';
+  if (reviewStyles.textContent!==visibleAuthor+hiddenComments) reviewStyles.textContent=visibleAuthor+hiddenComments;
+  $('#quick-access').hidden = showingFile||Boolean(state.prefs.quickHidden);
+  $('#title-help').hidden = !showingFile;
+  document.body.classList.toggle('word-touch-mode',Boolean(state.prefs.touchMode));
+  renderTrustBanners();
   $('#title-search').hidden = showingFile;
+  /// 应用常规选项的搜索框状态，并在关闭浮动工具栏选项后收起控件。
+  $('#title-search').classList.toggle('collapsed-search',Boolean(state.prefs.collapseSearch));
+  if (showingFile || state.prefs.showMiniToolbar===false) hideMiniToolbar();
   syncWindowTitle();
   const autosave = $('.autosave');
   autosave.setAttribute('aria-pressed',String(state.prefs.autosave));
   $('.switch',autosave).textContent = state.prefs.autosave ? '开' : '关';
-  for (const btn of $$('#quick-access [data-action="undo"], #quick-access [data-action="redo"]')) btn.hidden = state.prefs.quickUndo === false;
-  $('#quick-new').hidden = !state.prefs.quickNew;
-  $('#quick-open').hidden = !state.prefs.quickOpen;
-  $('#quick-print').hidden = !state.prefs.quickPrint;
+  syncQuickAccess();
   $('#split-bar').hidden = !state.split;
   lowerCanvas.hidden = !state.split;
   $('#document-panes').classList.toggle('is-split',state.split);
@@ -574,9 +758,31 @@ function renderShell() {
   keyTips.sync();
 }
 
+/** @brief 记录已绘制的源文档和选项，正文修改无需反复序列化源内容。 */
+let comparisonPaneSources,comparisonPaneView;
+
 function updatePane() {
+  /// 审阅窗格关闭时恢复画布原有分区。
+  $('.work-area').classList.toggle('horizontal-review-pane',state.side==='revisions'&&state.reviewPane==='horizontal');
   pane.hidden = !state.side;
   if (state.side) renderSidePane(app,pane);
+  /// 合并结果同时显示左侧审阅、正文和右侧源文档。
+  const sources=$('#comparison-sources');
+  const showSources=Boolean(state.document.showComparisonSources&&state.document.comparisonSources&&state.comparisonSourceView!=='hide');
+  sources.hidden=!showSources;
+  $('.work-area').classList.toggle('word-combine-sources-visible',showSources);
+  if (showSources) {
+    if (comparisonPaneSources!==state.document.comparisonSources||comparisonPaneView!==state.comparisonSourceView) {
+      sources.innerHTML=`<div class="pane-heading">源文档${close('hideComparisonSources')}</div>${wordComparisonSources(app)}`;
+      paintIcons(sources);
+      comparisonPaneSources=state.document.comparisonSources;
+      comparisonPaneView=state.comparisonSourceView;
+    }
+  } else if (sources.firstChild) {
+    sources.replaceChildren();
+    comparisonPaneSources=null;
+    comparisonPaneView=null;
+  }
 }
 
 function openPane(key) {
@@ -590,10 +796,25 @@ function persistPreferences() {
   preferencesTimer = setTimeout(() => desktop.preferences({ ...state.prefs, defaultLayout: state.defaultLayout, sources: state.sources }).catch(report),120);
 }
 
+/** @brief 按自动恢复设置保存或清理当前文档副本。 */
 function persistRecovery() {
+  /// 对正在编辑的文档建立快照，清理时同步移除内存中的上次恢复版本。
   const current = state.document;
-  const draft = current.dirty ? { ...current, path:null, source:current.path || current.source } : null;
-  return Promise.resolve(documentSync.ready()).then(() => desktop.recover(draft)).catch(report);
+  const draft = current.dirty&&state.prefs.autoRecover!==false ? { ...current, path:null, source:current.path || current.source } : null;
+  return Promise.resolve(documentSync.ready()).then(() => desktop.recover(draft)).then(()=>{
+    if (current===state.document) lastRecoveryDraft=draft;
+  }).catch(report);
+}
+
+/** @brief 为未保存更改安排下一次自动恢复。 */
+function scheduleRecovery() {
+  /// 持续输入时沿用已安排的时间点，避免恢复快照不断推迟。
+  if (recoveryTimer||state.prefs.autoRecover===false||!state.document.dirty) return;
+  const delay=clamp(Number(state.prefs.autoRecoverMinutes)||10,1,120)*60_000;
+  recoveryTimer=setTimeout(()=>{
+    recoveryTimer=null;
+    void persistRecovery();
+  },delay);
 }
 
 async function loadRecovery() {
@@ -608,11 +829,12 @@ function markDirty() {
   state.printPages = null;
   if (!state.document.dirty) {
     state.document.dirty = true;
+    /// 保存标记随文档事务更新，避免标题仍显示上次保存状态。
+    syncWindowTitle();
     desktop.dirty(true).catch(report);
   }
   documentSync.changed();
-  clearTimeout(recoveryTimer);
-  recoveryTimer = setTimeout(persistRecovery,350);
+  scheduleRecovery();
   clearTimeout(autosaveTimer);
   if (state.prefs.autosave && state.document.path) autosaveTimer = setTimeout(() => void fileTask(() => saveDocument({ quiet: true })),850);
   if (state.navTab==='pages' && !workspace.hidden) renderNavigation();
@@ -623,10 +845,14 @@ function onEditorUpdate({ editor: instance, transaction, appendedTransactions=[]
   if (!transaction.docChanged || (instance !== primaryEditor && instance !== lowerEditor)) return;
   if (!state.merge.preview) {
     macroTools.capture(transaction,appendedTransactions);
+    const before=transaction.before.attrs.wordReferenceChanges,after=instance.state.doc.attrs.wordReferenceChanges;
+    /// 正文和引用的选定版本在同次事务中更新，撤消与重做使用相同路径。
+    const changedReferences=before!==after&&applyWordReferenceVersions(state.document,before,after);
     state.document.content = instance.getJSON();
     const other = instance===primaryEditor ? lowerEditor : primaryEditor;
     if (other) replaceDocumentContent(other,state.document.content);
     markDirty();
+    if (changedReferences) syncPage();
   }
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
@@ -645,6 +871,10 @@ function replaceDocumentContent(target,content) {
   const { from,to } = target.state.selection;
   const transaction = target.state.tr.replaceWith(0,target.state.doc.content.size,incoming.content)
     .setMeta('skipRevision',true).setMeta('addToHistory',false).setMeta('preventUpdate',true);
+  /// 拆分及并排窗口也接收引用修订的决定和待处理状态。
+  if (transaction.doc.attrs.wordReferenceChanges!==incoming.attrs.wordReferenceChanges) {
+    transaction.setDocAttribute('wordReferenceChanges',incoming.attrs.wordReferenceChanges);
+  }
   const start = transaction.doc.resolve(clamp(from,0,transaction.doc.content.size));
   const end = transaction.doc.resolve(clamp(to,0,transaction.doc.content.size));
   const selection = start.parent.inlineContent && end.parent.inlineContent ? TextSelection.between(start,end) : Selection.near(start);
@@ -654,14 +884,20 @@ function replaceDocumentContent(target,content) {
 function applySharedDocument(next) {
   if (!state.open || !editor) return;
   const changedShell = next.title!==state.document.title || next.layout!==state.document.layout;
+  /// 在并排视图中同步启用编辑和移除宏后的消息栏状态。
+  const changedProtection=state.protectedView!==Boolean(next.protection);
   state.document = next;
+  state.protectedView=Boolean(next.protection);
+  if (changedProtection) for (const view of [primaryEditor,lowerEditor]) view?.setEditable(isEditable());
   state.revision++;
   state.printPages = null;
   clearTimeout(recoveryTimer);
+  recoveryTimer=null;
   clearTimeout(autosaveTimer);
   if (state.merge.preview) state.merge.original = next.content;
   else for (const instance of [primaryEditor,lowerEditor]) if (instance) replaceDocumentContent(instance,next.content);
-  if (changedShell) renderShell();
+  if (changedShell||changedProtection) renderShell();
+  else renderTrustBanners();
   if (state.find.query) refreshFind(false);
   else renderNavigation();
   updatePane();
@@ -672,7 +908,11 @@ function applySharedDocument(next) {
 function mountEditor(content,mount,region) {
   const instance = createEditor(document.createElement('div'),content,{
     update:onEditorUpdate,selection:() => { if(editor===instance){ if(activeSection().index!==visibleSection)syncPage();syncRibbon();syncStatus(); } },trackTyping:() => state.tracking&&!state.merge.preview,
-    editable:isEditable,openLink:url => desktop.openLink(url).catch(report),revisionAuthor:()=>state.prefs.author||'作者',editTextBox:()=>void dispatch('editTextBox'),
+    editable:isEditable,openLink:url => desktop.openLink(url).catch(report),revisionAuthor:()=>state.prefs.author||'作者',
+    editTextBox:()=>void dispatch('editTextBox'),editEquation:()=>void dispatch('equationEdit'),
+    allowTextDrag:()=>state.prefs.allowTextDrag!==false,
+    /// 编辑器在每次输入和超链接操作时读取当前设置。
+    editPreferences:()=>state.prefs,
   });
   try { instance.state.doc.check(); } catch (error) { instance.destroy(); throw error; }
   mount.replaceChildren(instance.options.element);
@@ -701,6 +941,8 @@ function mountEditor(content,mount,region) {
 }
 
 function updateDocument(next,shared) {
+  /// 浮动工作表只归属当前文档，切换时释放它的输入和事件处理器。
+  dismissMapDataWindow();
   closeNativeLayout();
   const previous = primaryEditor;
   const newEditor = mountEditor(next.content,$('#editor'),canvas);
@@ -710,17 +952,33 @@ function updateDocument(next,shared) {
   primaryEditor = newEditor;
   editor = newEditor;
   activeCanvas = canvas;
+  /// 新文档独立维护当前的对象选择状态。
+  state.selectingObjects=false;
+  workspace.classList.remove('selecting-objects');
   state.document = { ...next, content: editor.getJSON() };
   state.open = true;
   state.backstage = '';
   state.mode = 'print';
   state.restricted = false;
+  /// 按已验证的文档来源或文件类型启用只读视图。
+  state.protectedView=Boolean(next.protection);
+  lastRecoveryDraft=null;
   state.tracking = false;
   state.review = 'all';
+  /// 切换文档时清空模型摄影机的临时交互状态。
+  state.modelPan='';
+  state.modelCameraExpanded=false;
+  state.modelPanePage='model';
+  state.modelDetails={};
+  state.comparisonSourceView=next.showComparisonSources?'both':'hide';
+  state.activeRevisionId='';
+  state.reviewFlags={comments:true,content:true};
+  state.reviewAuthor='';
   state.tab = 'home';
   state.side = '';
   state.split = false;
   state.headerStory = null;
+  newEditor.setEditable(isEditable());
   state.printPages = null;
   state.pages = 1;
   canvasPageCounts.delete(canvas);
@@ -731,6 +989,7 @@ function updateDocument(next,shared) {
   outlineCollapsed = new Set();
   state.collapsed = Boolean(state.prefs.collapsed);
   clearTimeout(recoveryTimer);
+  recoveryTimer=null;
   clearTimeout(autosaveTimer);
   void documentSync.attach(state.document,shared);
   renderShell();
@@ -765,6 +1024,8 @@ function returnEditor(focus = true) {
 }
 
 function goBackstage(section = 'home') {
+  /// 工作表浮动于文档编辑区域，打开文件页时让出工作区。
+  dismissMapDataWindow();
   state.backstage = section;
   state.recentFilter = 'all';
   renderShell();
@@ -786,45 +1047,93 @@ async function fileTask(operation) {
   finally { busy = false; }
 }
 
-const isEditable = () => !['read','native'].includes(state.mode) && !state.restricted && !state.merge.preview && !state.headerStory;
+const isEditable = () => !['read','native'].includes(state.mode) && !state.restricted && !state.protectedView && !state.merge.preview && !state.headerStory;
+
+/** @brief 刷新受保护的视图和由信任中心控制的安全消息栏。 */
+function renderTrustBanners() {
+  /// 文档来源提示和宏提示分别呈现，按窗口状态隐藏无关操作。
+  const banner=$('#protected-view'),protection=state.document.protection;
+  const messages={
+    internet:'请注意，来自 Internet 的文件可能包含病毒。除非需要编辑，否则最好留在受保护的视图中。',
+    location:'此文件来自可能不安全的位置。文件已在受保护的视图中打开。',
+    outlook:'此文件是 Outlook 附件。文件已在受保护的视图中打开。',
+    fileBlock:'信任中心的文件阻止设置要求在受保护的视图中打开此文件类型。',
+  };
+  banner.hidden=!state.open||!state.protectedView;
+  if (!banner.hidden) {
+    $('#protected-view-message').textContent=messages[protection.reason]||messages.location;
+    $('[data-action="enableEditing"]',banner).hidden=protection.locked;
+  }
+  const policy=state.trust;
+  $('#word-active-content').hidden=!state.open||state.protectedView||!state.document.vbaProject||
+    policy?.macroNotice==='silent'||policy?.messageBar==='never';
+}
+
+/**
+ * @brief 在信任中心要求提示时确认含审阅标记的保存或打印。
+ * @param {string} operation 打印或保存对应的操作文字。
+ * @param {object} source 将要导出的文档及批注。
+ * @param {object} [content] 需要单独保存的正文。
+ * @param {boolean} [quiet=false] 是否使用自动保存等后台操作。
+ * @returns {Promise<boolean>} 允许继续时返回真。
+ */
+async function confirmTrustMarkup(operation,source,content,quiet=false) {
+  /// 根据实际导出正文和批注判定提示，后台保存等待用户主动操作。
+  if (!state.trust?.warnMarkup) return true;
+  const document=content?editor.schema.nodeFromJSON(content):editor.state.doc;
+  if (!ribbonReferences(document).revisions&&!source.notes?.some(note=>note.kind==='comment')) return true;
+  if (quiet) return false;
+  return Boolean(await dialog('Microsoft Word','<p>此文档包含修订或批注。</p>',{accept:operation,className:'office-native-dialog'}));
+}
 
 async function saveDocument({ force = false, title = state.document.title, format, quiet = false, content, update = true, source,directory } = {}) {
   if (!state.open) return false;
+  if (state.protectedView) { if (!quiet) notify('此文档处于受保护的视图。'); return false; }
   if (!content && format!=='txt') await flushSmartArt(app);
   await documentSync.flush();
   const current = state.document;
   const saving = source || current;
-  format ||= saving.format === 'docm' ? 'docm' : 'docx';
-  const path = current.path && !force ? { path: current.path, name: current.path.split(/[\\/]/).at(-1) } : await desktop.savePath(title,format,directory);
+  /// 文件属性隐私和审阅提示在原位保存与另存为中共享。
+  if (!await confirmTrustMarkup('保存',saving,content,quiet)) return false;
+  /// 已有文档保留其格式，新文档使用用户选择的默认保存格式。
+  format ||= ['docx','docm','doc','rtf','odt'].includes(saving.format) ? saving.format : state.prefs.defaultSaveFormat || 'docx';
+  /// 明确选择的保存文件夹优先，初次保存时使用默认本地文件位置。
+  const path = current.path && !force ? { path: current.path, name: current.path.split(/[\\/]/).at(-1) } :
+    await desktop.savePath(title,format,directory||state.prefs.defaultSaveDirectory);
   if (!path) return false;
   const fileFormat = path.name.split('.').at(-1).toLowerCase();
-  if (saving.vbaProject && fileFormat === 'docx') {
-    const accepted = await dialog('Microsoft Word', '<p>Word 文档 (*.docx) 将移除 VBA 项目。要保留 VBA 项目，请另存为 Word 启用宏的文档 (*.docm)。</p>', { accept:'保存为 DOCX' });
+  if (saving.vbaProject && !['docm','xps'].includes(fileFormat)) {
+    /// 选择兼容格式前说明宏项目的保存边界。
+    const accepted = await dialog('Microsoft Word','<p>所选格式将移除 VBA 项目。要保留 VBA 项目，请另存为 Word 启用宏的文档 (*.docm)。</p>',{accept:'继续保存'});
     if (!accepted) return false;
   }
   const revision = state.revision;
   const data = content || (state.merge.preview && state.merge.original) || editor.getJSON();
   if (fileFormat === 'txt' && current.path && !force) throw new Error('文本副本请通过“另存为”保存。');
   const plainDoc = fileFormat === 'txt' ? editor.schema.nodeFromJSON(data) : null;
-  const bytes = plainDoc ? new TextEncoder().encode(plainDoc.textBetween(0,plainDoc.content.size,'\r\n')) : writeDocx({ ...saving, title },data,fileFormat);
+  const bytes = plainDoc ? new TextEncoder().encode(plainDoc.textBetween(0,plainDoc.content.size,'\r\n')) :
+    writeDocx({ ...saving, title, removePersonalInfo:state.trust?.removePersonalInfo===true },data,fileFormat);
   state.recent = await desktop.write(path.path,bytes);
   if (update && !plainDoc && state.document === current) {
     current.path = path.path;
-    current.title = path.name.replace(/\.doc[xm]$/i,'');
+    current.title = path.name.replace(/\.[^.]+$/,'');
     current.source = null;
     current.format = fileFormat;
     current.vbaProject = fileFormat === 'docm' ? saving.vbaProject || null : null;
     if (revision === state.revision) {
       current.dirty = false;
       clearTimeout(recoveryTimer);
+      recoveryTimer=null;
     }
     documentSync.changed();
     await documentSync.flush();
     if (!current.dirty) { await desktop.dirty(false); await persistRecovery(); }
     if (!quiet) returnEditor(false);
-    else syncStatus();
+    else { syncWindowTitle(); syncStatus(); }
   }
   if (!quiet) notify(plainDoc ? '已保存纯文本副本。' : '文档已保存。');
+  /// 启用保存时检查的用户可在完成保存后定位文档中的辅助功能问题。
+  if (!quiet&&update&&!plainDoc&&state.prefs.checkAccessibilityOnSave) openPane('accessibility');
   return true;
 }
 
@@ -847,20 +1156,29 @@ async function discardOrSave() {
   const response = await desktop.confirm(state.document.title);
   if (response === 'cancel') return false;
   if (response === 'save') return (await saveDocument()) && !state.document.dirty;
+  /// 用户选择保留恢复副本时保留已成功保存的上一版本。
+  if (state.prefs.keepUnsaved&&lastRecoveryDraft) await desktop.keepDraft(lastRecoveryDraft);
   clearTimeout(autosaveTimer);
   clearTimeout(recoveryTimer);
+  recoveryTimer=null;
   return true;
 }
 
-function decodeRecord(record) {
-  const title = record.name.replace(/\.(doc[xm]|txt)$/i,'');
-  const word = /\.doc[xm]$/i.test(record.name);
-  const next = word ? readDocx(record.bytes,title) : makeDocument(title,decodeText(record.bytes).split(/\r\n|\n|\r/).map(line=>paragraph(line)));
+/** @brief 将本地文件记录转换为可编辑文档模型。 */
+async function decodeRecord(record) {
+  /// 旧文档和 PDF 的本地转换产物为 DOCX，文件标题仍来自原路径。
+  const title = record.name.replace(/\.(?:doc[xm]?|rtf|odt|pdf|txt)$/i,'');
+  const word = record.converted || /\.doc[xm]$/i.test(record.name);
+  const pdf=/\.pdf$/i.test(record.name);
+  const next = word ? readDocx(record.bytes,title) : pdf ? await importWordPdf(record.bytes,title) :
+    makeDocument(title,decodeText(record.bytes).split(/\r\n|\n|\r/).map(line=>paragraph(line)));
   if (record.sourceZone >= 0) {
     next.sourceZone = record.sourceZone;
     markOleSource(next.content,record.sourceZone);
   }
-  if (word && next.own && !next.warnings.length) next.path = record.path;
+  /// 保留主进程针对文件字节和来源生成的保护记录。
+  next.protection=record.protection||null;
+  if (word && next.own && !record.converted && !next.warnings.length) next.path = record.path;
   else next.source = record.path;
   return next;
 }
@@ -870,9 +1188,10 @@ function recordNotice(next) {
   else if (next.source) notify('编辑的是本机副本。首次保存时可选择文件位置。');
 }
 
-function openRecord(record) {
+/** @brief 等待文件解析完成后再替换当前文档。 */
+async function openRecord(record) {
   if (!record) return false;
-  const next = decodeRecord(record);
+  const next = await decodeRecord(record);
   updateDocument(next);
   desktop.remember(record.path).then(recent => { state.recent = recent; }).catch(report);
   recordNotice(next);
@@ -885,14 +1204,20 @@ async function openChosen(getRecord) {
   if (!state.open) return openRecord(record);
   await documentSync.flush();
   if (await desktop.focusOpen(record.path)) { returnEditor(false); return true; }
-  const next = decodeRecord(record);
+  const next = await decodeRecord(record);
   await openNewDocument(next);
   state.recent = await desktop.remember(record.path);
   return true;
 }
 
 async function openNewDocument(next,options = {}) {
-  if (!state.open) { updateDocument(next); if(options.pane)openPane(options.pane); return true; }
+  if (!state.open) {
+    /// 无其他文档时复用本窗口，保留指定的窗格及打印入口。
+    updateDocument(next);
+    if (options.pane) openPane(options.pane);
+    if (options.showPrint) goBackstage('print');
+    return true;
+  }
   await desktop.newDocumentWindow(next,options);
   returnEditor(false);
   return true;
@@ -938,6 +1263,17 @@ function activeSection() {
   const position=editor?.state.selection.from || 0;
   const index=Math.max(0,list.findIndex(section=>section.pos>=position));
   return { ...list[index],index,count:list.length };
+}
+
+/**
+ * @brief 按审阅方式显示当前节的页眉和页脚，编辑数据保持在会话中。
+ * @param {object} section 已定位的页面分节。
+ * @returns {object} 页面呈现用的布局。
+ */
+function reviewSectionLayout(section) {
+  /// 文末分节和每个实际分节符均使用稳定标识。
+  const id=section.node?section.layout.wordComparisonSection:'last';
+  return wordReviewStoryLayout(section.layout,state.document.content?.attrs?.wordReferenceChanges,state.review,id);
 }
 
 function updateSectionLayouts(patch,index) {
@@ -1000,7 +1336,7 @@ function patchStoryLayout(patch) {
 }
 
 function beginStory(kind,variant) {
-  if (state.restricted || state.mode==='read' || state.merge.preview) return;
+  if (state.restricted || state.protectedView || state.mode==='read' || state.merge.preview) return;
   const before = state.headerStory;
   const index = before?.section ?? Math.max(0,sections().findIndex(section=>section.pos>=editor.state.selection.from));
   state.headerStory = { kind,variant:variant||before?.variant||'default',section:index,tab:before?.tab||state.tab };
@@ -1076,14 +1412,41 @@ function setPreference(key,value) {
 }
 
 function setZoom(value) {
-  setPreference('zoom',clamp(Math.round(Number(value)/5)*5 || 100,40,200));
+  /// Word 的手动缩放允许任意整数百分比。
+  setPreference('zoom',clamp(Math.round(Number(value))||100,10,500));
   syncStatus();
+}
+
+/**
+ * @brief 将缩放对话框的选项应用到当前编辑视图。
+ * @param {string} mode 缩放或页面适应模式。
+ * @param {number} [value] 自定义百分比或并排页数。
+ */
+function applyZoomChoice(mode,value) {
+  /// 计算可用画布尺寸，再按页形或文字宽度得到比例。
+  if (mode==='percent') { setZoom(value); return; }
+  if (mode==='multiple') setMode('side');
+  else if (state.mode==='side') setMode('print');
+  const layout=activeSection().layout;
+  const [width,height]=dimensions(layout).map(mm=>mm*96/25.4);
+  const area=Math.max(60,activeCanvas.clientWidth-48);
+  const tall=Math.max(60,activeCanvas.clientHeight-41);
+  if (mode==='pageWidth') setZoom(area/width*100);
+  else if (mode==='textWidth') {
+    const {left,right}=effectiveMargins(layout);
+    setZoom(area/(width-(left+right)*96/25.4)*100);
+  } else {
+    const pages=mode==='multiple'?Math.max(1,Math.min(4,value||2)):1;
+    setZoom(Math.floor(Math.min(area/(pages*width+(pages-1)*canvasPageGap),tall/height)*100));
+  }
 }
 
 function setMode(mode) {
   if (state.headerStory) endStory();
   if (mode !== 'native') closeNativeLayout();
   state.mode = mode;
+  /// 切换页面移动方向时回到页面起始位置。
+  if (mode==='side' || canvas.scrollLeft) canvas.scrollTo({top:0,left:0,behavior:'auto'});
   for (const view of [primaryEditor,lowerEditor]) view?.setEditable(isEditable());
   returnEditor(false);
 }
@@ -1171,7 +1534,9 @@ async function insertFileText() {
   await fileTask(async()=>{
     const record=await desktop.open();
     if (!record) return;
-    const source=decodeRecord(record);
+    /// 先在文档窗口完成保护确认，再将文件正文作为可编辑内容插入。
+    if (record.protection) throw new Error('请先在文档窗口中打开此文件并启用编辑。');
+    const source=await decodeRecord(record);
     const imported=prepareInsertedDocument(editor,source);
     if (!editor.chain().focus().insertContent(imported.content).run()) return;
     if (imported.notes.length) {
@@ -1183,7 +1548,13 @@ async function insertFileText() {
   });
 }
 
-function previewPayload() { return printContent(editor,state.document,state.review); }
+/** @brief 为打印和打印预览构造同一份文档内容。 */
+function previewPayload() {
+  /// 应用当前审阅模式及打印图形选项。
+  const review=state.trust?.printHiddenMarkup&&ribbonReferences(editor.state.doc).revisions?'all':
+    state.review==='simple'||!state.reviewFlags.content?'final':state.review;
+  return printContent(editor,state.document,review,editor.getHTML(),state.prefs);
+}
 
 async function previewBytes() {
   if (state.mode==='native' && nativeLayoutView) return nativeLayoutView.bytes;
@@ -1205,37 +1576,239 @@ function wordStats() {
 }
 
 function hidePopup() {
+  previewRibbonCommand(editor,null);
+  closeSubmenus();
   popup.hidden = true;
   popupAnchor?.setAttribute('aria-expanded','false');
   popupAnchor = null;
   lastPopup = null;
 }
 
+/**
+ * @brief 收起浮动格式工具栏并移除其重复的功能区控件。
+ */
+function hideMiniToolbar() {
+  /// 若菜单属于该工具栏，同时关闭对应的级联选项。
+  if (miniToolbar.hidden) return;
+  if (popupAnchor && miniToolbar.contains(popupAnchor)) hidePopup();
+  miniToolbar.hidden=true;
+  miniToolbar.replaceChildren();
+}
+
+/**
+ * @brief 在鼠标完成文字选择时显示靠近指针的浮动工具栏。
+ * @param {PointerEvent} event 正文中的鼠标释放事件。
+ */
+function showMiniToolbar(event) {
+  /// 避免节点、空选区及只读文档唤起字符格式工具。
+  if (state.prefs.showMiniToolbar===false || !isEditable() || !editor?.view.dom.contains(event.target) || event.button!==0) return;
+  const {selection}=editor.state;
+  if (!(selection instanceof TextSelection) || selection.empty || !editor.state.doc.textBetween(selection.from,selection.to,'').trim()) return;
+  miniToolbar.innerHTML=miniFormatRibbon(context());
+  paintIcons(miniToolbar);
+  miniToolbar.hidden=false;
+  miniToolbar.style.left=`${clamp(event.clientX-10,4,innerWidth-miniToolbar.offsetWidth-4)}px`;
+  const above=event.clientY-miniToolbar.offsetHeight-12;
+  miniToolbar.style.top=`${above>=4?above:Math.min(innerHeight-miniToolbar.offsetHeight-4,event.clientY+14)}px`;
+}
+
+/**
+ * @brief 根据选区格式生成主菜单或级联菜单的内容。
+ * @param {string} key 菜单标识。
+ * @returns {string} 当前状态对应的菜单 HTML。
+ */
+function popupContent(key) {
+  /// 汇总选区的段落和列表状态，让菜单显示当前样式与可用命令。
+  const paragraphState={ ...editor?.getAttributes('paragraph'),...Object.fromEntries(Object.entries(editor?.getAttributes('heading')||{}).filter(([,value])=>value!=null)) };
+  const bulletList=Boolean(editor?.isActive('bulletList'));
+  const orderedList=Boolean(editor?.isActive('orderedList'));
+  const cursor=editor?.state.selection.$from;
+  let listLevel=-1;
+  let multilevelStyle=null;
+  for (let depth=0; cursor && depth<=cursor.depth; depth++) {
+    if (['bulletList','orderedList'].includes(cursor.node(depth).type.name)) listLevel++;
+    if (cursor.node(depth).attrs.multilevelStyle) multilevelStyle=cursor.node(depth).attrs.multilevelStyle;
+  }
+  /// 收集当前文档中使用过的项目符号，供图库的文档区域复用。
+  const documentBullets=[];
+  if (key==='bulletStyles') editor?.state.doc.descendants(node=>{
+    if (node.type.name!=='bulletList' || documentBullets.length>=12) return;
+    const a=node.attrs;
+    const record={style:a.bulletStyle || 'disc',symbol:a.bulletSymbol || null,alignment:a.listAlign || 'left',image:a.bulletImage || null,font:a.bulletFont || null};
+    if (!documentBullets.some(item=>JSON.stringify(item)===JSON.stringify(record))) documentBullets.push(record);
+  });
+  const listState={ ...paragraphState,listActive:bulletList||orderedList,orderedList,listLevel,
+    activeQuickStyle:key==='styles'?activeQuickStyle(editor):null,canEdit:isEditable(),
+    undoCount:key==='undoHistory'&&editor?undoDepth(editor.state):0,
+    bulletStyle:bulletList ? editor.getAttributes('bulletList').bulletStyle || 'disc' : 'none',
+    numberStyle:orderedList ? editor.getAttributes('orderedList').numberStyle || editor.getAttributes('orderedList').type || '1' : 'none',multilevelStyle,
+    textScale:editor?.getAttributes('textStyle').textScale,textColor:editor?.getAttributes('textStyle').color,
+    underlineStyle:key==='underlineStyles' && editor?.isActive('underline') ? editor.getAttributes('underline').style || 'single' : null,
+    hasTextSelection:Boolean(['asianLayout','insertTable'].includes(key) && editor && !editor.state.selection.empty && editor.state.doc.textBetween(editor.state.selection.from,editor.state.selection.to,'').length),
+    documentBullets,recentBullets:state.recentBullets || [],chartModel:editor?.state.selection.node?.attrs.chartModel,
+    tableDesign:tableDesignSelection(editor),model3D:editor?.state.selection.node?.type.name==='wordModel3D'?editor.state.selection.node.attrs:null };
+  /// 字体菜单的多个区段共享当前选区的字体信息。
+  const fontContent=['fontFamilies','fontSizes'].includes(key) ? fontPickerMenu(key,{
+    ...wordSelectionFont(editor),installedFonts:state.installedFonts,recentFonts:state.prefs.recentFonts,
+  }) : null;
+  /// 快速表格预览直接使用内置模板的文档节点。
+  if (key==='quickTables') return quickTableMenu(editor.schema,state.quickTables);
+  return fontContent ?? smartArtMenu(key,app) ?? menuContent(key,state,activeSection().layout,listState);
+}
+
+/**
+ * @brief 在功能区控件或文档位置打开一级菜单。
+ * @param {HTMLElement} anchor 菜单的无障碍锚点。
+ * @param {string} key 菜单标识。
+ * @param {string} [content] 替换默认内容的 HTML。
+ * @param {DOMRect} [point] 覆盖控件坐标的文档位置。
+ */
 function showPopup(anchor, key, content, point) {
   if (lastPopup === key && popupAnchor === anchor && !popup.hidden) { hidePopup(); return; }
-  const rect = point || anchor.getBoundingClientRect();
+  closeSubmenus();
+  /// 组合框下方按整个控件定位，分割按钮按其主按钮的左边缘定位。
+  const groupAnchor=key==='editing'?anchor.closest('.r-group'):null;
+  const rect = point || (groupAnchor || anchor.closest('.r-font-picker,.r-split,.word-table-style-strip,.word-model-views-strip,.word-style-set-strip') || anchor).getBoundingClientRect();
+  const scrollsBelow = ['fontFamilies','fontSizes','size'].includes(key);
   popupAnchor?.setAttribute('aria-expanded','false');
   popupAnchor = anchor;
   anchor.setAttribute('aria-expanded','true');
   lastPopup = key;
   popup.dataset.popup=key;
-  const paragraphState=editor?.getAttributes('heading').suppressLineNumbers ?? editor?.getAttributes('paragraph').suppressLineNumbers;
-  popup.innerHTML = content ?? smartArtMenu(key,app) ?? menuContent(key,state,activeSection().layout,{suppressLineNumbers:paragraphState});
+  popup.style.setProperty('--word-popup-anchor-width',`${rect.width}px`);
+  /// 地图元素沿用桌面 Word 的紧凑级联菜单尺寸。
+  popup.classList.toggle('word-map-elements',key==='chartElements'&&editor?.state.selection.node?.attrs.chartModel?.type==='map');
+  popup.innerHTML = content ?? popupContent(key);
   popup.hidden = false;
   paintIcons(popup);
+  /// 字体和纸张列表在控件下方滚动，保持功能区锚点可见。
+  popup.style.maxHeight = scrollsBelow ? `${Math.max(80,innerHeight-rect.bottom-6)}px` : '';
+  popup.scrollTop=0;
   popup.style.left = `${Math.max(4,Math.min(rect.left,innerWidth-popup.offsetWidth-7))}px`;
-  popup.style.top = `${Math.max(4,Math.min(rect.bottom+1,innerHeight-popup.offsetHeight-7))}px`;
+  /// 展开的表格样式图库从胶片条顶端展开，保留同一左边缘。
+  const top=key==='tableStyles'||key==='modelViews'&&anchor.closest('.word-model-views-strip')?rect.top:rect.bottom+1;
+  popup.style.top = `${Math.max(4,Math.min(top,innerHeight-popup.offsetHeight-7))}px`;
+  /// 标题的名称字段按文件基本名称选中，支持直接键入并按回车。
+  if (key==='documentTitle') $('#word-title-name',popup)?.select();
 }
 
+/**
+ * @brief 收起指定级别及更深的弹出菜单。
+ * @param {number} [depth=0] 首个需要收起的级别。
+ */
+function closeSubmenus(depth=0) {
+  /// 取消延迟展开任务并还原各菜单行的无障碍状态。
+  clearTimeout(submenuTimer);
+  for (const {panel,item} of submenuPanels.splice(depth)) {
+    item.setAttribute('aria-expanded','false');
+    panel.remove();
+  }
+}
+
+/**
+ * @brief 将子菜单定位在当前菜单条目的一侧。
+ * @param {HTMLElement} item 包含子菜单命令的条目。
+ * @returns {HTMLElement} 可供鼠标或键盘操作的子菜单。
+ */
+function showSubmenu(item) {
+  /// 按来源面板确定层级，保留仍可操作的父菜单。
+  clearTimeout(submenuTimer);
+  const parent=item.closest('.popup');
+  const depth=parent===popup ? 0 : submenuPanels.findIndex(({panel})=>panel===parent)+1;
+  if (submenuPanels[depth]?.item===item) return submenuPanels[depth].panel;
+  closeSubmenus(depth);
+  const panel=document.createElement('div');
+  panel.className='popup popup-flyout';
+  panel.dataset.popup=item.dataset.menu;
+  panel.innerHTML=popupContent(item.dataset.menu);
+  submenuPanels.push({panel,item});
+  parent.after(panel);
+  paintIcons(panel);
+  item.setAttribute('aria-expanded','true');
+  /// 右侧空间不足时将子菜单放在父菜单左边。
+  const row=item.getBoundingClientRect(), bounds=parent.getBoundingClientRect();
+  const left=bounds.right-2+panel.offsetWidth<=innerWidth-4 ? bounds.right-2 : bounds.left-panel.offsetWidth+2;
+  panel.style.left=`${Math.max(4,left)}px`;
+  panel.style.top=`${Math.max(4,Math.min(row.top-2,innerHeight-panel.offsetHeight-5))}px`;
+  return panel;
+}
+
+/**
+ * @brief 提交编辑控件里输入的字体或字号。
+ * @param {HTMLInputElement} input 功能区字体输入框。
+ */
+function commitRibbonFont(input) {
+  /// 无效输入恢复为当前选择的格式，避免提交两次或改变原文档。
+  const value = input.value.trim();
+  const size = input.dataset.change === 'fontSize';
+  const parsed = size ? fontSizePoints(value) : value;
+  const previous = input.dataset.originalValue;
+  if (!parsed || /[;{}\r\n]/.test(value) || value === previous) {
+    input.value = previous;
+    return;
+  }
+  input.dataset.originalValue=String(parsed);
+  input.value=String(parsed);
+  void dispatch(size ? 'setFontSize' : 'setFont',String(parsed));
+}
+
+/**
+ * @brief 处理可编辑字体列表的键盘选择和提交。
+ * @param {KeyboardEvent} event 功能区或弹出列表收到的按键。
+ * @returns {boolean} 按键是否由字体组合框处理。
+ */
+function handleRibbonFontKey(event) {
+  /// 打开状态下使用上下键在列表选项间移动，并支持回车和退出。
+  const input=event.target.closest('input[data-font-picker]');
+  const open=!popup.hidden && ['fontFamilies','fontSizes'].includes(lastPopup);
+  const options=open ? $$('[role="option"]',popup) : [];
+  const index=options.indexOf(event.target);
+  if (open && ['ArrowDown','ArrowUp'].includes(event.key) && options.length) {
+    const next=index<0 ? Math.max(0,options.findIndex(item=>item.getAttribute('aria-selected')==='true')) :
+      clamp(index+(event.key==='ArrowDown'?1:-1),0,options.length-1);
+    options[next].focus();
+    return true;
+  }
+  if (open && event.key==='Escape') {
+    const control=popupAnchor?.closest('.r-font-picker')?.querySelector('input');
+    hidePopup();
+    control?.focus();
+    return true;
+  }
+  if (!input) return false;
+  /// 通过鼠标打开其他菜单时组合框可保留焦点，Escape 由当前菜单处理。
+  if (event.key==='Escape'&&!popup.hidden) return false;
+  /// 输入时的退出仅撤回本次输入，Alt+下方向键按组合框方式展开列表。
+  if (event.key==='ArrowDown' && event.altKey) {
+    menuAt(input.dataset.fontPicker,input.nextElementSibling);
+    return true;
+  }
+  if (event.key==='Enter' || event.key==='Escape') {
+    if (event.key==='Enter') commitRibbonFont(input);
+    else input.value=input.dataset.originalValue;
+    editor?.commands.focus();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @brief 按点击位置选择展开主菜单或级联菜单。
+ * @param {string} key 菜单标识。
+ * @param {HTMLElement} target 触发按钮。
+ */
 function menuAt(key,target) {
-  const anchor = popup.contains(target) ? popupAnchor || target : target;
-  showPopup(anchor,key);
+  /// 菜单内部的按钮展开下一层，功能区按钮打开主菜单。
+  if (target.closest('.popup')) return showSubmenu(target);
+  showPopup(target,key);
+  return popup;
 }
 
 const app = {
   state, get editor() { return editor; }, desktop, notify, report, isEditable, markDirty, syncRibbon, renderShell, updatePane, openPane,
   setPreference,setLayout,currentLayout:()=>activeSection().layout,sectionCount:()=>activeSection().count,setMode,setZoom,persistPreferences,returnEditor,goBackstage,findPane,jump,fileTask,saveDocument,
-  discardOrSave, updateDocument, openNewDocument, openRecord, previewDialog,
+  discardOrSave, updateDocument, openNewDocument, openRecord, previewDialog,selectRibbonTab,
+  decodeRecord,
   pageAt: position=>{
     const block=editor.view.nodeDOM(position);
     const sheet=$('#sheet-wrap');
@@ -1247,7 +1820,103 @@ const app = {
 const editorActions=createActions(app);
 const oleTools=createOleTools({app,flush:()=>documentSync.flush()});
 
+/**
+ * @brief 保存单独的颜色或字体方案，并将其应用于当前文档。
+ * @param {string} kind 方案类别。
+ */
+async function editThemeScheme(kind) {
+  /// 从当前文档和本机库取出默认值，对话框确认后再修改状态。
+  const current=state.document;
+  if (!isEditable()) return;
+  const colors=kind==='themeColors';
+  const key=colors?'wordThemeColors':'wordThemeFonts';
+  const stored=state.prefs[key]||[];
+  const labels=new Set(stored.map(scheme=>scheme?.name));
+  let index=1;
+  while (labels.has('自定义 '+index)) index++;
+  const name='自定义 '+index;
+  const answer=colors?await wordDialogs.showWordThemeColors(current.layout,name):
+    await wordDialogs.showWordThemeFonts(current.layout,name,state.installedFonts||[]);
+  if (!answer||current!==state.document||!isEditable()) return;
+  const scheme=normalizeWordThemeScheme(answer,kind);
+  if (!scheme) return notify('请输入有效的主题名称和设置。');
+  /// 同名方案保留新设置，文档存有独立副本以便在其他电脑打开。
+  state.prefs[key]=[scheme,...stored.filter(entry=>entry?.name.toLocaleLowerCase()!==scheme.name.toLocaleLowerCase())].slice(0,24);
+  persistPreferences();
+  setLayout({[kind]:'',[key]:scheme,applyTo:'document'});
+}
+
 const commands = {
+  /**
+   * @brief 应用文档级设计图库方案并同步功能区。
+   * @param {string} value 以逗号分隔的方案类别和标识。
+   */
+  designPreset: value=>{
+    /// 设计属性对文档所有节生效，保留既有版式及控件状态。
+    const [key,selected]=value.split(',');
+    if (!['theme','themeColors','themeFonts','themeEffects','wordStyleSet','paragraphSpacing'].includes(key) || !isEditable()) return;
+    let changes={ [key]:selected };
+    if (key==='theme') changes={...changes,customTheme:null,themeColors:'',themeFonts:'',themeEffects:'',wordThemeColors:null,wordThemeFonts:null};
+    if (key==='themeColors'||key==='themeFonts') {
+      /// 内置方案和本机保存的自定义方案通过同一个图库命令应用。
+      const field=key==='themeColors'?'wordThemeColors':'wordThemeFonts';
+      const local=selected.startsWith('custom:');
+      const scheme=local?normalizeWordThemeScheme(state.prefs[field]?.[Number(selected.slice(7))],key):null;
+      if (local&&!scheme) return;
+      changes={[key]:local?'':selected,[field]:scheme};
+    }
+    setLayout({...changes,applyTo:'document'});
+    syncRibbon();
+  },
+  /** @brief 自定义颜色和字体由独立的本机主题库保存。 */
+  customThemeColors:()=>editThemeScheme('themeColors'),
+  customThemeFonts:()=>editThemeScheme('themeFonts'),
+  /** @brief 逐个滚动样式集胶片条。 */
+  scrollDesignStyles: direction=>{
+    /// 平移一个预览位置并保留当前文档的样式集选择。
+    $('[data-word-style-strip]',ribbon)?.scrollBy({left:Number(direction)*74});
+  },
+  /** @brief 恢复新文档所使用的主题及其设计方案。 */
+  resetTheme:()=>{
+    /// 将主题和个别覆盖属性一起恢复。
+    const {theme='office',customTheme=null,themeColors='',themeFonts='',themeEffects='',wordThemeColors=null,wordThemeFonts=null}=state.defaultLayout;
+    setLayout({theme,customTheme,themeColors,themeFonts,themeEffects,wordThemeColors,wordThemeFonts,applyTo:'document'});
+  },
+  /** @brief 恢复默认的文档样式集。 */
+  resetStyleSet:()=>commands.designPreset('wordStyleSet,'+(state.defaultLayout.wordStyleSet||'word2023')),
+  /** @brief 打开本机 THMX 文件并应用到整个文档。 */
+  browseTheme:()=>fileTask(async()=>{
+    /// 完成读取后保持当前的编辑上下文，并应用独立的主题定义。
+    const current=state.document;
+    const bytes=await desktop.pickDesignTheme();
+    if (!bytes||current!==state.document||!isEditable()) return;
+    const customTheme=readThemeFile(bytes);
+    setLayout({theme:'custom',customTheme,themeColors:'',themeFonts:'',themeEffects:'',wordThemeColors:null,wordThemeFonts:null,applyTo:'document'});
+  }),
+  /** @brief 保存 Word 可读取的主题部件。 */
+  saveTheme:()=>fileTask(async()=>{
+    /// 主题源自当前文档，保存位置由本地对话框选择。
+    if (await desktop.saveDesignFile('theme',state.document.title,writeThemeFile(state.document))) notify('已保存当前主题。');
+  }),
+  /** @brief 将当前样式写入独立的空白 Word 模板。 */
+  saveStyleSet:()=>fileTask(async()=>{
+    /// 使用样式和主题定义生成模板，保留正文文件的内容。
+    const current=state.document;
+    const template=makeDocument(current.title,[paragraph()],current.layout);
+    const bytes=writeStyleSetFile(writeDocx({...template,nativeStyles:current.nativeStyles,nativeTheme:current.nativeTheme}));
+    if (await desktop.saveDesignFile('styleSet',current.title,bytes)) notify('已保存样式集。');
+  }),
+  /** @brief 编辑整份文档默认的段前距、段后距和行距。 */
+  customDocumentSpacing:async()=>{
+    /// 预填当前方案的值，并以同一文档为应用目标。
+    const current=state.document;
+    const [,after,line,before]=wordDesignSpacing(current.layout)||['默认',8,1.16,0];
+    const values=await dialog('自定义段落间距',field('段前(B)（磅）','before',before||0,{type:'number',min:0,max:1584,step:0.5})+
+      field('段后(A)（磅）','after',after,{type:'number',min:0,max:1584,step:0.5})+
+      field('行距(N)（倍）','line',line,{type:'number',min:.5,max:10,step:.01}),{className:'office-native-dialog'});
+    if (!values||current!==state.document||!isEditable()) return;
+    setLayout({paragraphSpacing:'custom',customSpacing:{before:Number(values.before),after:Number(values.after),line:Number(values.line)},applyTo:'document'});
+  },
   ...editorActions,
   customColor:async key=>{
     if (!['tableShade','pictureBorder'].includes(key)) return editorActions.customColor(key);
@@ -1265,6 +1934,8 @@ const commands = {
   new: index => fileTask(() => newDocument(Number(index)||0)),
   open: directory => fileTask(() => openChosen(() => desktop.open(directory))),
   openFromShortcut: () => state.prefs.skipBackstage ? commands.open() : goBackstage('open'),
+  /// 未保存的文档根据用户设置选择“另存为”页面或系统保存对话框。
+  saveFromShortcut: () => !state.document.path && !state.prefs.skipBackstage ? goBackstage('saveAs') : commands.save(),
   openRecent: path => fileTask(() => openChosen(() => desktop.openRecent(path))),
   closeDocument: async () => {
     if (busy) return;
@@ -1306,15 +1977,16 @@ const commands = {
   save: () => fileTask(() => saveDocument()),
   saveAs: () => fileTask(() => saveDocument({ force:true })),
   saveFromBackstage: directory => fileTask(() => saveDocument({ force:true,title:$('#save-name').value.trim() || state.document.title,format:$('#save-format').value,directory })),
-  rename: () => fileTask(async () => {
+  /** @brief 从标题栏或文件信息页重命名当前文档。 */
+  rename: proposed => fileTask(async () => {
     if (!state.open) return;
-    const value = await prompt('重命名文档','名称',state.document.title,{ required:true });
+    const value=typeof proposed==='string'?proposed:await prompt('重命名文档','名称',state.document.title,{required:true});
     if (value?.trim() && value.trim() !== state.document.title) {
       await documentSync.flush();
       const current = state.document;
       const renamed = current.path && await desktop.rename(value.trim());
       if (renamed) {
-        current.title = renamed.name.replace(/\.doc[xm]$/i,'');
+        current.title = renamed.name.replace(/\.[^.]+$/,'');
         current.path = renamed.path;
         documentSync.changed();
         await documentSync.flush();
@@ -1326,27 +1998,83 @@ const commands = {
     }
   }),
   account: () => goBackstage('account'),
-  options: async () => {
-    const next = await showOptions(state);
-    if (!next) return;
-    state.prefs=next; state.defaultLayout=next.defaultLayout||state.defaultLayout; state.collapsed=Boolean(next.collapsed);
-    persistPreferences(); renderShell();
+  options: async category => {
+    /// 仅在确认时应用设置，关闭选项后返回当前文档。
+    const next = await showOptions(state,category,desktop.chooseFolder,
+      ()=>showTrustCenter(desktop,state).catch(report),()=>desktop.openLink('https://www.microsoft.com/trust-center').catch(report),
+      value=>desktop.exportUiPreferences(value).catch(report));
+    if (next) {
+      state.prefs=next; state.defaultLayout=next.defaultLayout||state.defaultLayout; state.collapsed=Boolean(next.collapsed);
+      /// 按修改后的恢复周期刷新计划，关闭恢复时清理当前副本。
+      clearTimeout(recoveryTimer);
+      recoveryTimer=null;
+      if (next.autoRecover===false) void persistRecovery();
+      else scheduleRecovery();
+      persistPreferences();
+    }
+    if (state.open) returnEditor();
+    else if (next) renderShell();
   },
+  /** @brief 从开发工具功能区直接打开宏设置。 */
+  macroSecurity: () => showTrustCenter(desktop,state,'macros').catch(report),
+  /** @brief 将受保护的只读视图切换为当前工作文档编辑视图。 */
+  enableEditing: () => fileTask(async()=>{
+    /// 主进程复核原文件及策略后再同步本工作文档的编辑状态。
+    const current=state.document;
+    if (!current.protection||current.protection.locked) return false;
+    await documentSync.flush();
+    if (!await desktop.enableTrustEditing()||state.document!==current) return false;
+    current.protection=null;
+    state.protectedView=false;
+    documentSync.changed();
+    await documentSync.flush();
+    setMode('print');
+    return true;
+  }),
   exportPdf: () => fileTask(async () => {
+    if (!await confirmTrustMarkup('发布',state.document)) return false;
     const useOriginal=state.mode==='native' && Boolean(nativeLayoutView);
     const {html,css}=useOriginal?{html:'',css:''}:previewPayload();
     if (await desktop.pdf(state.document.title,html,css,state.prefs.printBackground,useOriginal)) notify('已发布为 PDF。');
   }),
+  /** @brief 在本机 Word 的版式引擎中发布当前文档的 XPS。 */
+  exportXps: () => fileTask(async () => {
+    /// 发布副本使用独立路径和原生字体排版，不改变编辑文档的名称。
+    if (await saveDocument({format:'xps',force:true,update:false,quiet:true})) notify('已发布为 XPS。');
+  }),
   print: () => fileTask(async () => {
+    if (!await confirmTrustMarkup('打印',state.document)) return false;
     const options = fileScreens.readPrintOptions(backstage);
     const {html,css,pageSize}=await printerPayload(true);
     await desktop.print(html,css,{...options,pageSize,printBackground:state.prefs.printBackground});
   }),
+  /** @brief 将当前文档发送到系统默认打印机。 */
+  quickPrintDirect:()=>fileTask(async()=>{
+    /// 使用同一份打印版式和批注提示，默认打印参数交给 Windows。
+    if (!state.open||!await confirmTrustMarkup('打印',state.document)) return;
+    const {html,css,pageSize}=await printerPayload(true);
+    await desktop.print(html,css,{pageSize,printBackground:state.prefs.printBackground,quick:true});
+  }),
   printerProperties: () => desktop.printerProperties($('#print-device')?.value),
-  printPreview: () => previewDialog(), multiplePages: () => previewDialog(true),
+  printPreview: () => previewDialog(),
+  /** @brief 同时显示两页内容，保留编辑和翻页功能。 */
+  multiplePages: () => applyZoomChoice('multiple',2),
   copyPath: () => state.document.path || state.document.source ? desktop.copyText(state.document.path || state.document.source).then(() => notify('已复制文件位置。')) : notify('保存文档后可复制文件位置。'),
   collapseRibbon: () => { setRibbonCollapsed(!state.collapsed); keyTips.sync(); },
+  /** @brief 选择完整功能区或仅选项卡。 */
+  ribbonVisibility:value=>{
+    /// 与键盘折叠命令共用当前窗口的功能区状态。
+    setRibbonCollapsed(value==='tabs'); keyTips.sync();
+  },
   undo: () => { if (isEditable()) editor.chain().focus().undo().run(); },
+  /** @brief 撤消所选数量的历史操作。 */
+  undoSteps:value=>{
+    /// 按活动文档的实际历史深度裁剪请求，依次恢复文档状态。
+    if (!isEditable()) return;
+    const count=Math.min(Number(value)||0,undoDepth(editor.state),20);
+    for (let index=0;index<count;index++) if (!editor.commands.undo()) break;
+    editor.commands.focus();
+  },
   redo: () => { if (isEditable()) editor.chain().focus().redo().run(); },
   clipboard:async action=>{
     if (action!=='copy'&&!isEditable()) return;
@@ -1373,12 +2101,25 @@ const commands = {
     if (text) editor.chain().focus().insertContent(text.split(/\r?\n/).map(line=>paragraph(line))).run();
   },
   selectAll: () => editor.chain().focus().selectAll().run(),
+  /** @brief 切换正文中图形对象的选择模式。 */
+  selectObjects:() => {
+    /// 保留编辑器焦点，使下一次点击或 Escape 能完成对象选择。
+    if (!isEditable()) return;
+    state.selectingObjects=!state.selectingObjects;
+    workspace.classList.toggle('selecting-objects',state.selectingObjects);
+    editor.view.focus();
+  },
   find: () => findPane(),
   findDialog: () => findDialog('find'),
   replaceDialog: () => findDialog('replace'),
   replace: () => findPane(true),
   navTab: tab => setNavigation(true,tab), closeNav: () => setNavigation(false),
-  outline: () => setNavigation(true,'headings'),
+  /** @brief 使用大纲版式并显示标题导航。 */
+  outline: () => {
+    /// 编辑器正文继续支持标题和段落的改变。
+    setMode('outline');
+    setNavigation(true,'headings');
+  },
   navigation: () => setNavigation(!state.prefs.navigation),
   matchCase: () => { state.find.matchCase=!state.find.matchCase; refreshFind(); },
   nextMatch: () => jumpMatch(state.find.index+1), prevMatch: () => jumpMatch(state.find.index-1), pickMatch: jumpMatch,
@@ -1390,25 +2131,55 @@ const commands = {
     else outlineCollapsed.add(pos);
     renderNavigation();
   },
-  scrollPage: number => state.mode==='native' && nativeLayoutView ? nativeLayoutView.jump(Number(number)) : activeCanvas.scrollTo({top:(Number(number)-1)*getPageHeight(),behavior:'auto'}),
+  /** @brief 按当前的页面移动方向定位到指定页码。 */
+  scrollPage: number=>{
+    /// 原始版式、横向页面和纵向页面分别使用对应的坐标。
+    if (state.mode==='native'&&nativeLayoutView) return nativeLayoutView.jump(Number(number));
+    const offset=Number(number)-1;
+    return activeCanvas.scrollTo(state.mode==='side'?{left:offset*sidePageWidth(),behavior:'auto'}:{top:offset*getPageHeight(),behavior:'auto'});
+  },
   goto: () => findDialog('goto'),
   zoomIn: () => setZoom(state.prefs.zoom+10), zoomOut: () => setZoom(state.prefs.zoom-10),
   zoom100: () => setZoom(100),
   zoomDialog: async () => {
-    const value=await prompt('显示比例','百分比',state.prefs.zoom,{ type:'number',min:40,max:200,step:5 });
-    if (value != null) setZoom(value);
+    /// 预设和自定义比例统一使用专用的缩放窗口。
+    const value=await wordDialogs.showZoomDialog(state.prefs.zoom);
+    if (value) applyZoomChoice(value.mode,Number(value.value));
   },
-  pageWidth: () => setZoom((activeCanvas.clientWidth-50)/(dimensions(state.document.layout)[0]*96/25.4)*100),
-  onePage: () => setZoom(Math.min((activeCanvas.clientWidth-50)/(dimensions(state.document.layout)[0]*96/25.4),(activeCanvas.clientHeight-34)/(dimensions(state.document.layout)[1]*96/25.4))*100),
+  pageWidth: () => applyZoomChoice('pageWidth'),
+  onePage: () => applyZoomChoice('whole'),
+  /** @brief 以横向页面移动打开当前文档。 */
+  sidePages:() => applyZoomChoice('multiple',1),
+  /** @brief 打开适合连续阅读的沉浸式正文。 */
+  immersiveReader:() => {
+    /// 保持当前文档及选区，使用专注阅读布局显示完整内容。
+    state.focus=true;
+    setMode('read');
+  },
   vertical: () => setMode('print'), readMode: () => setMode('read'), printMode: () => setMode('print'), webMode: () => setMode('web'), draftMode: () => setMode('draft'),
   nativeLayout: showOriginalLayout,
   focus: () => { state.focus=!state.focus; renderShell(); },
   ruler: () => setPreference('ruler',!state.prefs.ruler), grid: () => setPreference('grid',!state.prefs.grid), marks: () => setPreference('marks',!state.prefs.marks),
   autosave: () => { setPreference('autosave',!state.prefs.autosave); if (state.prefs.autosave && state.document.dirty && state.document.path) void fileTask(() => saveDocument({ quiet:true })); },
-  quickSetting: key => setPreference(key,!state.prefs[key]),
+  /** @brief 切换单个快速访问命令的可见性。 */
+  quickSetting:key=>{
+    /// 根据设置清单处理旧版本缺省值。
+    const command=wordQuickAccessCommands.find(item=>item[0]===key);
+    if (command) setPreference(key,!wordQuickAccessVisible(state.prefs,command));
+  },
+  /** @brief 在标题栏与功能区下方切换快速访问工具栏。 */
+  quickPlacement:()=>setPreference('quickBelowRibbon',!state.prefs.quickBelowRibbon),
+  /** @brief 设置快速访问工具栏整体显示状态。 */
+  showQuickAccess:value=>setPreference('quickHidden',value==='hide'),
+  /** @brief 在鼠标尺寸与触摸尺寸之间切换。 */
+  touchMode:value=>setPreference('touchMode',value==='touch'),
+  /** @brief 打开当前文档的系统文件位置。 */
+  showFileLocation:()=>desktop.showFileLocation(),
+  /** @brief 从当前文档的样式列表选择要应用的样式。 */
   applyStyles: async () => {
-    const styles = [['normal','正文'],['compact','无间隔'],['h1','标题 1'],['h2','标题 2'],['h3','标题 3'],['title','标题'],['subtitle','副标题'],['quote','引用']];
-    const value = await prompt('应用样式','样式名','normal',{ options:styles });
+    /// 应用对话框与样式图库使用同一份文档样式。
+    const styles=quickStyleChoices(state.document.nativeStyles,true).map(({key,label})=>[key,label]);
+    const value=await prompt('应用样式','样式名(N):',activeQuickStyle(editor),{options:styles});
     if (value) commands.style(value);
   },
   header: () => beginStory('header'), footer: () => beginStory('footer'),
@@ -1423,16 +2194,33 @@ async function dispatch(action,arg,target) {
   if (action!=='tab' && action!=='collapseRibbon' && editor && !workspace.hidden && popup.hidden) syncRibbon();
 }
 
+/** @brief 提交标题菜单中的文件名称。 */
+popup.addEventListener('submit',event=>{
+  /// 读取已校验的单行名称，再交给既有文件事务。
+  if (event.target.id!=='word-title-form') return;
+  event.preventDefault();
+  const name=event.target.elements.name.value.trim();
+  if (!name) return;
+  hidePopup();
+  void dispatch('rename',name);
+});
+
 document.addEventListener('click',event => {
   const target = event.target.closest('button,[data-action]');
   if (event.target.closest('[data-footnote]') && !target) {
     state.comment = event.target.closest('[data-footnote]').dataset.footnote;
     openPane('notes');
   }
-  if (!target || target.disabled) { if (!popup.contains(event.target) && !event.target.closest('.title-search')) hidePopup(); return; }
-  if (target.dataset.menu) { menuAt(target.dataset.menu,target); return; }
+  if (!target || target.disabled) { if (!event.target.closest('.popup,.title-search')) hidePopup(); return; }
+  if (target.dataset.menu) {
+    const panel=menuAt(target.dataset.menu,target);
+    /// 键盘触发时将焦点移动到菜单内的第一个命令。
+    if (event.detail===0 && !panel.hidden && !target.closest('.r-font-picker,#doc-title')) $('button:not(:disabled)',panel)?.focus();
+    return;
+  }
   if (target.dataset.action) {
     hidePopup();
+    if (miniToolbar.contains(target)) hideMiniToolbar();
     void dispatch(target.dataset.action,target.dataset.arg,target);
   }
 });
@@ -1440,8 +2228,17 @@ document.addEventListener('click',event => {
 document.addEventListener('mousedown',event=>selectObjectOnCanvas(app,event),true);
 document.addEventListener('mousedown',event => {
   keyTips.clear();
-  if (event.target.closest('.ribbon button,.popup button,.status-bar button,.tab-strip button,.quick-access button')) event.preventDefault();
+  if (event.target.closest('.ribbon button,.word-mini-toolbar button,.popup button,.status-bar button,.tab-strip button,.quick-access button')) event.preventDefault();
 });
+
+/// 浮动工具栏由文字选择触发，点击其他区域时释放其占用空间。
+document.addEventListener('pointerdown',event=>{
+  if (!miniToolbar.contains(event.target) && !event.target.closest('.popup')) hideMiniToolbar();
+},true);
+document.addEventListener('pointerup',event=>{
+  if (event.target.closest('.tiptap')) requestAnimationFrame(()=>showMiniToolbar(event));
+});
+bindRibbonTips(()=>state.prefs.screenTips);
 
 document.addEventListener('input',event => {
   const target = event.target;
@@ -1463,13 +2260,20 @@ document.addEventListener('input',event => {
 
 document.addEventListener('change',event => {
   const element=event.target;
+  /// 切换底纹颜色的对比度筛选，同时保持图库打开。
+  if (element.hasAttribute('data-shade-contrast') && popupAnchor) {
+    state.shadeHighContrast=element.checked;
+    lastPopup=null;
+    showPopup(popupAnchor,'shade');
+    return;
+  }
   if (element.dataset.storyOption) { void dispatch('storyOption',element.dataset.storyOption); return; }
   if (element.dataset.toggle) { void dispatch(element.dataset.toggle); return; }
   const key=element.dataset.change;
   if (!key) return;
   const value=element.value;
-  if (key==='font') void dispatch('setFont',value);
-  else if (key==='fontSize') void dispatch('setFontSize',value);
+  /// 字体组合框和其他功能区字段按各自的规则提交。
+  if (element.dataset.fontPicker) commitRibbonFont(element);
   else if (key==='theme') setPreference('theme',value);
   else if (key==='recipient') void dispatch('mergeNavigate',`index:${Number(value)-1}`);
   else if (key==='citationStyle') state.citationStyle=value;
@@ -1477,23 +2281,106 @@ document.addEventListener('change',event => {
   else if (key==='paperOrientation') setLayout({ orientation:value });
   else if (key==='printMargin' && value) void dispatch('marginPreset',value);
   else if (key==='tableRowHeight' || key==='tableColumnWidth') void dispatch(key,value);
+  /// 旋转和尺寸控件共用入口，保留字段的坐标轴标识。
+  else if (key==='modelField') void dispatch('modelField',`${element.dataset.modelField},${value}`);
+  else if (key==='modelAppearance') void dispatch('modelAppearanceSet',element.dataset.modelAppearance+','+
+    (element.type==='checkbox'?Number(element.checked):value));
+  /// 图表属性统一交给模型命令校验，渲染器保留对复选框的布尔状态。
+  else if (key==='chartFormatPart') void dispatch(key,value);
+  else if (key==='chartFormatValue') void dispatch(key,element.dataset.chartFormatField+','+
+    (element.type==='checkbox'?element.checked:value));
+  /// 将功能区的显示单位换算为段落使用的磅。
+  else if (element.dataset.layoutScale && value!=='' && Number.isFinite(Number(value))) {
+    void dispatch('paragraphValue',`${key},${Number(value)*Number(element.dataset.layoutScale)}`);
+  }
   else void dispatch('paragraphValue',`${key},${value}`);
 });
 
 document.addEventListener('pointerover',event => {
+  /// 格式图库悬停期间只改变预览修饰。
+  const formatOption=event.target.closest('.popup button');
+  if (formatOption && state.prefs.livePreview!==false && !formatOption.contains(event.relatedTarget)) previewRibbonCommand(editor,formatOption);
+  /// 悬停子菜单行片刻后展开，经过相邻命令时留出移向子菜单的时间。
+  const row=event.target.closest('.popup .menu-item');
+  if (row && !row.contains(event.relatedTarget)) {
+    clearTimeout(submenuTimer);
+    if (row.dataset.menu && !row.disabled) submenuTimer=setTimeout(()=>{ if (row.isConnected && row.matches(':hover')) showSubmenu(row); },180);
+    else {
+      const panel=row.closest('.popup');
+      const depth=panel===popup ? 0 : submenuPanels.findIndex(entry=>entry.panel===panel)+1;
+      submenuTimer=setTimeout(()=>{ if (row.isConnected && row.matches(':hover')) closeSubmenus(depth); },180);
+    }
+  }
   const element=event.target.closest('.table-grid button');
   if (!element) return;
   $('#table-grid-label').textContent=`${element.dataset.col} × ${element.dataset.row} 表格`;
   for (const cell of $$('.table-grid button')) cell.classList.toggle('grid-selected',Number(cell.dataset.col)<=Number(element.dataset.col)&&Number(cell.dataset.row)<=Number(element.dataset.row));
 });
+document.addEventListener('pointerout',event=>{
+  /// 离开弹出菜单后立刻恢复选择区原样。
+  const panel=event.target.closest('.popup');
+  if (panel && !panel.contains(event.relatedTarget)) previewRibbonCommand(editor,null);
+});
 
 document.addEventListener('keyup',event => keyTips.keyup(event),true);
 document.addEventListener('keydown',event => {
-  if ($('#dialog').open || event.isComposing) return;
+  /// 信任中心独立管理键盘操作，后台编辑快捷键在其打开时保持停用。
+  if ($('#dialog').open || $('.trust-dialog[open]') || event.isComposing) return;
   const stop = () => { event.preventDefault(); event.stopPropagation(); };
-  if (keyTips.keydown(event)) { stop(); return; }
+  if (handleRibbonFontKey(event)) { stop(); return; }
+  /// 用户在功能区设置中指定的按键优先进入正常编辑命令。
+  const custom=state.prefs.shortcutBindings?.[wordShortcutKey(event)];
+  if (state.open&&event.target.closest('.tiptap')&&Object.hasOwn(wordShortcutCommands,custom)) {
+    const [,action,arg]=wordShortcutCommands[custom];
+    stop();
+    void dispatch(action,arg);
+    return;
+  }
+  /// 已展开的菜单优先处理 Escape，先退出菜单再退出功能区访问键。
+  if ((event.key!=='Escape'||popup.hidden)&&keyTips.keydown(event)) { stop(); return; }
+  /// 布局列表和设计图库都使用方向键，并依据当前窗口列数移动焦点。
+  const thumbnail=event.target.closest('.popup :is(.word-layout-tile,.word-spacing-option,.word-margin-option,.word-paper-option,.word-paper-orientation,[data-word-grid-nav] button)');
+  if (thumbnail&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+    const gallery=thumbnail.closest('[data-word-grid-nav]')||thumbnail.closest('.popup');
+    const buttons=$$('button:not(:disabled)',gallery);
+    const columns=gallery.hasAttribute('data-word-grid-nav')?getComputedStyle(gallery).gridTemplateColumns.trim().split(/\s+/).length:1;
+    const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
+    const index=event.key==='Home'?0:event.key==='End'?buttons.length-1:clamp(buttons.indexOf(thumbnail)+step,0,buttons.length-1);
+    stop(); buttons[index]?.focus(); return;
+  }
+  /// 使用方向键在表格样式的七列缩略图之间移动。
+  const tile=event.target.closest('.popup[data-popup="tableStyles"] .word-table-style-tile');
+  if (tile&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+    const tiles=$$('.word-table-style-tile',popup);
+    const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[event.key];
+    const index=event.key==='Home'?0:event.key==='End'?tiles.length-1:clamp(tiles.indexOf(tile)+step,0,tiles.length-1);
+    stop(); tiles[index]?.focus(); return;
+  }
+  /// 允许使用方向键进入或离开级联菜单，以及切换菜单项。
+  const menuRow=event.target.closest('.popup .menu-item');
+  if (menuRow) {
+    const panel=menuRow.closest('.popup');
+    const index=submenuPanels.findIndex(entry=>entry.panel===panel);
+    if (event.key==='ArrowRight' && menuRow.dataset.menu && !menuRow.disabled) {
+      stop(); $('button:not(:disabled)',showSubmenu(menuRow))?.focus(); return;
+    }
+    if (index>=0 && (event.key==='ArrowLeft' || event.key==='Escape')) {
+      stop(); const {item}=submenuPanels[index]; closeSubmenus(index); item.focus(); return;
+    }
+    if (['ArrowDown','ArrowUp'].includes(event.key)) {
+      const siblings=$$('.menu-item:not(:disabled)',panel);
+      const next=(siblings.length+siblings.indexOf(menuRow)+(event.key==='ArrowDown'?1:-1))%siblings.length;
+      stop(); siblings[next]?.focus(); return;
+    }
+  }
   if (event.key==='Escape') {
     if (!popup.hidden) hidePopup();
+    else if (!miniToolbar.hidden) hideMiniToolbar();
+    /// 结束对象选择时将光标还给正文。
+    else if (state.selectingObjects) {
+      state.selectingObjects=false;
+      workspace.classList.remove('selecting-objects');
+    }
     else if (state.headerStory) endStory();
     else if (state.backstage && state.open) returnEditor();
     else if (state.focus) { state.focus=false; renderShell(); }
@@ -1507,12 +2394,20 @@ document.addEventListener('keydown',event => {
   const mod=event.ctrlKey||event.metaKey;
   if (event.altKey && !mod && event.key.toLowerCase()==='q' && state.open) { event.preventDefault(); commandSearch.focus(); return; }
   const key=event.key.toLowerCase();
+  /// Alt+= 是正文插入公式的本地快捷键。
+  if (event.altKey&&!event.shiftKey&&!mod&&key==='='&&state.open&&isEditable()) {
+    stop(); void dispatch('equationEdit'); return;
+  }
   if (event.altKey&&!event.shiftKey&&!mod&&key==='f10'&&state.open) { stop(); void dispatch('objects'); return; }
   if (mod && !event.altKey && !event.shiftKey && event.target.closest('.tiptap') && inObjectSelection() && ['arrowleft','arrowright','arrowup','arrowdown'].includes(key)) {
     stop(); void dispatch('objectNudge',key.slice(5)); return;
   }
   if(event.altKey&&!event.shiftKey&&!mod&&key==='f8') { stop(); void dispatch('macroList'); return; }
   if(event.altKey&&!event.shiftKey&&!mod&&key==='f11'&&state.open) { stop(); void dispatch('macroVisualBasic'); return; }
+  /// 引用选项卡的标记命令沿用 Word 的 Alt+Shift 快捷键。
+  if(event.altKey&&event.shiftKey&&!mod&&state.open&&['x','i'].includes(key)) {
+    stop(); void dispatch(key==='x'?'markIndexEntry':'markCitation'); return;
+  }
   if(state.open&&macroTools.handleShortcut(event)) { stop(); return; }
   if(event.altKey&&event.shiftKey&&!mod&&state.open&&['d','t'].includes(key)) {
     stop(); void dispatch(key==='d'?'insertWordDate':'insertWordTime'); return;
@@ -1527,9 +2422,17 @@ document.addEventListener('keydown',event => {
     if (next) { stop(); void dispatch('switchWindow',next.id); }
     return;
   }
-  const shortcuts = { n:'new',o:'openFromShortcut',s:event.shiftKey?'applyStyles':'save',p:'showPrint',w:'closeDocument',f:'find',h:'replaceDialog',g:'goto',f1:'collapseRibbon',f4:'closeDocument',f12:'open',d:'fontDialog',k:'link' };
+  const shortcuts = { n:'new',o:'openFromShortcut',s:event.shiftKey?'applyStyles':'saveFromShortcut',p:'showPrint',w:'closeDocument',f:'find',h:'replaceDialog',g:'goto',f1:'collapseRibbon',f4:'closeDocument',f12:'open',d:'fontDialog',k:'link' };
   const alignment = { l:'left',e:'center',r:'right',j:'justify' };
   const inText = event.target.closest('.tiptap');
+  if (!mod&&!event.altKey&&!event.shiftKey&&key==='insert'&&inText&&state.prefs.insertKeyPaste) {
+    /// Insert 键粘贴沿用普通粘贴的格式选项。
+    stop(); void dispatch('clipboard','paste'); return;
+  }
+  if (!mod&&!event.altKey&&!event.shiftKey&&key==='insert'&&inText&&state.prefs.insertKeyOvertype!==false) {
+    /// 改写与 Insert 粘贴分别处理，后者启用时优先。
+    stop(); setPreference('overtype',!state.prefs.overtype); return;
+  }
   if (mod&&!event.shiftKey&&!event.altKey&&key==='v'&&inText&&state.prefs.pastePlain) {
     stop(); void dispatch('pasteText'); return;
   }
@@ -1567,6 +2470,11 @@ for (const region of [canvas,lowerCanvas]) {
   },{passive:true});
   region.addEventListener('wheel',event => {
     if (event.ctrlKey) { event.preventDefault(); setZoom(state.prefs.zoom+(event.deltaY<0?5:-5)); }
+    else if (state.mode==='side'&&Math.abs(event.deltaY)>Math.abs(event.deltaX)&&!event.target.closest('input,select')) {
+      /// 鼠标滚轮在横页中按横向距离翻动文档。
+      event.preventDefault();
+      region.scrollLeft+=event.deltaY*(event.deltaMode===1?16:1);
+    }
   },{passive:false});
 }
 const splitter = $('#split-bar');
@@ -1598,7 +2506,8 @@ page.addEventListener('dblclick',event => {
 window.addEventListener('resize',syncStatus);
 window.addEventListener('blur',() => { if(state.open) documentSync.flush().catch(report); });
 
-const isDocumentFile = file => /\.(doc[xm]|txt)$/i.test(file?.name || '');
+/** @brief 拖放使用与打开对话框相同的本地文档扩展名。 */
+const isDocumentFile = file => /\.(?:doc[xm]?|rtf|odt|pdf|txt)$/i.test(file?.name || '');
 document.addEventListener('dragover',event => {
   if ([...(event.dataTransfer?.items || [])].some(item=>item.kind==='file')) event.preventDefault();
 });
@@ -1624,6 +2533,8 @@ desktop.onCloseRequest(async ({shared} = {}) => {
 desktop.onFileLaunch(() => void fileTask(() => openChosen(desktop.openStartup)));
 desktop.onWindowList(items => { state.windows=items; syncWindowTitle(); syncRibbon(); });
 desktop.onRecentList(items => { state.recent=items; if(state.backstage)renderRecent(state,backstage); });
+/** @brief 同步当前应用策略及消息栏，供所有打开的文档窗口使用。 */
+desktop.onTrustSettings(({policy})=>{ state.trust=policy; renderTrustBanners(); });
 desktop.onMacroList(items => { state.macros=items; updateMacroIndicators(); });
 desktop.onComparison(value => { state.comparison=value; syncRibbon(); });
 desktop.onScroll(fraction => {
@@ -1636,6 +2547,8 @@ desktop.onScroll(fraction => {
 async function start() {
   const initial = await desktop.initial();
   state.prefs = { ...defaultPreferences,...initial.settings.preferences };
+  /// 以主进程载入和迁移后的信任策略初始化文档窗口。
+  state.trust=initial.settings.trust;
   state.defaultLayout = state.prefs.defaultLayout || {};
   state.sources = state.prefs.sources || [];
   state.recent = initial.settings.recent || [];
@@ -1645,11 +2558,19 @@ async function start() {
   state.windowId = initial.windowId;
   state.windows = initial.windows;
   state.comparison = initial.comparison;
+  /// 异步填充本机字体，文档加载无需等待列表枚举。
+  desktop.installedFonts?.().then(fonts => { state.installedFonts=fonts; }).catch(() => {});
+  /// 在启动时准备内置构建基块，图库可立即显示已有模板。
+  loadQuickTables().then(templates=>{ state.quickTables=templates; }).catch(()=>{});
+  /// 在载入已有绘图之前共享地图边界资源，普通文档仍可在资源读取失败时打开。
+  await loadWordMapBoundaries().catch(()=>{});
   paintIcons();
   if (initial.attached) {
     const document = initial.attached.document;
     updateDocument(document,initial.attached);
     if (initial.startup?.pane) openPane(initial.startup.pane);
+    /// 在合并结果加载完成后展示其打印预览。
+    if (initial.startup?.showPrint) goBackstage('print');
     if (initial.startup?.kind==='document') {
       recordNotice(document);
       if (document.dirty) await persistRecovery();

@@ -1,11 +1,11 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { colorIsValid, makeDocument, normalizeLayout, paragraph, textNode } from './model.js';
-import { decodedField, fieldName, foldFields, inlineText, isSupportedField, mergeFieldName } from './word-fields.js';
+import { decodedField, fieldName, foldFields, inlineText, isSupportedField, isWordReferenceMark, mergeFieldName, mergedCharacterText } from './word-fields.js';
 import { collectTocResult, markTocTabs, tocFieldEnd, tocFieldStart } from './word-toc.js';
 import { wordScriptRuns } from './word-typography.js';
 import { makeNumberingWriter, packLists, readNumbering } from './word-numbering.js';
 import { readWordGroup, writeWordGroup, writeWordGroupShape } from './word-group.js';
-import { packageContentTypes, preserveLegacyGroup, readOleObject, readSmartArt, writeLegacyGroup, writeOleObject, writeSmartArt } from './word-native-drawings.js';
+import { packageContentTypes, preserveLegacyGroup, readNativeChart, readOleObject, readSmartArt, writeLegacyGroup, writeNativeChart, writeOleObject, writeSmartArt } from './word-native-drawings.js';
 import { drawingTextBox, objectSize, objectTransform, readDrawingFrame, textBoxContent, vmlObjectFrame, vmlTextBox, wrapDrawing, writeDrawingTextBox, writeDrawingTextBoxShape } from './word-objects.js';
 import { readPictureAttrs, writePictureAttrs } from './word-picture.js';
 import { readPageSettings, readSections, writePageSettings, writeSection } from './word-sections.js';
@@ -13,11 +13,26 @@ import { readCellAttrs, readRowAttrs, readTableAttrs, writeCellAttrs, writeRowAt
 import { macroMainType, readVbaPackage, writeVbaPackage } from './office-vba.js';
 import { readVmlGroup } from './word-vml.js';
 import { W, R, all, attr, child, children, el, elements, esc, float, on, val, w } from './word-xml.js';
+import { wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
+import { W14, readTextEffects, writeTextEffects } from './word-text-effects.js';
+import { readParagraphBorders, writeParagraphBorders } from './paragraph-borders.js';
+import { applyWordDesignStyles, wordCustomTheme, wordDesignColors, wordDesignTheme } from './word-design.js';
+import {writeTableStyle} from './word-table-styles.js';
+import {readWordModel3D,writeWordModel3D} from './word-model-package.js';
+import { normalizeNoteSettings, readNoteSettings, wordNoteLabel, writeNoteSettings } from './word-notes.js';
+import { wordBlockRevision } from './word-comparison-state.js';
+import { wordReferenceChanges } from './word-reference-comparison.js';
+import { readWordEquation, writeWordEquation } from './word-equations.js';
+import { readWordInk, writeWordInk } from './word-ink.js';
+import { readContentControl, writeContentControl } from './word-content-controls.js';
+import { quickStylesXml } from './word-quick-styles.js';
 
 const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const NS = `xmlns:w="${W}" xmlns:r="${R}"`;
+/// 在承载文字的部件单独声明字符效果扩展，编号部件继续声明自身的兼容格式。
+const textNS = `${NS} xmlns:w14="${W14}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"`;
 const pts = value => Math.round(Number(value) * 20);
 const validUrl = value => /^(https?:\/\/|mailto:|#[\w\u3400-\u9fff-])/i.test(value || '');
 const color = value => colorIsValid(value) ? value.slice(1).toUpperCase() : null;
@@ -36,7 +51,8 @@ function parsePackage(bytes) {
   let expanded = 0;
   const parts = unzipSync(bytes, { filter(entry) {
     if (!/^(word\/|docProps\/|_rels\/|\[Content_Types\])/.test(entry.name)) return false;
-    if (!/\.(xml|rels|png|jpe?g|gif|bmp|webp|emf|wmf|svg|tiff?|bin)$/i.test(entry.name) && !/^word\/(embeddings|nativeObjects)\//i.test(entry.name)) return false;
+    /// GLB 部件与图像使用同一文档容量检查，保留嵌入模型供再次旋转。
+    if (!/\.(xml|rels|png|jpe?g|gif|bmp|webp|emf|wmf|svg|tiff?|bin|glb)$/i.test(entry.name) && !/^word\/(embeddings|nativeObjects)\//i.test(entry.name)) return false;
     expanded += entry.originalSize;
     if (expanded > 125 * 1024 * 1024) throw new Error('展开后的 DOCX 文件过大');
     return true;
@@ -77,8 +93,17 @@ function readRelationships(root) {
 function getRunStyle(properties, theme) {
   if (!properties) return {};
   const values = {};
+  /// 保存字符样式的标识及其独立格式属性。
+  const runStyleId=val(properties,'rStyle');
+  if (runStyleId&&runStyleId.length<=100) values.wordRunStyleId=runStyleId;
   for (const [tag, mark] of [['b', 'bold'], ['i', 'italic'], ['u', 'underline'], ['strike', 'strike'], ['dstrike', 'strike']]) {
     if (child(properties, tag)) values[mark] = on(child(properties, tag));
+  }
+  /// 将线型和独立颜色随文字导入，自动颜色继承文字颜色。
+  if (values.underline) {
+    const underline=child(properties,'u');
+    values.underlineStyle=wordUnderlineStyle(attr(underline));
+    values.underlineColor=wordUnderlineColor(cleanHex(attr(underline,'color')) ?? theme[attr(underline,'themeColor')]);
   }
   const vertical = val(properties, 'vertAlign');
   if (vertical) { values.subscript = vertical === 'subscript'; values.superscript = vertical === 'superscript'; }
@@ -91,6 +116,21 @@ function getRunStyle(properties, theme) {
   if (Number(val(properties, 'sz')) > 0) values.fontSize = `${Number(val(properties, 'sz')) / 2}pt`;
   const spacing = float(val(properties, 'spacing'));
   if (spacing != null) values.letterSpacing = spacing / 20;
+  /// 保留 Word 字符缩放百分比，供中文版式菜单使用。
+  const scale=float(val(properties,'w'));
+  if (scale!=null && scale>=1 && scale<=600) values.textScale=scale;
+  /// 读取 Word 双行合一的标记和括号类型。
+  const eastAsian=child(properties,'eastAsianLayout');
+  if (['1','true','on'].includes(attr(eastAsian,'combine'))) values.eastAsianCombine={
+    id:float(attr(eastAsian,'id')) || 1,brackets:attr(eastAsian,'combineBrackets') || 'none',
+  };
+  if (['1','true','on'].includes(attr(eastAsian,'vert'))) values.eastAsianVertical={
+    id:float(attr(eastAsian,'id')) || 1,compress:['1','true','on'].includes(attr(eastAsian,'vertCompress')),
+  };
+  /// 读取 Word 对所选文字指定的整体宽度。
+  const fit=child(properties,'fitText');
+  const fitWidth=float(attr(fit));
+  if (fitWidth>0 && fitWidth<=31680) values.wordFitText={width:fitWidth/20,id:float(attr(fit,'id')) || 1,imported:true};
   const paint = child(properties, 'color');
   const cssColor = cleanHex(attr(paint)) ?? theme[attr(paint, 'themeColor')];
   if (cssColor) values.color = cssColor;
@@ -100,18 +140,26 @@ function getRunStyle(properties, theme) {
   if (highlight) values.highlight = highlightColors[highlight] || null;
   const border = val(properties,'bdr');
   if (border) values.characterBorder = !['none','nil'].includes(border);
+  /// 在普通字符样式之外恢复 Office 扩展文字效果。
+  const effect=readTextEffects(properties,theme);
+  if (effect) values.wordTextEffect=effect;
   return values;
 }
 
 function runMarks(style) {
-  const marks = ['bold', 'italic', 'underline', 'strike', 'subscript', 'superscript', 'characterBorder'].filter(name => style[name]).map(type => ({ type }));
-  const attrs = Object.fromEntries(['fontFamily', 'fontSize', 'color', 'backgroundColor', 'letterSpacing'].filter(name => style[name] != null).map(name => [name, style[name]]));
+  /// 将下划线线型和独立颜色附加到同一个文本标记。
+  const marks = ['bold', 'italic', 'underline', 'strike', 'subscript', 'superscript', 'characterBorder'].filter(name => style[name])
+    .map(type => type === 'underline' ? { type, attrs: { style: wordUnderlineStyle(style.underlineStyle), color:wordUnderlineColor(style.underlineColor) } } : { type });
+  const attrs = Object.fromEntries(['fontFamily', 'fontSize', 'color', 'backgroundColor', 'letterSpacing','textScale','eastAsianCombine','eastAsianVertical','wordFitText','wordRunStyleId'].filter(name => style[name] != null).map(name => [name, style[name]]));
   if (Object.keys(attrs).length) marks.push({ type: 'textStyle', attrs });
   if (style.highlight) marks.push({ type: 'highlight', attrs: { color: style.highlight } });
+  if (style.wordTextEffect) marks.push({type:'wordTextEffect',attrs:{effect:style.wordTextEffect}});
   return marks;
 }
 
 function styledText(text, style, marks) {
+  /// 将文字长度附加到双行合一预览，原文继续按普通文字保存。
+  if (style.eastAsianCombine) style={...style,eastAsianCombine:{...style.eastAsianCombine,count:[...text].length}};
   if (!style.eastAsiaFont || style.eastAsiaFont === style.fontFamily) return [textNode(text, [...runMarks(style), ...marks])];
   const eastern = runMarks({ ...style, fontFamily: style.eastAsiaFont });
   const western = runMarks(style);
@@ -123,6 +171,8 @@ function getParagraphStyle(properties) {
   if (!properties) return result;
   const alignment = val(properties, 'jc');
   if (alignment) result.textAlign = ({ both: 'justify', start: 'left', end: 'right', distribute: 'justify' })[alignment] || alignment;
+  /// 区分两端对齐和包含最后一行的分散对齐。
+  if (alignment === 'distribute') result.wordDistributed=true;
   const indent = child(properties, 'ind');
   const first = float(attr(indent, 'firstLine'));
   const hanging = float(attr(indent, 'hanging'));
@@ -144,6 +194,9 @@ function getParagraphStyle(properties) {
   }
   const shade = cleanHex(attr(child(properties, 'shd'), 'fill'));
   if (shade) result.shade = shade;
+  /// 保留段落边框，供编辑器显示和再次保存。
+  const borders=readParagraphBorders(properties);
+  if (borders) result.paragraphBorders=borders;
   if (on(child(properties, 'bidi'))) result.direction = 'rtl';
   for (const name of ['keepNext', 'keepLines', 'pageBreakBefore', 'widowControl', 'suppressLineNumbers']) {
     const node = child(properties, name);
@@ -163,6 +216,53 @@ export function readDocx(bytes, title) {
   const main = read(documentPart);
   const body = child(main, 'body');
   if (!body) throw new Error('文件缺少 DOCX 的正文部件');
+  const extra = read('docProps/custom.xml');
+  const privateProperty = children(extra, 'property').find(item => attr(item, 'name') === 'WordElectronLayout');
+  let metadata = {};
+  try { metadata = JSON.parse(elements(privateProperty)[0]?.textContent || '{}') || {}; } catch { /* 使用文件包中的 Word 默认属性。 */ }
+
+  /**
+   * @brief 复原应用已保存的注释标识，保持正文引用与比较记录关联。
+   * @param {string} kind 批注、脚注或尾注类型。
+   * @param {string} numeric Word 文档中的数字标识。
+   * @returns {string} 当前文档内的稳定标识。
+   */
+  function noteIdentity(kind,numeric) {
+    /// 普通 Word 文档使用类型和部件 ID，应用另存的文件可恢复原有标识。
+    const key=`${kind}-${numeric}`;
+    const value=metadata.comparisonNoteIds?.[key];
+    return typeof value==='string'&&/^[\w-]{1,100}$/.test(value)?value:key;
+  }
+
+  /**
+   * @brief 从标准 Word 修订元素恢复比较类别及配对标识。
+   * @param {Element} node 插入或删除修订。
+   * @param {boolean} [block=false] 是否正在读取区块的结构标记。
+   * @returns {object|null} 已验证的修订。
+   */
+  function readRevision(node,block=false) {
+    /// 外部 Word 文档仍使用原生修订标识，比较副本额外恢复配对信息。
+    const id=attr(node,'id'),entries=metadata.comparisonRevisions;
+    const own=entries&&Object.hasOwn(entries,id)?entries[id]:null;
+    if (block&&!own?.block) return null;
+    return wordBlockRevision({id:own?.id||`${node.localName}-${id}`,kind:['del','moveFrom'].includes(node.localName)?'delete':'insert',
+      author:attr(node,'author'),date:attr(node,'date'),category:own?.category||(['moveFrom','moveTo'].includes(node.localName)?'move':null),label:own?.label});
+  }
+
+  /**
+   * @brief 获取段落标记或表格行上的结构修订。
+   * @param {Element|null} properties Word 的段落标记属性或行属性。
+   * @returns {object|null} 与当前区块对应的比较修订。
+   */
+  function readBlockRevision(properties) {
+    /// 优先检查本应用写入并标注过的标准插入、删除元素。
+    for (const node of elements(properties)) {
+      if (node.localName!=='ins'&&node.localName!=='del') continue;
+      const revision=readRevision(node,true);
+      if (revision) return revision;
+    }
+    return null;
+  }
   const relationships = readRelationships(read(relationshipPart(documentPart)));
   const readRelated = (kind, fallback = `word/${kind}.xml`) => read(findPart(relationships, kind, fallback, documentPart));
   const notes = [];
@@ -185,13 +285,24 @@ export function readDocx(bytes, title) {
   const defaults = child(styleRoot, 'docDefaults');
   const defaultP = getParagraphStyle(child(child(defaults, 'pPrDefault'), 'pPr'));
   const defaultR = getRunStyle(child(child(defaults, 'rPrDefault'), 'rPr'), theme);
-  const numberingRoot = readRelated('numbering');
+  const numberingPart = findPart(relationships,'numbering','word/numbering.xml',documentPart);
+  const numberingRoot = read(numberingPart);
+  /// 读取编号部件关联的图片项目符号，作为列表格式的一部分保存。
+  const numberingRelations=readRelationships(read(relationshipPart(numberingPart)));
+  const pictureBullets=new Map();
+  for (const item of children(numberingRoot,'numPicBullet')) {
+    const image=all(item,'imagedata')[0];
+    const relation=numberingRelations.get(image?.getAttributeNS(R,'id'));
+    const path=relation && !relation.external && relation.type?.endsWith('/image') ? normalizeTarget(relation.target,numberingPart) : '';
+    const mime=imageTypes[path.split('.').at(-1)?.toLowerCase()];
+    if (mime && parts[path]) pictureBullets.set(attr(item,'numPicBulletId'),`data:${mime};base64,${safeBase64(parts[path])}`);
+  }
   const styleCache = new Map();
   const footnoteIds = new Map();
   const sectionLayouts = new Map();
 
   function readScope(part, rels) {
-    return { part, rels, activeComments: new Set(), bookmarks: new Map(), numbering: readNumbering(numberingRoot, styles, warnings), toc: null, tocIndex: 0 };
+    return { part, rels, activeComments: new Set(), bookmarks: new Map(), numbering: readNumbering(numberingRoot, styles, warnings,pictureBullets), toc: null, tocIndex: 0 };
   }
   let scope = readScope(documentPart, relationships);
 
@@ -212,13 +323,16 @@ export function readDocx(bytes, title) {
   }
 
   for (const comment of children(readRelated('comments'), 'comment')) {
-    notes.push({ id: `comment-${attr(comment, 'id')}`, kind: 'comment', text: children(comment, 'p').map(runText).join('\n'), author: attr(comment, 'author') || '作者', date: attr(comment, 'date') || '', resolved: false });
+    notes.push({ id:noteIdentity('comment',attr(comment,'id')), kind: 'comment', text: children(comment, 'p').map(runText).join('\n'), author: attr(comment, 'author') || '作者', initials:attr(comment,'initials')||'', date: attr(comment, 'date') || '', resolved: false });
   }
+  /// 根据原生注释设置为脚注和尾注分别计算显示编号。
+  const noteSettings=readNoteSettings(readRelated('settings'));
   for (const part of ['footnote', 'endnote']) {
     for (const note of children(readRelated(`${part}s`), part)) {
       const id = attr(note, 'id');
       if (attr(note, 'type') || Number(id) < 1) continue;
-      const entry = { id: `${part}-${id}`, kind: part, text: children(note, 'p').map(runText).join('\n'), label: String(notes.filter(item => item.kind === part).length + 1) };
+      const index=notes.filter(item=>item.kind===part).length;
+      const entry = { id:noteIdentity(part,id), kind: part, text: children(note, 'p').map(runText).join('\n'), label: wordNoteLabel(normalizeNoteSettings(part,noteSettings[part]),index) };
       notes.push(entry);
       footnoteIds.set(`${part}-${id}`, entry);
     }
@@ -256,7 +370,13 @@ export function readDocx(bytes, title) {
 
   function readDrawingMember(shape, attrs, graphic) {
     if (shape.localName === 'pic') return readImage(shape, attrs);
+    /// 使用 InkML 数据恢复实际笔迹，备用位图由现有分支处理。
+    if (shape.localName === 'contentPart') return readWordInk(shape,attrs,nativeOptions());
+    /// 导入三维绘图时使用文档的模型数据，兼容图像用于即时显示。
+    if (shape.localName === 'model3d') return readWordModel3D(shape,attrs,nativeOptions());
     if (shape.localName === 'wgp' || shape.localName === 'grpSp') return readWordGroup(shape, attrs, readDrawingMember, warnings);
+    /// 保留 Word 原生图表及嵌入的数据工作簿。
+    if (shape.localName === 'chart' || shape.localName === 'chartEx') return readNativeChart(graphic,attrs,nativeOptions());
     if (shape.localName === 'relIds' || shape.localName === 'graphicFrame') {
       return readSmartArt(graphic || child(shape,'graphic'),attrs,nativeOptions());
     }
@@ -300,8 +420,8 @@ export function readDocx(bytes, title) {
   function readInline(wrapper, pStyle, inheritedMarks = [], directory = false) {
     const result = [];
     for (const node of elements(wrapper)) {
-      if (node.localName === 'commentRangeStart') { scope.activeComments.add(`comment-${attr(node, 'id')}`); continue; }
-      if (node.localName === 'commentRangeEnd') { scope.activeComments.delete(`comment-${attr(node, 'id')}`); continue; }
+      if (node.localName === 'commentRangeStart') { scope.activeComments.add(noteIdentity('comment',attr(node,'id'))); continue; }
+      if (node.localName === 'commentRangeEnd') { scope.activeComments.delete(noteIdentity('comment',attr(node,'id'))); continue; }
       if (node.localName === 'bookmarkStart') {
         const name = attr(node, 'name');
         if (name && name !== '_GoBack') {
@@ -323,18 +443,35 @@ export function readDocx(bytes, title) {
         const style = { ...pStyle, ...(defaultHyperlink ? {} : charStyle.r), ...getRunStyle(properties, theme) };
         const annotations = [...inheritedMarks, ...Array.from(scope.activeComments, id => ({ type: 'commentAnchor', attrs: { id } }))];
         const marks = [...runMarks(style), ...annotations];
+        /// 已有的字符格式修订在合并时可恢复原字形，并保留真实作者和日期。
+        const previousProperties=child(properties,'rPrChange');
+        const previousRevision=previousProperties&&!inheritedMarks.some(mark=>mark.type==='revision')?readRevision(previousProperties):null;
+        const previousStyle=previousRevision?{...pStyle,...(defaultHyperlink?{}:charStyle.r),...getRunStyle(child(previousProperties,'rPr'),theme)}:null;
         for (const piece of elements(node)) {
           switch (piece.localName) {
-            case 't': case 'delText': if (piece.textContent) result.push(...styledText(piece.textContent, style, annotations)); break;
+            case 't': case 'delText':
+              if (piece.textContent&&previousStyle) {
+                const revision={...previousRevision,category:'format'};
+                result.push(...styledText(piece.textContent,previousStyle,[...annotations,{type:'revision',attrs:{...revision,kind:'delete'}}]),
+                  ...styledText(piece.textContent,style,[...annotations,{type:'revision',attrs:revision}]));
+              } else if (piece.textContent) result.push(...styledText(piece.textContent,style,annotations));
+              break;
             case 'tab': result.push(textNode('\t', marks)); break;
             case 'fldChar': result.push({ type: 'fieldToken', kind: attr(piece, 'fldCharType'), marks }); break;
-            case 'instrText': case 'delInstrText': result.push({ type: 'fieldToken', kind: 'instruction', value: piece.textContent }); break;
+            case 'instrText': case 'delInstrText': result.push({ type: 'fieldToken', kind: 'instruction', value: piece.textContent,marks }); break;
             case 'noBreakHyphen': result.push(textNode('‑', marks)); break;
+            /// Word 的手动断字以软连字符呈现，未断行时保持不可见。
+            case 'softHyphen': result.push(textNode('\u00ad',marks)); break;
             case 'br':
               if (['page', 'column'].includes(attr(piece, 'type'))) result.push({ type: 'pageBreak', attrs: { kind: attr(piece, 'type') } });
-              else result.push({ type: 'hardBreak' });
+              else {
+                /// 恢复文字环绕换行的清除方向，普通换行没有附加属性。
+                const clear=attr(piece,'clear');
+                result.push({type:'hardBreak',...(['all','left','right'].includes(clear)?{attrs:{wordBreakClear:clear}}:{}),
+                  ...(inheritedMarks.length?{marks:inheritedMarks}:{})});
+              }
               break;
-            case 'cr': result.push({ type: 'hardBreak' }); break;
+            case 'cr': result.push({ type:'hardBreak',...(inheritedMarks.length?{marks:inheritedMarks}:{}) }); break;
             case 'drawing': case 'pict': case 'object': case 'AlternateContent': {
               const object = readObject(piece);
               if (object) result.push({ ...object, ...(inheritedMarks.length ? { marks:inheritedMarks } : {}) });
@@ -343,7 +480,7 @@ export function readDocx(bytes, title) {
             }
             case 'footnoteReference': case 'endnoteReference': {
               const note = footnoteIds.get(`${piece.localName.replace('Reference', '')}-${attr(piece, 'id')}`);
-              if (note) result.push({ type: 'footnote', attrs: { id: note.id, label: note.label } });
+              if (note) result.push({ type:'footnote',attrs:{id:note.id,label:note.label},...(inheritedMarks.length?{marks:inheritedMarks}:{}) });
               break;
             }
             case 'sym': {
@@ -362,18 +499,25 @@ export function readDocx(bytes, title) {
         const url = attr(node, 'anchor') ? `#${normalizeName(attr(node, 'anchor'))}` : rel?.target;
         const marks = validUrl(url) ? [...inheritedMarks, { type: 'link', attrs: { href: url } }] : inheritedMarks;
         result.push(...readInline(node, pStyle, marks, directory));
-      } else if (['ins', 'del'].includes(node.localName)) {
-        const attrs = { id: `${node.localName}-${attr(node, 'id')}`, kind: node.localName === 'ins' ? 'insert' : 'delete', author: attr(node, 'author'), date: attr(node, 'date') };
-        result.push(...readInline(node, pStyle, [...inheritedMarks, { type: 'revision', attrs }], directory));
+      } else if (['ins','del','moveFrom','moveTo'].includes(node.localName)) {
+        /// 配对信息同时用于图片、文字和块标记内部的兼容性修订。
+        const attrs=readRevision(node);
+        result.push(...readInline(node,pStyle,attrs?[...inheritedMarks,{type:'revision',attrs}]:inheritedMarks,directory));
       } else if (node.localName === 'fldSimple') {
         const cached = foldFields(readInline(node, pStyle, inheritedMarks, directory), warnings);
         result.push(...decodedField(attr(node, 'instr'), cached, inheritedMarks, warnings));
-      } else if (['smartTag', 'sdt', 'sdtContent', 'customXml'].includes(node.localName)) {
+      } else if (node.localName==='sdt') {
+        /// 常用字段以原生控件往返，其他内容控件仍可读取其正文。
+        const control=readContentControl(node);
+        if(control) result.push({...control,...(inheritedMarks.length?{marks:inheritedMarks}:{})});
+        else result.push(...readInline(node,pStyle,inheritedMarks,directory));
+      } else if (['smartTag', 'sdtContent', 'customXml'].includes(node.localName)) {
         result.push(...readInline(node, pStyle, inheritedMarks, directory));
       } else if (['oMath', 'oMathPara'].includes(node.localName)) {
-        const text = runText(node);
-        if (text) result.push(textNode(text));
-        warnings.add('公式仅保留文字');
+        /// 原生数学结构作为行内对象保存，导入的公式可以继续编辑。
+        const equation = readWordEquation(node);
+        if (equation) result.push({...equation,...(inheritedMarks.length?{marks:inheritedMarks}:{})});
+        else warnings.add('部分公式超出可编辑范围');
       }
     }
     return result;
@@ -381,9 +525,11 @@ export function readDocx(bytes, title) {
 
   function readParagraph(node, tableStyle) {
     const properties = child(node, 'pPr');
+    const revision=readBlockRevision(child(properties,'rPr'));
     const styleId = val(properties, 'pStyle') || attr(defaultStyle, 'styleId');
     const style = inherited(styleId);
     const attrs = { spaceBefore: 0, spaceAfter: 0, ...defaultP, ...tableStyle?.p, ...style.p, ...getParagraphStyle(properties) };
+    if (revision) attrs.wordBlockRevision=revision;
     const explicitOutline = val(properties, 'outlineLvl') ?? style.outline;
     const heading = explicitOutline == null
       ? Number(styleId?.match(/^Heading([1-9])$/i)?.[1] || style.name?.match(/^(?:heading|标题)\s*([1-9])$/i)?.[1] || 0)
@@ -401,7 +547,11 @@ export function readDocx(bytes, title) {
     const directory = Boolean(scope.toc) || fieldName(all(node,'instrText').map(part=>part.textContent).join('')) === 'TOC';
     const tokens = readInline(node, { ...defaultR, ...tableStyle?.r, ...style.r }, [], directory);
     const toc = collectTocResult(tokens, scope);
-    const normalized = foldFields(toc?.entries ?? tokens, warnings);
+    const normalized = foldFields(toc?.entries ?? tokens, warnings).map(item=>{
+      /// Word 同步记录段落符和正文，以整个段落审阅时去掉重复的行内标记。
+      if (!revision||!item.marks?.some(mark=>mark.type==='revision'&&mark.attrs.id===revision.id)) return item;
+      return {...item,marks:item.marks.filter(mark=>mark.type!=='revision'||mark.attrs.id!==revision.id)};
+    });
     const tabStops=child(properties,'tabs');
     const storyStops=scope.story?children(tabStops,'tab'):[];
     const simpleStoryTab=storyStops.length===1 && ['right','end'].includes(attr(storyStops[0])) &&
@@ -429,7 +579,7 @@ export function readDocx(bytes, title) {
     for (const item of inline) {
       if (item.type !== 'pageBreak') { content.push(item); continue; }
       if (content.length) emit();
-      entries.push({ block: item });
+      entries.push({ block: revision?{...item,attrs:{...item.attrs,wordBlockRevision:revision}}:item });
     }
     const section = sectionLayouts.get(child(properties, 'sectPr'));
     if (content.length || (!toc?.skipEmpty && !entries.length && (!section || inline.length))) emit();
@@ -437,11 +587,29 @@ export function readDocx(bytes, title) {
       entries.push({ block: { type: 'pageBreak', attrs: { kind: section.kind, section: section.layout } } });
       scope.numbering.nextSection();
     }
+    const previousProperties=child(properties,'pPrChange');
+    if (!revision&&!list&&entries.length===1&&previousProperties&&['paragraph','heading'].includes(entries[0].block.type)) {
+      /// 用同一条格式修订保存段落的两份属性，合并时避免把对齐变化算成文字替换。
+      const change=readRevision(previousProperties);
+      if (change) {
+        const previous=child(previousProperties,'pPr');
+        const originalStyle=val(previous,'pStyle')||attr(defaultStyle,'styleId');
+        const inheritedStyle=inherited(originalStyle);
+        const previousAttrs={spaceBefore:0,spaceAfter:0,...defaultP,...tableStyle?.p,...inheritedStyle.p,...getParagraphStyle(previous)};
+        if (originalStyle&&originalStyle!==attr(defaultStyle,'styleId')) previousAttrs.wordStyleId=originalStyle;
+        const next=entries[0].block;
+        const marker={...change,category:'format',label:'段落格式'};
+        return [{block:{type:'paragraph',attrs:{...previousAttrs,wordBlockRevision:{...marker,kind:'delete'}},content:next.content}},
+          {block:{...next,attrs:{...next.attrs,wordBlockRevision:marker}}}];
+      }
+    }
     return entries;
   }
 
   function readTable(node) {
     const table = readTableAttrs(node, styles);
+    const revision=readBlockRevision(child(children(node,'tr')[0],'trPr'));
+    if (revision) table.wordBlockRevision=revision;
     const cellStyle = inherited(table.wordTableStyleId);
     const widths = children(child(node, 'tblGrid'), 'gridCol').map(column => Number(attr(column, 'w')) / 15);
     let merging = new Map();
@@ -508,6 +676,11 @@ export function readDocx(bytes, title) {
     readStory, warnings, ...readPageSettings(settings),
     color: cleanHex(attr(child(main, 'background'), 'color')) || '#ffffff',
   });
+  for (const [index,layout] of sections.entries()) {
+    /// 通过原生分节顺序恢复审阅标识，供接受或拒绝具体的首页、偶数页版本。
+    const id=metadata.comparisonSections?.[index];
+    if (typeof id==='string'&&/^[\w-]{1,100}$/.test(id)) layout.wordComparisonSection=id;
+  }
   for (const [index, node] of boundaries.entries()) {
     const following = sections[index + 1].sectionType;
     sectionLayouts.set(node, {
@@ -516,21 +689,33 @@ export function readDocx(bytes, title) {
     });
   }
   const content = readBlocks(body);
-  const extra = read('docProps/custom.xml');
-  const privateProperty = children(extra, 'property').find(item => attr(item, 'name') === 'WordElectronLayout');
-  let metadata = {};
-  try { metadata = JSON.parse(elements(privateProperty)[0]?.textContent || '{}') || {}; } catch { /* Read native properties. */ }
-  for (const note of notes) if (metadata.resolved?.includes?.(note.id)) note.resolved = true;
-  const layout = normalizeLayout({ ...sections.at(-1), watermark: metadata.watermark, theme: metadata.theme });
+  for (const id of Array.isArray(metadata.resolved)?metadata.resolved:[]) {
+    const numeric=typeof id==='string'?/^comment-(\d+)$/.exec(id)?.[1]:null;
+    const note=numeric==null?null:notes.find(note=>note.id===noteIdentity('comment',numeric));
+    if (note) note.resolved=true;
+  }
+  /// 恢复文档设计面板设置和原有主题，供再次编辑和保存。
+  const { wordStyleSet, themeColors, themeFonts, themeEffects, paragraphSpacing, customSpacing, wordThemeColors, wordThemeFonts }=metadata;
+  const customTheme=(!metadata.theme||metadata.theme==='custom')?wordCustomTheme(themeRoot):null;
+  const layout=normalizeLayout({ ...sections.at(-1), watermark:metadata.watermark, theme:metadata.theme||(customTheme?'custom':'office'), wordStyleSet,
+    themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,noteSettings });
   const own = child(read('docProps/app.xml'), 'Application')?.textContent === 'Word Electron';
   const vba = readVbaPackage({ parts, read, documentPart, relationships, readRelationships, relationshipPart, normalizeTarget });
   const nativeStyles = styleRoot ? new XMLSerializer().serializeToString(styleRoot) : null;
-  return { ...makeDocument(title, content.length ? content : [paragraph()], layout, notes), ...vba, own, nativeStyles, warnings: [...warnings] };
+  const nativeTheme=themeRoot?new XMLSerializer().serializeToString(themeRoot):null;
+  const document=makeDocument(title,content.length?content:[paragraph()],layout,notes);
+  const references=wordReferenceChanges(metadata.wordReferenceChanges);
+  if (references.length) document.content.attrs={wordReferenceChanges:references};
+  return {...document,...vba,own,nativeStyles,nativeTheme,warnings:[...warnings]};
 }
 
 export function writeDocx(document, content = document.content, format = document.format === 'docm' ? 'docm' : 'docx') {
+  /// 保存隐私选项只作用于输出部件，工作区中的批注和修订属性继续可编辑。
+  const removePersonalInfo=document.removePersonalInfo===true;
   const parts = {};
   const types = [];
+  /// 正文、附件及分节中的已用表格样式统一写入样式部件。
+  const tableStyles=new Set();
   const numbering = makeNumberingWriter();
   const imageFiles = new Map();
   const storyFiles = new Map();
@@ -542,7 +727,11 @@ export function writeDocx(document, content = document.content, format = documen
   let nextBookmarkId = 1;
   const commentIds = new Map(document.notes.filter(note => note.kind === 'comment').map((note, index) => [note.id, index]));
   const noteIds = new Map(document.notes.filter(note => ['footnote', 'endnote'].includes(note.kind)).map((note, index) => [note.id, { kind: note.kind, id: index + 1 }]));
-  const revisionIds = new Map();
+  const comparisonRevisions={};
+  const comparisonSections=[];
+  /// 保存后保留尚待决定的版本，撤消历史仅存在于当前编辑会话。
+  const pendingReferences=wordReferenceChanges(content.attrs?.wordReferenceChanges).filter(item=>!item.status);
+  let nextRevisionId=100;
   const commentRanges = new Map();
   const commentMarks = node => (node.marks || []).filter(mark => mark.type === 'commentAnchor').map(mark => commentIds.get(mark.attrs.id)).filter(id => id != null);
   function indexComments(node) {
@@ -555,6 +744,8 @@ export function writeDocx(document, content = document.content, format = documen
   }
   indexComments(content);
   let drawingId = 0;
+  /// 为缺少持久标识的多级列表生成当前文档内的独立编号键。
+  let multilevelSequence = 0;
   const xml = (name, value, type) => {
     parts[name] = strToU8(XML + value);
     if (type) types.push(`<Override PartName="/${name}" ContentType="${type}"/>`);
@@ -573,8 +764,11 @@ export function writeDocx(document, content = document.content, format = documen
   } };
   const outputRelationships = (name, context) => xml(relationshipPart(name), `<Relationships xmlns="${PKG}">${context.rels.join('')}</Relationships>`);
   const runs = (text, properties = '', type = 't') => {
-    const pieces = String(text).split(/(\t|\r\n|\n|\r)/);
-    return el('r', el('rPr', properties) + pieces.filter(Boolean).map(piece => piece === '\t' ? '<w:tab/>' : /^[\r\n]+$/.test(piece) ? '<w:br/>' : `<w:${type} xml:space="preserve">${esc(piece)}</w:${type}>`).join(''));
+    /// 控制字符写成独立的 Word 行内节点，正文仍由带空白属性的文本节点承载。
+    const pieces=String(text).split(/(\t|\r\n|\n|\r|\u00ad)/);
+    const inlineControls={'\t':'<w:tab/>','\r\n':'<w:br/>','\r':'<w:br/>','\n':'<w:br/>','\u00ad':'<w:softHyphen/>'};
+    return el('r',el('rPr',properties)+pieces.filter(Boolean).map(piece=>
+      Object.hasOwn(inlineControls,piece)?inlineControls[piece]:`<w:${type} xml:space="preserve">${esc(piece)}</w:${type}>`).join(''));
   };
 
   function pictureShape(attrs, id, inGroup = false) {
@@ -623,6 +817,12 @@ export function writeDocx(document, content = document.content, format = documen
 
   function encodeInline(node, properties, revision) {
     const attrs = node.attrs || {};
+    /// 公式的原生 OMML 直接放在段落中，保持 Word 的公式选项卡与编辑能力。
+    if (node.type === 'wordEquation') return writeWordEquation(attrs);
+    /// 墨迹通过与 Word 相同的本地部件写入，保持套索、选择及擦除能力。
+    if (node.type === 'wordInk') return el('r',writeWordInk(attrs,++drawingId,nativeWriter));
+    /// 内容控件在原生 w:sdt 中保存值、可用选项与锁定状态。
+    if (node.type==='wordContentControl') return writeContentControl(attrs.control);
     if (node.type === 'image') return image(node);
     if (node.type === 'wordTextBox') return textBox(attrs);
     if (node.type === 'wordGroup') {
@@ -630,8 +830,16 @@ export function writeDocx(document, content = document.content, format = documen
       return el('r',writeLegacyGroup(attrs,id,nativeWriter)||writeWordGroup(attrs,id,encodeGroupMember));
     }
     if (node.type === 'wordSmartArt') return el('r',writeSmartArt(attrs,++drawingId,nativeWriter));
+    /// 还原原生图表关系，避免将其降级为静态图片。
+    if (node.type === 'wordChart') return el('r',writeNativeChart(attrs,++drawingId,nativeWriter));
+    /// 模型与当前视角写入原生 Word 部件，保留再次旋转能力。
+    if (node.type === 'wordModel3D') return el('r',writeWordModel3D(attrs,++drawingId,nativeWriter));
     if (node.type === 'wordOle') return el('r',writeOleObject(attrs,++drawingId,nativeWriter));
-    if (node.type === 'hardBreak') return '<w:r><w:br/></w:r>';
+    if (node.type==='hardBreak') {
+      /// 仅在明确指定清除范围时写入文字环绕属性。
+      const clear=node.attrs?.wordBreakClear;
+      return ['all','left','right'].includes(clear)?`<w:r><w:br w:type="textWrapping" w:clear="${clear}"/></w:r>`:'<w:r><w:br/></w:r>';
+    }
     if (node.type === 'wordTocTab') return '<w:r><w:tab/></w:r>';
     if (node.type === 'bookmark') {
       const name = normalizeName(attrs.name);
@@ -652,6 +860,19 @@ export function writeDocx(document, content = document.content, format = documen
       return `<w:fldSimple w:instr=" ${esc(instruction)} ">${runs(`«${name}»`, properties)}</w:fldSimple>`;
     }
     if (node.type === 'wordField') {
+      /// XE 和 TA 域由 Word 自身控制显示，使用原生的复杂域结构参与索引重算。
+      if (isSupportedField(attrs.instruction)&&isWordReferenceMark(attrs.instruction)) {
+        return `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ${esc(attrs.instruction)} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+      }
+      /// 将合并字符写为 Word 可编辑的双行 EQ 域，保留各行的字体及字号。
+      const merged=mergedCharacterText(attrs.instruction);
+      if (merged) {
+        const family=typeof attrs.mergedFont==='string' && attrs.mergedFont.length<=100 ? attrs.mergedFont : 'DengXian';
+        const size=Math.max(1,Math.min(300,Number(attrs.mergedSize)||5.5));
+        const characterFont=`<w:rFonts w:ascii="${esc(family)}" w:hAnsi="${esc(family)}" w:eastAsia="${esc(family)}"/>${w('sz',Math.round(size*2))}`;
+        const instruction=(text,runProperties='')=>`<w:r>${el('rPr',runProperties)}<w:instrText xml:space="preserve">${esc(text)}</w:instrText></w:r>`;
+        return `<w:r><w:fldChar w:fldCharType="begin"/></w:r>${instruction(`EQ \\o(\\s\\up ${merged.up}(`)}${instruction(merged.upper,characterFont)}${instruction(`),\\s\\do ${merged.down}(`)}${instruction(merged.lower,characterFont)}${instruction('))')}<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+      }
       const cached = runs(attrs.value || '', properties);
       return isSupportedField(attrs.instruction) ? `<w:fldSimple w:instr=" ${esc(attrs.instruction)} ">${cached}</w:fldSimple>` : cached;
     }
@@ -662,7 +883,7 @@ export function writeDocx(document, content = document.content, format = documen
     return node.type === 'text' ? runs(node.text, properties, revision?.kind === 'delete' ? 'delText' : 't') : '';
   }
 
-  function inline(node) {
+  function inline(node,blockRevision=null) {
     const marks = new Map((node.marks || []).map(mark => [mark.type, mark.attrs || {}]));
     const style = marks.get('textStyle') || {};
     const font = style.fontFamily ? `<w:rFonts w:ascii="${esc(style.fontFamily)}" w:hAnsi="${esc(style.fontFamily)}" w:eastAsia="${esc(style.fontFamily)}"/>` : '';
@@ -670,20 +891,35 @@ export function writeDocx(document, content = document.content, format = documen
     const high = marks.get('highlight')?.color;
     const highName = Object.keys(highlightColors).find(key => highlightColors[key] === high?.toLowerCase());
     const shade = color(high) || color(style.backgroundColor);
-    const properties = font + (marks.has('bold') ? '<w:b/>' : '') + (marks.has('italic') ? '<w:i/>' : '') + (marks.has('strike') ? '<w:strike/>' : '') +
+    const combine=style.eastAsianCombine;
+    const vertical=style.eastAsianVertical;
+    const combineBrackets=['round','square','angle','curly'].includes(combine?.brackets)?` w:combineBrackets="${combine.brackets}"`:'';
+    const combineId=Number.isInteger(combine?.id) && Math.abs(combine.id)<=2147483647 ? combine.id : 1;
+    const verticalId=Number.isInteger(vertical?.id) && Math.abs(vertical.id)<=2147483647 ? vertical.id : 1;
+    const eastAsian=combine ? `<w:eastAsianLayout w:id="${combineId}" w:combine="1"${combineBrackets}/>` : vertical ?
+      `<w:eastAsianLayout w:id="${verticalId}" w:vert="1"${vertical.compress?' w:vertCompress="1"':''}/>` : '';
+    const fit=style.wordFitText;
+    const fitWidth=float(fit?.width);
+    const fitId=Number.isInteger(fit?.id) && Math.abs(fit.id)<=2147483647 ? fit.id : 1;
+    const fitText=fitWidth>0 && fitWidth<=1584 ? `<w:fitText w:val="${pts(fitWidth)}" w:id="${fitId}"/>` : '';
+    /// 在独立的下划线属性上写入颜色，正文颜色保持单独的格式。
+    const underline=marks.get('underline');
+    const underlineColor=wordUnderlineColor(underline?.color);
+    const underlineXml=marks.has('underline') ? `<w:u w:val="${wordUnderlineStyle(underline?.style)}"${underlineColor?` w:color="${underlineColor.slice(1)}"`:''}/>` : '';
+    /// Word 以字符样式作为底层定义，同时接收当前文字的直接格式。
+    const properties = w('rStyle',style.wordRunStyleId) + font + (marks.has('bold') ? '<w:b/>' : '') + (marks.has('italic') ? '<w:i/>' : '') + (marks.has('strike') ? '<w:strike/>' : '') +
       w('color', color(style.color)) + w('spacing', float(style.letterSpacing) == null ? null : pts(style.letterSpacing)) +
+      w('w',float(style.textScale)>=1 && float(style.textScale)<=600 ? Math.round(style.textScale) : null) +
       (Number.isFinite(size) && size > 0 ? w('sz', Math.round(size * 2)) + w('szCs', Math.round(size * 2)) : '') + w('highlight', highName) +
-      (marks.has('underline') ? w('u', 'single') : '') + (!highName && shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${shade}"/>` : '') +
+      underlineXml + (!highName && shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${shade}"/>` : '') +
       (marks.has('characterBorder') ? '<w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/>' : '') +
-      w('vertAlign', marks.has('subscript') ? 'subscript' : marks.has('superscript') ? 'superscript' : null);
-    const revision = marks.get('revision');
+      fitText + w('vertAlign', marks.has('subscript') ? 'subscript' : marks.has('superscript') ? 'superscript' : null) + eastAsian +
+      writeTextEffects(marks.get('wordTextEffect')?.effect);
+    /// 正文和段落符共用区块修订，同时保留批注范围的原节点引用。
+    const revision = blockRevision||marks.get('revision');
     let result = encodeInline(node, properties, revision);
     if (revision && result && node.type !== 'bookmark') {
-      if (!revisionIds.has(revision.id)) revisionIds.set(revision.id, revisionIds.size + 100);
-      const tag = revision.kind === 'delete' ? 'del' : 'ins';
-      const authored = ` w:author="${esc(revision.author || '作者')}"`;
-      const dated = revision.date ? ` w:date="${esc(revision.date)}"` : '';
-      result = `<w:${tag} w:id="${revisionIds.get(revision.id)}"${authored}${dated}>${result}</w:${tag}>`;
+      result=revisionXml(revision,result);
     }
     const link = marks.get('link')?.href;
     if (validUrl(link)) {
@@ -696,16 +932,35 @@ export function writeDocx(document, content = document.content, format = documen
     return result;
   }
 
+  /**
+   * @brief 写入有效的 Word 插入或删除修订，并保留审阅时的配对关系。
+   * @param {object} value 修订标识、类别和作者。
+   * @param {string|null} [inner=null] 修订范围中的 Word 内容。
+   * @param {boolean} [block=false] 是否为段落或表格行的结构标记。
+   * @returns {string} 标准 WordprocessingML 修订元素。
+   */
+  function revisionXml(value,inner=null,block=false) {
+    /// 每个 Word 元素获得唯一数字编号，额外属性只记录配对与内容类别。
+    const revision=wordBlockRevision(value);
+    if (!revision) return inner||'';
+    const id=nextRevisionId++;
+    comparisonRevisions[id]={id:revision.id,category:revision.category,label:revision.label,...(block?{block:true}:{})};
+    const tag=revision.kind==='delete'?'del':'ins';
+    const authored=` w:author="${esc(removePersonalInfo?'作者':revision.author||'作者')}"`;
+    const dated=!removePersonalInfo&&revision.date?` w:date="${esc(revision.date)}"`:'';
+    return `<w:${tag} w:id="${id}"${authored}${dated}${inner===null?'/>':`>${inner}</w:${tag}>`}`;
+  }
+
   function closeComment(id) {
     return `<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
   }
 
-  function displayInline(nodes) {
+  function displayInline(nodes,blockRevision=null) {
     let output = '';
     for (const node of nodes) {
       const ids = commentMarks(node);
       for (const id of ids) if (commentRanges.get(id).first === node) output += `<w:commentRangeStart w:id="${id}"/>`;
-      output += inline(node);
+      output += inline(node,blockRevision);
       for (const id of ids.reverse()) if (commentRanges.get(id).last === node) output += closeComment(id);
     }
     return output;
@@ -713,6 +968,7 @@ export function writeDocx(document, content = document.content, format = documen
 
   function p(node, number, section = '') {
     const a = node.attrs || {};
+    const revision=wordBlockRevision(a.wordBlockRevision);
     const generatedStyle = node.type === 'heading' ? `Heading${a.level || 1}` : ({ title: 'Title', subtitle: 'Subtitle', caption: 'Caption', quote: 'Quote' })[a.paragraphStyle];
     const style = a.wordStyleId || generatedStyle;
     const line = a.lineSpacingPoints > 0 && ['exact','atLeast'].includes(a.lineSpacingRule)
@@ -732,16 +988,20 @@ export function writeDocx(document, content = document.content, format = documen
     const western = markerFonts?.latin;
     const eastern = markerFonts?.eastAsia;
     const markerFamily = western || eastern ? `<w:rFonts${western?` w:ascii="${esc(western)}" w:hAnsi="${esc(western)}"`:''}${eastern?` w:eastAsia="${esc(eastern)}"`:''}/>` : '';
-    const marker = el('rPr',markerFamily + (a.wordParagraphFontSize > 0 ? w('sz', Math.round(a.wordParagraphFontSize*2)) : ''));
+    const marker = el('rPr',markerFamily + (a.wordParagraphFontSize > 0 ? w('sz', Math.round(a.wordParagraphFontSize*2)) : '')+revisionXml(revision,null,true));
     const properties = w('pStyle', style) + keep + numberXml + (a.suppressLineNumbers==null?'':w('suppressLineNumbers',a.suppressLineNumbers?1:0)) +
+      writeParagraphBorders(a.paragraphBorders) +
       (shading ? `<w:shd w:val="clear" w:fill="${shading}"/>` : '') + (a.direction === 'rtl' ? '<w:bidi/>' : '') +
-      tabs + (spacing ? `<w:spacing${spacing}/>` : '') + (indent ? `<w:ind${indent}/>` : '') + w('jc', a.textAlign === 'justify' ? 'both' : a.textAlign) + outline + marker + section;
+      tabs + (spacing ? `<w:spacing${spacing}/>` : '') + (indent ? `<w:ind${indent}/>` : '') + w('jc', a.wordDistributed ? 'distribute' : a.textAlign === 'justify' ? 'both' : a.textAlign) + outline + marker + section;
     const start = a.wordToc?.instruction ? tocFieldStart(a.wordToc.instruction) : '';
     const end = a.wordToc?.end ? tocFieldEnd : '';
-    return `<w:p>${el('pPr', properties)}${start}${displayInline(node.content || [])}${end}</w:p>`;
+    /// 文字层和段落符都具有修订，Word 原生视图可以访问原始及修订文本。
+    return `<w:p>${el('pPr', properties)}${start}${displayInline(node.content||[],revision)}${end}</w:p>`;
   }
 
   function table(node) {
+    /// 只登记实际出现在输出文档中的样式，保留导入文档自带的定义。
+    if (node.attrs?.wordTableStyleId) tableStyles.add(node.attrs.wordTableStyleId);
     const widths = [];
     const continuation = new Map();
     const rowXml = [];
@@ -770,7 +1030,8 @@ export function writeDocx(document, content = document.content, format = documen
         cellXml.push(`<w:tc>${tc}${blocks(cell.content || [])}${tail}</w:tc>`);
         col += span;
       }
-      rowXml.push(`<w:tr>${writeRowAttrs(row.attrs, cells)}${cellXml.join('')}</w:tr>`);
+      /// 表格的每一行使用 Word 标准结构修订，同时保留原有表格属性。
+      rowXml.push(`<w:tr>${writeRowAttrs(row.attrs,cells,revisionXml(node.attrs?.wordBlockRevision,null,true))}${cellXml.join('')}</w:tr>`);
     }
     return `<w:tbl>${writeTableAttrs(node.attrs)}<w:tblGrid>${widths.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${rowXml.join('')}</w:tbl>`;
   }
@@ -779,12 +1040,13 @@ export function writeDocx(document, content = document.content, format = documen
 
   function encodeSection(node) {
     const layout = node.attrs.section;
+    comparisonSections.push(layout.wordComparisonSection||null);
     const section = writeSection(layout, createStory, { breakBefore: precedingSectionType });
     precedingSectionType = node.attrs.followingSectionType || layout.followingSectionType || (node.attrs.kind === 'continuousSection' ? 'continuous' : 'nextPage');
     return section;
   }
 
-  function blocks(nodes, depth = 0) {
+  function blocks(nodes, depth = 0, inheritedMultilevel = null) {
     let attachedSection = null;
     return nodes.map((node, index) => {
       switch (node.type) {
@@ -794,20 +1056,30 @@ export function writeDocx(document, content = document.content, format = documen
           attachedSection = following;
           return p(node, null, encodeSection(following));
         }
-        case 'blockquote': return (node.content || []).map(item => p({ ...item, attrs: { ...item.attrs, paragraphStyle: 'quote' } })).join('');
-        case 'horizontalRule': return '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="4" w:color="808080"/></w:pBdr></w:pPr></w:p>';
+        case 'blockquote': case 'codeBlock': return (node.content || []).map(item=>p(item.type==='text'?
+          {type:'paragraph',attrs:{wordBlockRevision:node.attrs?.wordBlockRevision},content:[item]}:
+          {...item,attrs:{...item.attrs,paragraphStyle:'quote',wordBlockRevision:node.attrs?.wordBlockRevision||item.attrs?.wordBlockRevision}})).join('');
+        case 'horizontalRule': return `<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="4" w:color="808080"/></w:pBdr>${el('rPr',revisionXml(node.attrs?.wordBlockRevision,null,true))}</w:pPr></w:p>`;
         case 'pageBreak': {
           if (attachedSection === node) return '';
           if (isSection(node)) return `<w:p><w:pPr>${encodeSection(node)}</w:pPr></w:p>`;
-          return `<w:p><w:r><w:br w:type="${node.attrs?.kind === 'column' ? 'column' : 'page'}"/></w:r></w:p>`;
+          return `<w:p>${el('pPr',el('rPr',revisionXml(node.attrs?.wordBlockRevision,null,true)))}<w:r><w:br w:type="${node.attrs?.kind === 'column' ? 'column' : 'page'}"/></w:r></w:p>`;
         }
         case 'tableOfContents': return '<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>目录</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
         case 'table': return table(node);
         case 'bulletList': case 'orderedList': {
-          const number = numbering.register(node, depth);
-          return (node.content || []).map(item => p(item.content?.[0] || paragraph(), number) + blocks(item.content?.slice(1) || [], depth + 1)).join('');
+          /// 多级编号的嵌套列表共享根列表的编号定义。
+          const multilevel=node.type==='orderedList' ? inheritedMultilevel || (node.attrs?.multilevelStyle ?
+            {style:node.attrs.multilevelStyle,id:node.attrs.multilevelId || `list-${++multilevelSequence}`,baseDepth:depth} : null) : null;
+          const number = numbering.register(node, depth, multilevel);
+          return (node.content||[]).map(item=>{
+            /// 区块级列表修订应用于它的文字和嵌套条目。
+            const children=item.content||[paragraph()];
+            const marked=node.attrs?.wordBlockRevision?children.map(child=>({...child,attrs:{...child.attrs,wordBlockRevision:node.attrs.wordBlockRevision}})):children;
+            return p(marked[0]||paragraph(),number)+blocks(marked.slice(1),depth+1,multilevel);
+          }).join('');
         }
-        default: return node.content ? blocks(node.content, depth) : '';
+        default: return node.content ? blocks(node.content, depth,inheritedMultilevel) : '';
       }
     }).join('');
   }
@@ -830,33 +1102,47 @@ export function writeDocx(document, content = document.content, format = documen
       }
     } finally { scope = previous; }
     const tag = kind === 'header' ? 'hdr' : 'ftr';
-    xml(file, `<w:${tag} ${NS}>${content || '<w:p/>'}</w:${tag}>`, `${CT}${kind}+xml`);
+    xml(file, `<w:${tag} ${textNS}>${content || '<w:p/>'}</w:${tag}>`, `${CT}${kind}+xml`);
     if (context.rels.length) outputRelationships(file, context);
     const id = addRel(kind, basename, false, mainScope);
     storyFiles.set(key, id);
     return id;
   }
 
+  /// 先写文档主题，再序列化绘图，绘图主题仍可补充未设置的部件。
   const layout = normalizeLayout(document.layout);
+  const theme=wordDesignTheme(layout,document.nativeTheme);
+  if (theme) nativeWriter.writeTheme(strToU8(XML+theme.xml),theme.type);
   const body = blocks(content.content || []);
   const tail = el('p', [...commentIds.values()].filter(id => !commentRanges.has(id)).map(id => `<w:r><w:commentReference w:id="${id}"/></w:r>`).join(''));
   const section = writeSection(layout, createStory, { breakBefore: precedingSectionType });
-  xml('word/document.xml', `<w:document ${NS}>${layout.color !== '#ffffff' ? `<w:background w:color="${color(layout.color)}"/>` : ''}<w:body>${body || '<w:p/>'}${tail}${section}</w:body></w:document>`, format === 'docm' ? macroMainType : `${CT}document.main+xml`);
+  xml('word/document.xml', `<w:document ${textNS}>${layout.color !== '#ffffff' ? `<w:background w:color="${color(layout.color)}"/>` : ''}<w:body>${body || '<w:p/>'}${tail}${section}</w:body></w:document>`, format === 'docm' ? macroMainType : `${CT}document.main+xml`);
   addRel('styles', 'styles.xml');
-  xml('word/styles.xml', makeStyles(document.nativeStyles), `${CT}styles+xml`);
+  xml('word/styles.xml', makeStyles(document.nativeStyles,layout,tableStyles), `${CT}styles+xml`);
   const numberingPart = numbering.encode(NS);
   if (numberingPart) {
     addRel('numbering', 'numbering.xml');
     xml('word/numbering.xml', numberingPart, `${CT}numbering+xml`);
+    /// 图片项目符号由编号部件独立引用，关系编号与图库定义保持一致。
+    const numberingScope=relationshipScope();
+    for (const [index,source] of numbering.pictureAssets().entries()) {
+      const [,extension,encoded]=source.match(/^data:image\/(png|jpeg|gif|bmp);base64,([a-z\d+/=]+)$/i);
+      const name=`media/numbering-bullet${index+1}.${extension.toLowerCase()}`;
+      parts[`word/${name}`]=Uint8Array.from(atob(encoded),character=>character.charCodeAt(0));
+      addRel('image',name,false,numberingScope);
+    }
+    if (numberingScope.rels.length) outputRelationships('word/numbering.xml',numberingScope);
   }
-  const settings = writePageSettings(layout);
+  /// 文档属性标记使兼容的编辑器继续遵循保存时的隐私选项。
+  const settings = (removePersonalInfo?'<w:removePersonalInformation/>':'')+writePageSettings(layout,writeNoteSettings(layout.noteSettings));
   if (settings) {
     addRel('settings', 'settings.xml');
     xml('word/settings.xml', `<w:settings ${NS}>${settings}</w:settings>`, `${CT}settings+xml`);
   }
   if (commentIds.size) {
     addRel('comments', 'comments.xml');
-    const items = document.notes.filter(note => commentIds.has(note.id)).map(note => `<w:comment w:id="${commentIds.get(note.id)}" w:author="${esc(note.author || '作者')}"${note.date ? ` w:date="${esc(note.date)}"` : ''}>${note.text.split('\n').map(line => `<w:p>${runs(line)}</w:p>`).join('')}</w:comment>`).join('');
+    /// 保留批注内容、引用和状态，输出的姓名、缩写及时间按隐私选项处理。
+    const items = document.notes.filter(note => commentIds.has(note.id)).map(note => `<w:comment w:id="${commentIds.get(note.id)}" w:author="${esc(removePersonalInfo?'作者':note.author || '作者')}"${!removePersonalInfo&&note.initials?` w:initials="${esc(note.initials)}"`:''}${!removePersonalInfo&&note.date ? ` w:date="${esc(note.date)}"` : ''}>${note.text.split('\n').map(line => `<w:p>${runs(line)}</w:p>`).join('')}</w:comment>`).join('');
     xml('word/comments.xml', `<w:comments ${NS}>${items}</w:comments>`, `${CT}comments+xml`);
   }
   for (const kind of ['footnote','endnote']) {
@@ -865,13 +1151,29 @@ export function writeDocx(document, content = document.content, format = documen
     addRel(`${kind}s`, `${kind}s.xml`);
     const items = notes.map(note => `<w:${kind} w:id="${noteIds.get(note.id).id}">${note.text.split('\n').map((line, index) => `<w:p>${index === 0 ? `<w:r><w:${kind}Ref/></w:r>` : ''}${runs(line)}</w:p>`).join('')}</w:${kind}>`).join('');
     const separators = `<w:${kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${kind}><w:${kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:${kind}>`;
-    xml(`word/${kind}s.xml`, `<w:${kind}s ${NS}>${separators}${items}</w:${kind}s>`, `${CT}${kind}s+xml`);
+    xml(`word/${kind}s.xml`, `<w:${kind}s ${textNS}>${separators}${items}</w:${kind}s>`, `${CT}${kind}s+xml`);
   }
   if (format === 'docm') writeVbaPackage(document.vbaProject, { parts, types, xml, relationships: mainScope.rels, relationshipPart, packageNamespace: PKG });
   outputRelationships('word/document.xml', mainScope);
   xml('docProps/app.xml', '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Word Electron</Application></Properties>', 'application/vnd.openxmlformats-officedocument.extended-properties+xml');
-  xml('docProps/core.xml', `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${esc(document.title)}</dc:title><dc:creator>作者</dc:creator></cp:coreProperties>`, 'application/vnd.openxmlformats-package.core-properties+xml');
-  const extra = esc(JSON.stringify({ watermark: layout.watermark, theme: layout.theme, resolved: document.notes.filter(note => note.resolved && commentIds.has(note.id)).map(note => `comment-${commentIds.get(note.id)}`) }));
+  /// 核心文档属性在匿名保存时保留标题并省略创建人。
+  xml('docProps/core.xml', `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${esc(document.title)}</dc:title>${removePersonalInfo?'':'<dc:creator>作者</dc:creator>'}</cp:coreProperties>`, 'application/vnd.openxmlformats-package.core-properties+xml');
+  /// 将设计图库的选中项与已有布局数据写入同一个自定义属性。
+  const { themeColors,themeFonts,themeEffects,wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts }=layout;
+  const extra = esc(JSON.stringify({ watermark:layout.watermark, theme:layout.theme, themeColors,themeFonts,themeEffects,
+    wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts,
+    ...(nextRevisionId>100?{comparisonRevisions}:{}),
+    ...(pendingReferences.length?{
+      wordReferenceChanges:pendingReferences.map(item=>{
+        /// 隐私保存同时清除附属版本中的审阅者和批注作者信息。
+        if (!removePersonalInfo) return item;
+        const redact=note=>note&&item.category==='comment'?{...note,author:'作者',initials:'',date:''}:note;
+        return {...item,author:'作者',date:'',before:redact(item.before),after:redact(item.after)};
+      }),
+      comparisonSections,
+      comparisonNoteIds:Object.fromEntries([...Array.from(commentIds,([id,index])=>[`comment-${index}`,id]),
+        ...Array.from(noteIds,([id,note])=>[`${note.kind}-${note.id}`,id])]),
+    }:{}),resolved:document.notes.filter(note=>note.resolved&&commentIds.has(note.id)).map(note=>`comment-${commentIds.get(note.id)}`) }));
   xml('docProps/custom.xml', `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="WordElectronLayout"><vt:lpwstr>${extra}</vt:lpwstr></property></Properties>`, 'application/vnd.openxmlformats-officedocument.custom-properties+xml');
   xml('_rels/.rels', `<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="${PKG}/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="${R}/extended-properties" Target="docProps/app.xml"/><Relationship Id="rId4" Type="${R}/custom-properties" Target="docProps/custom.xml"/></Relationships>`);
   const defaults = Object.entries({ rels: 'application/vnd.openxmlformats-package.relationships+xml', xml: 'application/xml', ...imageTypes }).map(([extension, type]) => `<Default Extension="${extension}" ContentType="${type}"/>`).join('');
@@ -879,29 +1181,54 @@ export function writeDocx(document, content = document.content, format = documen
   return zipSync(parts, { level: 3 });
 }
 
-function makeStyles(imported) {
-  const base = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="DengXian" w:hAnsi="DengXian" w:eastAsia="DengXian"/><w:sz w:val="21"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
+/**
+ * @brief 合成已有样式、内置样式和文档所选的设计方案。
+ * @param {string} imported 原始样式 XML。
+ * @param {object} layout 当前版式。
+ * @returns {string} Word 样式部件。
+ */
+/**
+ * @brief 合并段落、引用结果和文档用到的表格样式。
+ * @param {string|null} imported 文档原有样式部件。
+ * @param {object} layout 当前文档设计选项。
+ * @param {Set<string>} tableStyles 已使用的表格样式。
+ * @returns {string} 完整的 Word 样式部件。
+ */
+function makeStyles(imported,layout,tableStyles) {
+  /// 为新建文档写入 11 磅默认字号，已导入的原始样式仍由其自身定义。
+  const base = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="DengXian" w:hAnsi="DengXian" w:eastAsia="DengXian"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
   const style = (id, name, type, p, r) => `<w:style w:type="${type}" w:styleId="${id}"${id === 'Normal' ? ' w:default="1"' : ''}>${w('name',name)}${id === 'Normal' || type === 'character' ? '' : w('basedOn','Normal')}${el('pPr',p)}${el('rPr',r)}</w:style>`;
   const normal = style('Normal','Normal','paragraph','','');
   const headings = [40, 32, 28, 24, 22, 21].map((size, index) => style(`Heading${index+1}`,`heading ${index+1}`,'paragraph',`<w:keepNext/><w:spacing w:before="240" w:after="100"/>${w('outlineLvl',index)}`,`<w:b/>${w('color','2F5496')}${w('sz',size)}`)).join('');
   const special = style('Title','Title','paragraph','',w('sz','56')) + style('Subtitle','Subtitle','paragraph','',w('color','666666') + w('sz','28')) +
     style('Caption','Caption','paragraph','',w('color','595959') + w('sz','18')) + style('Quote','Quote','paragraph',w('jc','center'),'<w:i/>') +
-    style('FootnoteReference','footnote reference','character','',w('vertAlign','superscript')) + style('EndnoteReference','endnote reference','character','',w('vertAlign','superscript'));
-  const generated = `<w:styles ${NS}>${base}${normal}${headings}${special}</w:styles>`;
-  if (!imported) return generated;
+    style('FootnoteReference','footnote reference','character','',w('vertAlign','superscript')) + style('EndnoteReference','endnote reference','character','',w('vertAlign','superscript')) +
+    style('Index1','index 1','paragraph','','') + style('TableofAuthorities','table of authorities','paragraph','','') +
+    '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>' + quickStylesXml();
+  /// 表格的基础样式先于引用它的着色样式写入。
+  const palette=wordDesignColors(layout);
+  const tableDefinitions=tableStyles.size?[...new Set(['TableNormal',...tableStyles])].map(key=>writeTableStyle(key,palette)).join(''):'';
+  const generated = `<w:styles ${NS}>${base}${normal}${headings}${special}${tableDefinitions}</w:styles>`;
   const parser = new DOMParser();
-  const native = parser.parseFromString(imported,'application/xml');
-  if (native.documentElement.localName !== 'styles' || native.documentElement.namespaceURI !== W) return generated;
+  const defaults=parser.parseFromString(generated,'application/xml');
+  const candidate=imported?parser.parseFromString(imported,'application/xml'):defaults;
+  const native=candidate.documentElement.localName==='styles'&&candidate.documentElement.namespaceURI===W?candidate:defaults;
+  /// 新建自定义样式也需要保留新文档的默认字体和段距。
+  if (!child(native.documentElement,'docDefaults')) {
+    native.documentElement.prepend(native.importNode(child(defaults.documentElement,'docDefaults'),true));
+  }
   const nativeEntries = children(native.documentElement,'style');
   const existing = new Set(nativeEntries.map(node => attr(node,'styleId')));
-  const hasDefault = nativeEntries.some(node => attr(node,'type') === 'paragraph' && ['1','on','true'].includes(attr(node,'default')));
-  const additions = children(parser.parseFromString(generated,'application/xml').documentElement,'style');
+  /// 保留每种样式类型在原文档中声明的默认条目。
+  const defaultTypes=new Set(nativeEntries.filter(node=>['1','on','true'].includes(attr(node,'default'))).map(node=>attr(node,'type')));
+  const additions = children(defaults.documentElement,'style');
   for (const newStyle of additions) {
     const id = attr(newStyle,'styleId');
     if (existing.has(id)) continue;
     const copy = native.importNode(newStyle,true);
-    if (id === 'Normal' && hasDefault) copy.removeAttributeNS(W,'default');
+    if (defaultTypes.has(attr(copy,'type'))) copy.removeAttributeNS(W,'default');
     native.documentElement.append(copy);
   }
+  applyWordDesignStyles(native.documentElement,layout);
   return new XMLSerializer().serializeToString(native.documentElement);
 }

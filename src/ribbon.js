@@ -1,10 +1,18 @@
-import { escapeHtml as h, fonts, sizes } from './model.js';
-import { actionAttrs, icon, option, paintIcons } from './ui.js';
+import { escapeHtml as h, fonts } from './model.js';
+import { actionAttrs, icon, paintIcons } from './ui.js';
 import { objectTypes } from './object-layout.js';
 import { smartArtRibbonGallery } from './smart-art-design.js';
 import { wordSelectionFont } from './word-typography.js';
+import { ribbonFontPicker } from './font-picker.js';
+import { wordStyleStrip } from './word-design.js';
+import { activeQuickStyle, quickStyleTile, wordQuickStyles } from './word-quick-styles.js';
+import { chartRibbonStyles } from './chart-tools.js';
+import { tableDesignSelection,tableLookControls,tableStyleStrip } from './table-design.js';
+import { wordDesignColors } from './word-design.js';
+import { modelViewStrip } from './word-model-tools.js';
+import { wordInkPenRibbon } from './word-ink-tools.js';
 
-export const tabs = { file:'文件',home:'开始',insert:'插入',design:'设计',layout:'布局',references:'引用',mailings:'邮件',review:'审阅',view:'视图',help:'帮助',tableDesign:'表格设计',table:'表格布局',picture:'图片格式',shapeFormat:'形状格式',smartArtDesign:'SmartArt 设计',smartArtFormat:'格式',headerFooter:'页眉和页脚' };
+export const tabs = { file:'文件',home:'开始',insert:'插入',draw:'绘图',design:'设计',layout:'布局',references:'引用',mailings:'邮件',review:'审阅',view:'视图',help:'帮助',tableDesign:'表设计',table:'表布局',picture:'图片格式',shapeFormat:'形状格式',smartArtDesign:'SmartArt 设计',smartArtFormat:'格式',chartDesign:'图表设计',chartFormat:'格式',model3D:'3D 模型',headerFooter:'页眉和页脚',equation:'公式' };
 export const styles = [ ['normal', '正文', 'AaBbCcDd'], ['compact', '无间隔', 'AaBbCc'], ['h1', '标题 1', '标题 1'], ['h2', '标题 2', '标题 2'], ['h3', '标题 3', '标题 3'], ['title', '标题', '标题'], ['subtitle', '副标题', '副标题'], ['quote', '引用', 'AaBbCcDd'] ];
 
 const arrow = () => icon('ChevronDown', 'chevron');
@@ -15,11 +23,21 @@ function tool(name, label, action, options = {}) {
   return `<button type="button" class="r-tool ${options.large ? 'large' : text ? 'small-text' : 'small'} ${options.color || ''} ${options.active ? 'active' : ''}" title="${h(label)}" aria-label="${h(label)}" ${actionAttrs(action, options.arg, options.menu)} ${options.active!==undefined?`aria-pressed="${Boolean(options.active)}"`:''} ${options.disabled ? 'disabled' : ''}>${glyph(name)}${text ? `<span class="tool-label">${h(label)}</span>` : ''}${options.menu ? arrow() : ''}</button>`;
 }
 
-function splitTool(name,label,action,menuKey,{large=false,arg,active,disabled,swatch}={}) {
+/**
+ * @brief 构建具有独立主命令和下拉选项的功能区按钮。
+ * @param {string} name 主命令图标名称。
+ * @param {string} label 控件的显示名称和辅助技术标签。
+ * @param {string} action 主按钮的编辑命令。
+ * @param {string} menuKey 展开按钮的菜单标识。
+ * @param {object} options 控件大小、启用状态和文字显示选项。
+ * @returns {string} 分割按钮及可独立定位的交互区域。
+ */
+function splitTool(name,label,action,menuKey,{large=false,arg,active,disabled,swatch,text=false}={}) {
+  /// 小型命令可在主按钮中显示标题，大型命令沿用图标下方的组合区域。
   const status=active!==undefined?`aria-pressed="${Boolean(active)}"`:'';
   const classes=`r-split ${large?'r-split-large':'r-split-small'}${swatch?' r-split-color':''}`;
   return `<div class="${classes}"${swatch?` style="--command-swatch:${h(swatch)}"`:''}>
-    <button type="button" class="r-tool split-main" title="${h(label)}" aria-label="${h(label)}" ${actionAttrs(action,arg)} ${status} ${disabled?'disabled':''}>${glyph(name)}${swatch?'<span class="command-swatch" aria-hidden="true"></span>':''}</button>
+    <button type="button" class="r-tool split-main" title="${h(label)}" aria-label="${h(label)}" ${actionAttrs(action,arg)} ${status} ${disabled?'disabled':''}>${glyph(name)}${text?`<span class="tool-label">${h(label)}</span>`:''}${swatch?'<span class="command-swatch" aria-hidden="true"></span>':''}</button>
     <button type="button" class="r-tool split-arrow" title="${h(label)}选项" aria-label="${h(label)}选项" ${actionAttrs(null,null,menuKey)} ${disabled?'disabled':''}>${large?`<span class="tool-label">${h(label)}</span>`:''}${arrow()}</button>
   </div>`;
 }
@@ -34,76 +52,141 @@ const row = (...items) => `<div class="r-row">${items.join('')}</div>`;
 const column = (...items) => `<div class="r-column">${items.join('')}</div>`;
 const group = (label, content, launcher, className = '') => `<section class="r-group ${className}"><div class="group-content">${content}</div><div class="group-name">${h(label)}${launcher ? `<button type="button" class="group-launch" data-action="${launcher}" title="${h(label)}设置" aria-label="${h(label)}设置"><span class="office-launch-arrow" aria-hidden="true"></span></button>` : ''}</div></section>`;
 
-function dropdown(label, field, values, chosen, style, format = String) {
-  return `<select class="r-select ${style || ''}" data-change="${field}" aria-label="${label}">${values.map(value => option(format(value),value,String(value)===String(chosen))).join('')}</select>`;
+/**
+ * @brief 在布局功能区中渲染带测量单位的段落输入框。
+ * @param {string} label 字段显示名。
+ * @param {string} key 编辑器段落属性。
+ * @param {number} value 当前磅值。
+ * @param {string} unit 功能区显示单位。
+ * @param {string} iconName 字段的图标。
+ * @param {number} [scale=1] 每个显示单位所对应的磅值。
+ * @returns {string} 具有原生加减步进的输入控件。
+ */
+function layoutNumber(label,key,value,unit,iconName,scale=1) {
+  /// 设置输入步进并把显示单位放在数值框内，与文档实际磅值分开。
+  const shown=Number(((value||0)/scale).toFixed(2));
+  const indent=key.startsWith('indent');
+  return `<label class="r-number">${icon(iconName)}<span>${label}:</span><span class="r-number-value" style="--r-number-text:${String(shown).length}ch">
+    <input data-change="${key}" data-layout-scale="${scale}" type="number" min="${indent?-100:0}" max="${indent?100:300}" step="${indent ? .5 : 6}"
+      value="${shown}" aria-label="${label}"><span class="r-number-unit" aria-hidden="true">${unit}</span></span></label>`;
 }
 
-function layoutNumber(label, key, value, unit, iconName) {
-  return `<label class="r-number">${icon(iconName)}<span>${label}:</span><input data-change="${key}" type="number" min="0" max="300" value="${h(value || 0)}" aria-label="${label}"><span>${unit}</span></label>`;
-}
-
+/**
+ * @brief 按本机 Word 的三行布局渲染开始选项卡。
+ * @param {object} ctx 编辑器与功能区显示状态。
+ * @returns {string[]} 开始选项卡中的各个功能组。
+ */
 function home(ctx) {
   const { editor, prefs, ribbonColors={} } = ctx;
   const noSelection=editor.state?.selection.empty===true;
   const attrs = wordSelectionFont(editor);
   const selectedFont = attrs.fontFamily === 'DengXian' ? fonts[0] : attrs.fontFamily || fonts[0];
-  const selectedSize = parseFloat(attrs.fontSize || '10.5');
-  const chineseSizes = {42:'初号',36:'小初',26:'一号',24:'小一',22:'二号',18:'小二',16:'三号',15:'小三',14:'四号',12:'小四',10.5:'五号',9:'小五',7.5:'六号',6.5:'小六',5.5:'七号',5:'八号'};
+  /// 空白文档采用当前 Word 中显示的默认字号。
+  const selectedSize = parseFloat(attrs.fontSize || '11');
+  const disabled=!editor.isEditable;
   const mark = (name, label, key, color) => small(name, label, 'mark', { arg: key, active: editor.isActive(key), color });
-  const align = (name, label, key) => small(name, label, 'align', { arg: key, active: editor.isActive({ textAlign: key }) || (key === 'justify' && !editor.getAttributes('paragraph').textAlign && !editor.getAttributes('heading').textAlign) });
-  const list = (name, label, key) => small(name, label, key, { active: editor.isActive(key) });
-  const paragraphStyle=editor.getAttributes('paragraph').paragraphStyle || 'normal';
-  const headingLevel=editor.getAttributes('heading').level;
-  const activeStyle=headingLevel?`h${headingLevel}`:paragraphStyle;
-  const gallery = `<div class="style-gallery">${styles.slice(0, 4).map(([value, title, sample]) => `<button type="button" class="style-card style-${value}" data-action="style" data-arg="${value}" aria-pressed="${value===activeStyle}" title="${title}"><span>${sample}</span><small>${title}</small></button>`).join('')}${smenu('ChevronDown', '更多样式', 'styles')}</div><div class="style-collapsed">${menu('Paintbrush', '样式', 'styles', { color: 'blue' })}</div>`;
+  /// 分散对齐与两端对齐分别显示选中状态，空白段落默认左对齐。
+  const paragraphAttrs=editor.isActive('heading')?editor.getAttributes('heading'):editor.getAttributes('paragraph');
+  const align = (name, label, key) => small(name, label, 'align', { arg:key,
+    active:key==='distributed' ? Boolean(paragraphAttrs.wordDistributed) : !paragraphAttrs.wordDistributed && (paragraphAttrs.textAlign || 'left')===key });
+  /// 宽屏显示同一组样式预览，折叠状态从独立图标展开整个图库。
+  const activeStyle=activeQuickStyle(editor);
+  const gallery = `<div class="style-gallery">${wordQuickStyles.slice(0,4).map(style=>quickStyleTile(style,activeStyle,disabled)).join('')}${smenu('ChevronDown','更多样式','styles')}</div><div class="style-collapsed">${menu('Paintbrush','样式','styles')}</div>`;
   return [
     group('剪贴板', splitTool('Clipboard','粘贴','clipboard','paste',{arg:'paste',large:true,disabled:!editor.isEditable}) +
       column(small('Scissors','剪切','clipboard',{arg:'cut',disabled:noSelection||!editor.isEditable}),
         small('Copy','复制','clipboard',{arg:'copy',disabled:noSelection}),small('Paintbrush','格式刷','formatPainter',{color:'orange'})), 'clipboardPane', 'r-clipboard'),
+    /// 将字体输入、常用字符格式和颜色命令依次放在三行内。
     group('字体', column(
-      row(dropdown('字体','font',[...new Set([...fonts,selectedFont])],selectedFont,'font-family'),
-        dropdown('字号','fontSize',[...new Set([...sizes,...Object.keys(chineseSizes).map(Number),selectedSize])].sort((a,b)=>a-b),selectedSize,'font-size',value=>chineseSizes[value]||String(value)),
-        small('AArrowUp','增大字号','growFont'),small('AArrowDown','减小字号','shrinkFont'),smenu('CaseSensitive','更改大小写','case'),
-        small('Eraser','清除所有格式','clearFormat',{color:'purple'}),small('Languages','拼音指南','ruby'),small('SquareAsterisk','字符边框','characterBorder',{active:editor.isActive('characterBorder')})),
-      row(mark('Bold','加粗 (Ctrl+B)','bold'),mark('Italic','倾斜 (Ctrl+I)','italic'),mark('Underline','下划线 (Ctrl+U)','underline'),
+      row(ribbonFontPicker('font',selectedFont,disabled),ribbonFontPicker('fontSize',selectedSize,disabled),
+        small('Languages','拼音指南','ruby'),small('SquareAsterisk','字符边框','characterBorder',{active:editor.isActive('characterBorder')})),
+      row(mark('Bold','加粗 (Ctrl+B)','bold'),mark('Italic','倾斜 (Ctrl+I)','italic'),splitTool('Underline','下划线','mark','underlineStyles',{arg:'underline',active:editor.isActive('underline')}),
         mark('Strikethrough','删除线','strike'),mark('Subscript','下标','subscript'),mark('Superscript','上标','superscript'),
-        smenu('=A','文字效果','fontColor',{color:'blue'}),
+        small('Eraser','清除所有格式','clearFormat',{color:'purple'})),
+      row(smenu('=A','文字效果和版式','textEffects',{color:'blue'}),
         splitTool('Highlighter','文本突出显示颜色','highlight','highlight',{arg:'recent',swatch:ribbonColors.highlight||'#ffff00'}),
         splitTool('=A','字体颜色','fontColor','fontColor',{arg:'recent',swatch:ribbonColors.fontColor||'#ff0000'}),
+        smenu('CaseSensitive','更改大小写','case'),small('AArrowUp','增大字号','growFont'),small('AArrowDown','减小字号','shrinkFont'),
         small('=A','字符底纹','shadeText'),small('Circle','带圈字符','enclose'))
     ), 'fontDialog', 'r-font'),
+    /// 列表、对齐和装饰使用各自的命令行，保留主按钮与箭头的独立命中区。
     group('段落', column(
-      row(list('List','项目符号','bulletList'),list('ListOrdered','编号','orderedList'),smenu('ListTree','多级列表','lists'),
-        small('IndentDecrease','减少缩进','indent',{arg:-18}),small('IndentIncrease','增加缩进','indent',{arg:18}),
-        small('MoveHorizontal','首行缩进','firstLine'),small('ArrowDownAZ','排序','sort'),small('Pilcrow','显示/隐藏编辑标记','marks',{active:prefs.marks})),
+      row(splitTool('List','项目符号','bulletList','bulletStyles',{active:editor.isActive('bulletList')}),splitTool('ListOrdered','编号','orderedList','numberingStyles',{active:editor.isActive('orderedList')}),smenu('ListTree','多级列表','lists'),
+        '<span class="r-row-separator" aria-hidden="true"></span>',
+        small('IndentDecrease','减少缩进','indent',{arg:-18}),small('IndentIncrease','增加缩进','indent',{arg:18})),
       row(align('AlignLeft','左对齐','left'),align('AlignCenter','居中','center'),align('AlignRight','右对齐','right'),
-        align('AlignJustify','两端对齐','justify'),small('AlignHorizontalSpaceAround','分散对齐','align',{arg:'justify'}),
-        smenu('ListCollapse','行和段落间距','spacing'),smenu('PaintBucket','底纹','shade'),smenu('Grid2X2','边框','borders'))
+        align('AlignJustify','两端对齐','justify'),align('AlignHorizontalSpaceAround','分散对齐','distributed'),
+        '<span class="r-row-separator" aria-hidden="true"></span>',smenu('ListCollapse','行和段落间距','spacing')),
+      row(splitTool('PaintBucket','底纹','shade','shade',{arg:'recent',swatch:ribbonColors.shade||'#000000'}),
+        splitTool('Grid2X2','边框','paragraphBorder','borders',{arg:'recent'}),
+        '<span class="r-row-separator" aria-hidden="true"></span>',
+        smenu('MoveHorizontal','中文版式','asianLayout'),small('ArrowDownAZ','排序','sort'),small('Pilcrow','显示/隐藏编辑标记','marks',{active:prefs.marks}))
     ), 'paragraphDialog', 'r-paragraph'),
     group('样式', gallery, 'stylesPane', 'r-styles'),
-    group('编辑', `<div class="edit-full">${column(lmenu('Search','查找','search'),line('Replace','替换','replaceDialog'),lmenu('MousePointer2','选择','select'))}</div><div class="edit-collapsed">${menu('Search','编辑','editing')}</div>`,null,'r-edit'),
-    group('语音', menu('Mic','听写','dictation',{ color:'blue' })),
-    group('编辑器', big('PenLine','编辑器','proof',{ color:'blue' })),
+    group('编辑', `<div class="edit-full">${column(splitTool('Search','查找','find','search',{text:true}),line('Replace','替换','replaceDialog'),lmenu('MousePointer2','选择','select'))}</div><div class="edit-collapsed">${menu('Search','编辑','editing')}</div>`,null,'r-edit'),
+    group('编辑器', big('PenLine','编辑器','proof',{ color:'blue' }),null,'r-proof'),
   ];
 }
 
-function insert() {
+/**
+ * @brief 显示选中文字时使用的浮动格式工具栏。
+ * @param {object} ctx 编辑器状态和最近使用的颜色。
+ * @returns {string} 共用功能区命令的两行工具。
+ */
+export function miniFormatRibbon(ctx) {
+  /// 读取选区格式，工具栏上的分割按钮沿用同一套下拉图库。
+  const {editor,ribbonColors={}}=ctx;
+  const attrs=wordSelectionFont(editor);
+  const family=attrs.fontFamily==='DengXian'?fonts[0]:attrs.fontFamily || fonts[0];
+  const size=parseFloat(attrs.fontSize)||11;
+  return column(
+    row(ribbonFontPicker('font',family,false),ribbonFontPicker('fontSize',size,false),
+      small('AArrowUp','增大字号','growFont'),small('AArrowDown','减小字号','shrinkFont'),
+      smenu('Paintbrush','样式','styles')),
+    row(small('Bold','加粗','mark',{arg:'bold',active:editor.isActive('bold')}),
+      small('Italic','倾斜','mark',{arg:'italic',active:editor.isActive('italic')}),
+      splitTool('Underline','下划线','mark','underlineStyles',{arg:'underline',active:editor.isActive('underline')}),
+      splitTool('Highlighter','文本突出显示颜色','highlight','highlight',{arg:'recent',swatch:ribbonColors.highlight||'#ffff00'}),
+      splitTool('=A','字体颜色','fontColor','fontColor',{arg:'recent',swatch:ribbonColors.fontColor||'#ff0000'}),
+      splitTool('List','项目符号','bulletList','bulletStyles',{active:editor.isActive('bulletList')}),
+      splitTool('ListOrdered','编号','orderedList','numberingStyles',{active:editor.isActive('orderedList')}),
+    ),
+  );
+}
+
+/**
+ * @brief 显示本机 Word 插入选项卡的常用内置工具。
+ * @param {object} ctx 编辑器及文档的当前功能区状态。
+ * @returns {string[]} 按功能排列的插入工具组。
+ */
+function insert(ctx) {
+  /// 页面采用三行小按钮，链接、插图和文本组保留独立的入口。
   return [
-    group('页面', `<div class="compact-stack">${column(lmenu('FileText','封面','cover'), line('File','空白页','blankPage'), line('SeparatorHorizontal','分页','pageBreak'))}</div><div class="expanded-stack">${menu('FileText','封面','cover')}${big('File','空白页','blankPage')}${big('SeparatorHorizontal','分页','pageBreak')}</div>`),
-    group('表格', menu('Table','表格','insertTable',{ color:'blue' })),
-    group('插图',menu('Image','图片','pictures',{color:'blue'})+`<div class="compact-stack">${column(lmenu('Shapes','形状','shapes',{color:'blue'}),line('Sticker','图标','insertIcons',{color:'blue'}),line('Box','3D 模型','modelInfo',{color:'blue'}))}${column(line('Workflow','SmartArt','diagram',{color:'green'}),line('ChartColumn','图表','chart',{color:'blue'}),line('ScanLine','屏幕截图','screenImage'))}</div><div class="expanded-stack">${menu('Shapes','形状','shapes',{color:'blue'})}${big('Sticker','图标','insertIcons',{color:'blue'})}${big('Box','3D 模型','modelInfo',{color:'blue'})}${big('Workflow','SmartArt','diagram',{color:'green'})}${big('ChartColumn','图表','chart',{color:'blue'})}${big('ScanLine','屏幕截图','screenImage')}</div>`),
-    group('媒体', big('Film','联机视频','videoLink',{ color:'blue' })),
-    group('链接', `<div class="compact-stack">${menu('Link2','链接','links')}</div><div class="expanded-stack">${column(lmenu('Link2','链接','links'),line('Bookmark','书签','bookmark'),line('ExternalLink','交叉引用','crossReference'))}</div>`),
+    group('页面',column(lmenu('FileText','封面','cover'),line('File','空白页','blankPage'),line('SeparatorHorizontal','分页','pageBreak')),null,'r-insert-pages'),
+    group('表格',menu('Table','表格','insertTable',{color:'blue'}),null,'r-insert-table'),
+    group('插图',menu('Image','图片','pictures',{color:'blue'})+
+      column(lmenu('Shapes','形状','shapes',{color:'blue'}),line('Sticker','图标','insertIcons',{color:'blue'}),splitTool('Box','3D 模型','insertModel3D','modelSources',{text:true,disabled:!ctx.editor.isEditable}))+
+      column(line('Workflow','SmartArt','diagram',{color:'green'}),line('ChartColumn','图表','chart',{color:'blue'}),line('ScanLine','屏幕截图','screenImage'))),
+    group('链接',column(lmenu('Link2','链接','links'),line('Bookmark','书签','bookmark'),line('ExternalLink','交叉引用','crossReference'))),
     group('批注', big('MessageSquarePlus','批注','newComment',{ color:'green' })),
-    group('页眉和页脚', `<div class="compact-stack">${column(lmenu('PanelTop','页眉','headers',{ color:'orange' }), lmenu('PanelBottom','页脚','footers',{ color:'orange' }), lmenu('FileDigit','页码','pageNumbers',{ color:'blue' }))}</div><div class="expanded-stack">${menu('PanelTop','页眉','headers',{ color:'orange' })}${menu('PanelBottom','页脚','footers',{ color:'orange' })}${menu('FileDigit','页码','pageNumbers',{ color:'blue' })}</div>`),
-    group('文本', menu('TextCursorInput','文本框','textBox',{ color:'blue' }) + `<div class="expanded-stack">${menu('PanelsTopLeft','文档部件','parts',{ color:'blue' })}${menu('=A','艺术字','wordArt',{ color:'blue' })}${big('CaseUpper','首字下沉','dropCap')}</div>` + column(line('Signature','签名行','signature'),line('CalendarClock','日期和时间','dateTime'),lmenu('SquareStack','对象','insertObject'))),
-    group('符号', column(lmenu('=π','公式','equations'), lmenu('Omega','符号','symbols'), line('FileDigit','编号','orderedList'))),
+    group('页眉和页脚',column(lmenu('PanelTop','页眉','headers',{color:'orange'}),lmenu('PanelBottom','页脚','footers',{color:'orange'}),lmenu('FileDigit','页码','pageNumbers',{color:'blue'}))),
+    group('文本',menu('TextCursorInput','文本框','textBox',{color:'blue'})+
+      column(smenu('PanelsTopLeft','文档部件','parts',{color:'blue'}),smenu('=A','艺术字','wordArt',{color:'blue'}),small('CaseUpper','首字下沉','dropCap'))+
+      column(small('Signature','签名行','signature'),small('CalendarClock','日期和时间','dateTime'),smenu('SquareStack','对象','insertObject')),null,'r-insert-text'),
+    group('符号', column(splitTool('=π','公式','equationEdit','equationGallery',{text:true,disabled:!ctx.editor.isEditable}), lmenu('Omega','符号','symbols'), line('FileDigit','编号','orderedList'))),
   ];
 }
 
-function design() {
-  return [group('文档格式', menu('LayoutTemplate','主题','themes',{ color:'blue' }) + menu('Palette','颜色','themeColors',{ color:'green' }) + menu('CaseSensitive','字体','themeFonts') +
-    column(lmenu('ListCollapse','段落间距','spacing'),lmenu('Sparkles','效果','themes',{color:'blue'}),line('Check','设为默认值','defaultStyle'))),
+/**
+ * @brief 用文档当前的设计方案绘制设计功能区。
+ * @param {object} context 功能区上下文。
+ * @returns {string[]} 设计功能组。
+ */
+function design({designLayout}) {
+  /// 样式集、主题配色、字体、段落间距和效果分别打开各自的图库。
+  return [group('文档格式', menu('LayoutTemplate','主题','themes',{ color:'blue' }) + wordStyleStrip(designLayout) +
+    menu('Palette','颜色','themeColors',{ color:'green' }) + menu('CaseSensitive','字体','themeFonts') +
+    column(lmenu('ListCollapse','段落间距','documentSpacing'),lmenu('Sparkles','效果','themeEffects',{color:'blue'}),line('Check','设为默认值','defaultStyle'))),
     group('页面背景', menu('Stamp','水印','watermarks',{ color:'purple' }) + menu('PaintBucket','页面颜色','pageColor',{ color:'orange' }) + big('PanelTop','页面边框','pageBorder',{ color:'blue' }))];
 }
 
@@ -120,56 +203,106 @@ function arrange({ editor, objectGroup }) {
 function layout(ctx) {
   const {editor}=ctx;
   const a = { ...editor.getAttributes('paragraph'), ...Object.fromEntries(Object.entries(editor.getAttributes('heading')).filter(([,value]) => value != null)) };
+  /// 缩进以当前文字的字符宽度显示，段前段后仍以磅值编辑。
+  const characterWidth=parseFloat(wordSelectionFont(editor).fontSize)||11;
   return [group('页面设置', menu('TextCursor','文字方向','writingDirection') + menu('PanelsTopLeft','页边距','margins',{ color:'blue' }) + menu('Files','纸张方向','orientation') + menu('FileText','纸张大小','size',{ color:'blue' }) + menu('Columns3','栏','columns',{ color:'blue' }) + column(lmenu('SeparatorHorizontal','分隔符','breaks'), lmenu('ListOrdered','行号','lineNumbers'), lmenu('Baseline','断字','hyphenation')), 'pageSetup'),
     group('稿纸', big('Grid3X3','稿纸设置','grid',{ color:'blue' })),
-    group('段落', column('<span>缩进</span>', layoutNumber('左','indentLeft',a.indentLeft,'字符','IndentIncrease'),layoutNumber('右','indentRight',a.indentRight,'字符','IndentDecrease')) + column('<span>间距</span>',layoutNumber('段前','spaceBefore',a.spaceBefore,'磅','ListPlus'),layoutNumber('段后','spaceAfter',a.spaceAfter,'磅','ListEnd')), 'paragraphDialog'),
+    group('段落', column('<span class="r-layout-label">缩进</span>',layoutNumber('左','indentLeft',a.indentLeft,'字符','IndentIncrease',characterWidth),layoutNumber('右','indentRight',a.indentRight,'字符','IndentDecrease',characterWidth)) +
+      column('<span class="r-layout-label">间距</span>',layoutNumber('段前','spaceBefore',a.spaceBefore,'磅','ListPlus'),layoutNumber('段后','spaceAfter',a.spaceAfter??8,'磅','ListEnd')), 'paragraphDialog','r-layout-paragraph'),
     arrange(ctx)];
 }
 
-function references() {
-  return [group('目录',menu('FileText','目录','toc') + column(lmenu('ListPlus','添加文字','headingLevels'),line('FileCheck','更新目录','updateToc'))),
-    group('脚注',big('=ab¹','插入脚注','footnote') + column(line('Files','插入尾注','endnote'),line('StepForward','下一条脚注','nextNote'),line('FileText','显示备注','notes')), 'notes'),
-    group('引文与书目', menu('BookPlus','插入引文','citation',{ color:'green' }) + column(line('Library','管理源','sources'),'<label class="r-inline-label">样式: <select data-change="citationStyle" aria-label="引文样式"><option>APA</option><option>MLA</option><option>GB/T 7714</option></select></label>',line('BookOpen','书目','bibliography'))),
-    group('题注',big('FileImage','插入题注','caption',{ color:'blue' }) + column(line('ListTree','插入表目录','tableIndex'),line('FileCheck','更新表格','tableIndex'),line('ExternalLink','交叉引用','crossReference'))),
-    group('索引',big('FilePlus2','标记条目','bookmark',{ color:'green' }) + column(line('FileText','插入索引','insertIndex'),line('FileCheck','更新索引','updateToc'))),
-    group('引文目录',big('FileCheck','标记引文','citation',{ color:'green' }) + column(line('ListTree','插入引文目录','bibliography'),line('FileCheck','更新引文目录','updateToc')))];
+/**
+ * @brief 绘制目录、脚注、引文、题注和索引的本机功能区分组。
+ * @param {object} context 文档的引用记录及选项。
+ * @returns {string[]} 引用工具组。
+ */
+function references({noteCount,citationStyle,referenceState}) {
+  /// 只在文档已包含可更新的对应目录或索引时启用更新按钮。
+  return [group('目录',menu('FileText','目录','toc') + column(lmenu('ListPlus','添加文字','headingLevels'),line('FileCheck','更新目录','updateToc',{disabled:!referenceState.toc}))),
+    group('脚注',big('=ab¹','插入脚注','footnote') + column(line('Files','插入尾注','endnote'),
+      splitTool('StepForward','下一条脚注','nextNote','nextNotes',{text:true}),line('FileText','显示备注','notes',{disabled:!noteCount})), 'footnoteSettings'),
+    group('引文与书目', menu('BookPlus','插入引文','citation',{ color:'green' }) + column(line('Library','管理源','sources'),
+      `<label class="r-inline-label">样式: <select data-change="citationStyle" aria-label="引文样式">${['APA','MLA','GB/T 7714'].map(value=>`<option${value===citationStyle?' selected':''}>${value}</option>`).join('')}</select></label>`,
+      lmenu('BookOpen','书目','bibliographyMenu'))),
+    group('题注',big('FileImage','插入题注','caption',{ color:'blue' }) + column(line('ListTree','插入表目录','tableIndex'),
+      line('FileCheck','更新表格','tableIndex',{arg:'update',disabled:!referenceState.figures}),line('ExternalLink','交叉引用','crossReference'))),
+    group('索引',big('FilePlus2','标记条目','markIndexEntry',{ color:'green' }) + column(line('FileText','插入索引','insertIndex'),
+      line('FileCheck','更新索引','insertIndex',{arg:'update',disabled:!referenceState.index}))),
+    group('引文目录',big('FileCheck','标记引文','markCitation',{ color:'green' }) + column(line('ListTree','插入引文目录','insertAuthorities'),
+      line('FileCheck','更新引文目录','insertAuthorities',{arg:'update',disabled:!referenceState.authorities})))];
 }
 
-function mailings({ mergeCount, recipient }) {
+/**
+ * @brief 渲染邮件合并命令和当前数据源状态。
+ * @param {object} context 收件人计数、当前位置和合并类型。
+ * @returns {string[]} 邮件工具组。
+ */
+function mailings({ mergeCount, recipient, mergeKind, mergePreview, mergeHighlighted }) {
+  /// 在数据源可用时启用预览、查找和匹配域。
   const empty = !mergeCount;
-  return [group('创建',big('Mail','中文信封','envelope') + big('Mails','信封','envelope') + big('Tags','标签','labels',{ color:'blue' })),
+  return [group('创建',big('Mail','中文信封','chineseEnvelope') + big('Mails','信封','envelope') + big('Tags','标签','labels',{ color:'blue' })),
     group('开始邮件合并',menu('MailPlus','开始邮件合并','mergeStart',{ color:'blue' }) + menu('ContactRound','选择收件人','mergeRecipients',{ color:'blue' }) + big('ContactRound','编辑收件人列表','recipients',{ disabled:empty })),
-    group('编写和插入域',big('Highlighter','突出显示合并域','highlightFields',{ disabled:empty }) + big('Text','地址块','addressBlock',{ disabled:empty }) + big('FileText','问候语','greeting',{ disabled:empty }) + menu('TableProperties','插入合并域','mergeFields',{ disabled:empty }) + column(lmenu('Files','规则','mergeRules',{ disabled:empty }),line('LayoutList','匹配域','recipients',{ disabled:empty }),line('FileCheck','更新标签','labels',{ disabled:empty }))),
-    group('预览结果',big('=«ABC»','预览结果','mergePreview',{ disabled:empty }) + column(row(small('SkipBack','第一条记录','mergeNavigate',{ arg:'first',disabled:empty }),small('ChevronLeft','上一条记录','mergeNavigate',{ arg:-1,disabled:empty }),`<input class="recipient-number" type="number" data-change="recipient" min="1" max="${mergeCount||1}" value="${recipient+1}" aria-label="记录编号" ${empty?'disabled':''}>`,small('ChevronRight','下一条记录','mergeNavigate',{ arg:1,disabled:empty }),small('SkipForward','最后一条记录','mergeNavigate',{ arg:'last',disabled:empty })),line('Search','查找收件人','recipients',{ disabled:empty }),line('ListChecks','检查错误','checkMerge',{ disabled:empty }))),
+    group('编写和插入域',big('Highlighter','突出显示合并域','highlightFields',{disabled:empty,active:mergeHighlighted}) + big('Text','地址块','addressBlock',{ disabled:empty }) + big('FileText','问候语','greeting',{ disabled:empty }) +
+      splitTool('TableProperties','插入合并域','insertDefaultField','mergeFields',{large:true,disabled:empty||mergePreview}) +
+      column(lmenu('Files','规则','mergeRules',{ disabled:empty }),line('LayoutList','匹配域','matchMergeFields',{ disabled:empty }),line('FileCheck','更新标签','updateMergeLabels',{disabled:empty||mergeKind!=='标签'||mergePreview}))),
+    group('预览结果',big('=«ABC»','预览结果','mergePreview',{disabled:empty,active:mergePreview}) + column(row(small('SkipBack','第一条记录','mergeNavigate',{ arg:'first',disabled:empty||recipient===0 }),small('ChevronLeft','上一条记录','mergeNavigate',{ arg:-1,disabled:empty||recipient===0 }),`<input class="recipient-number" type="number" data-change="recipient" min="1" max="${mergeCount||1}" value="${recipient+1}" aria-label="记录编号" ${empty?'disabled':''}>`,small('ChevronRight','下一条记录','mergeNavigate',{ arg:1,disabled:empty||recipient===mergeCount-1 }),small('SkipForward','最后一条记录','mergeNavigate',{ arg:'last',disabled:empty||recipient===mergeCount-1 })),line('Search','查找收件人','findRecipient',{ disabled:empty }),line('ListChecks','检查错误','checkMerge',{ disabled:empty }))),
     group('完成',menu('Files','完成并合并','mergeFinish',{ disabled:empty }))];
 }
 
+/**
+ * @brief 渲染原生审阅组顺序及修订显示选项。
+ * @param {object} ctx 文档批注、选区和修订状态。
+ * @returns {string[]} 审阅工具组。
+ */
 function review(ctx) {
-  return [group('校对',big('PenLine','编辑器','proof',{ color:'blue' }) + big('=ABC','字数统计','wordCount') + big('BookOpen','同义词库','thesaurus')),
-    group('语音',big('AudioLines','朗读','readAloud',{ color:'blue' })), group('辅助功能',big('Accessibility','检查辅助功能','accessibility',{ color:'blue' })),
-    group('语言',menu('Languages','翻译','translate',{ color:'blue' }) + menu('Globe','语言','language',{ color:'blue' })),
-    group('批注',big('MessageSquarePlus','新建批注','newComment',{ color:'green' }) + big('MessageSquareX','删除','deleteComment',{ color:'red' }) + column(line('ArrowLeft','上一条','commentNavigate',{arg:-1}),line('ArrowRight','下一条','commentNavigate',{arg:1}),line('MessageSquare','显示批注','comments'))),
-    group('修订',menu('FilePenLine','修订','tracking',{ active:ctx.tracking,color:'blue' }) + column(lmenu('ListFilter','显示以供审阅','reviewDisplay'),line('PanelRight','审阅窗格','revisions'))),
-    group('更改',menu('FileCheck','接受','accept',{ color:'green' }) + menu('FileX','拒绝','reject',{ color:'red' }) + column(line('ArrowLeft','上一处','revisionNavigate',{arg:-1}),line('ArrowRight','下一处','revisionNavigate',{arg:1}))),
-    group('比较',big('Files','比较','compare',{ color:'blue' })), group('保护',big('LockKeyhole','限制编辑','restrict',{ color:'orange' }))];
+  /// 批注导航仅在文档存在批注时可用，删除要求选中一条批注。
+  const noComments = !ctx.commentCount;
+  const noRevisions=!ctx.hasRevisions;
+  const display=({simple:'简单标记',all:'所有标记',final:'无标记',original:'原始状态'})[ctx.reviewDisplay];
+  return [group('校对',big('PenLine','编辑器','proof',{ color:'blue' })+
+      column(lmenu('SpellCheck','拼写和语法','spellOptions'),line('=ABC','字数统计','wordCount'))),
+    group('语音',big('AudioLines','大声朗读','readAloud',{ color:'blue' })),
+    group('辅助功能',splitTool('Accessibility','检查辅助功能','accessibility','accessibilityMenu',{large:true})),
+    group('语言',menu('Globe','语言','language',{color:'blue'})),
+    group('中文简繁转换',menu('Languages','中文简繁转换','chineseConvert')),
+    group('批注',column(line('MessageSquarePlus','新建批注','newComment',{disabled:!ctx.editor.isEditable}),line('MessageSquareX','删除','deleteComment',{disabled:!ctx.selectedComment||!ctx.editor.isEditable}),
+      splitTool('MessageSquare','显示批注','comments','commentDisplay',{text:true}))+
+      column(line('ArrowLeft','上一条','commentNavigate',{arg:-1,disabled:noComments}),line('ArrowRight','下一条','commentNavigate',{arg:1,disabled:noComments}))),
+    group('标记',menu('ListFilter','筛选所有标记','markupFilter')+column(lmenu('',display,'reviewDisplay'),
+      lmenu('ListChecks','显示标记','reviewMarkup'),splitTool('PanelRight','审阅窗格','revisions','reviewPane',{text:true})),'reviewOptions'),
+    group('修订',splitTool('FilePenLine','修订','tracking','tracking',{large:true,active:ctx.tracking})+
+      splitTool('FileCheck','接受','applySelectedRevision','accept',{large:true,arg:'keep,,next',disabled:noRevisions||!ctx.editor.isEditable})+
+      splitTool('FileX','拒绝','applySelectedRevision','reject',{large:true,arg:'discard,,next',disabled:noRevisions||!ctx.editor.isEditable})+
+      column(line('ArrowLeft','上一处','revisionNavigate',{arg:-1,disabled:noRevisions}),line('ArrowRight','下一处','revisionNavigate',{arg:1,disabled:noRevisions}))),
+    group('比较',menu('Files','比较','compareMenu',{color:'blue'})), group('保护',menu('LockKeyhole','保护','protectMenu',{color:'orange'})),
+    group('墨迹',big('PenOff',ctx.inkHidden?'显示墨迹':'隐藏墨迹','inkVisibility',{active:ctx.inkHidden}))];
 }
 
 function check(label, action, checked) {
   return `<label class="r-check"><input type="checkbox" data-toggle="${action}" ${checked ? 'checked' : ''}>${label}</label>`;
 }
 
+/**
+ * @brief 绘制视图功能区及对应的页面移动状态。
+ * @param {object} context 当前窗口、视图和缩放选项。
+ * @returns {string[]} 视图工具组。
+ */
 function view({prefs,mode,split,comparison,windowCount,macroStatus,nativeLayoutAvailable}) {
+  /// 页面移动与缩放是两个独立的功能组。
   return [group('视图',big('BookOpen','阅读视图','readMode',{ active:mode==='read' }) + big('FileText','页面视图','printMode',{ active:mode==='print',color:'blue' }) + big('Globe','Web 版式视图','webMode',{ active:mode==='web',color:'blue' }) + column(line('ListTree','大纲','outline'),line('File','草稿','draftMode'),nativeLayoutAvailable?line('FileScan','原始版式','nativeLayout',{active:mode==='native'}):'')),
-    group('沉浸式',big('Scan','专注','focus') + big('BookOpenText','沉浸式阅读器','readMode',{ color:'blue' })),
-    group('页面移动',big('ArrowDownUp','垂直','vertical',{ color:'blue' }) + big('ArrowLeftRight','并排','multiplePages',{ color:'blue' })),
+    group('沉浸式',big('Scan','专注','focus') + big('BookOpenText','沉浸式阅读器','immersiveReader',{ color:'blue' })),
+    group('页面移动',big('ArrowDownUp','垂直','vertical',{color:'blue',active:mode==='print'}) + big('ArrowLeftRight','横页','sidePages',{color:'blue',active:mode==='side'})),
     group('显示',column(check('标尺','ruler',prefs.ruler),check('网格线','grid',prefs.grid),check('导航窗格','navigation',prefs.navigation))),
-    group('显示比例',big('Search','显示比例','zoomDialog') + big('=100%','100%','zoom100') + column(line('File','一页','onePage'),line('Files','多页','multiplePages'),line('MoveHorizontal','页宽','pageWidth'))),
+    group('显示比例',big('Search','缩放','zoomDialog') + big('=100%','100%','zoom100') + column(line('File','单页','onePage'),line('Files','多页','multiplePages'),line('MoveHorizontal','页宽','pageWidth'))),
     group('窗口',big('AppWindow','新建窗口','newWindow',{color:'blue'}) + big('PanelsTopLeft','全部重排','arrangeAll',{disabled:windowCount<2}) + big('Rows2',split?'取消拆分':'拆分','toggleSplit',{active:split}) +
       column(line('Columns2','并排查看','sideBySide',{active:comparison.paired,disabled:windowCount<2}),line('ArrowDownUp','同步滚动','syncScroll',{active:comparison.sync,disabled:!comparison.paired}),line('BetweenHorizontalStart','重设窗口位置','resetComparison',{disabled:!comparison.paired})) + menu('PanelsTopLeft','切换窗口','windowSwitch',{color:'blue'})),group('宏',menu('SquareCode','宏','macros',{active:Boolean(macroStatus),color:'blue'}))];
 }
 
+/** @brief 显示本地帮助和当前版本信息。 */
 function help() {
-  return [group('帮助',big('CircleHelp','帮助','help',{ color:'blue' }) + big('MessageSquare','反馈','about',{ color:'blue' }) + big('GraduationCap','显示培训','help',{ color:'blue' }) + big('Sparkles','新增功能','about',{ color:'blue' }))];
+  /// 文档内帮助和版本说明都在当前窗口显示。
+  return [group('帮助',big('CircleHelp','帮助','help',{ color:'blue' })+column(line('Sparkles','新增功能','about')))];
 }
 
 function table() {
@@ -177,12 +310,14 @@ function table() {
   const alignmentLabels = ['靠上左对齐','靠上居中','靠上右对齐','中部左对齐','水平居中','中部右对齐','靠下左对齐','靠下居中','靠下右对齐'];
   const alignmentGlyphs = ['AlignLeft','AlignCenter','AlignRight'];
   const cells = Array.from({length:3},(_,index)=>row(...alignments.slice(index*3,index*3+3).map((name,columnIndex)=>small(alignmentGlyphs[columnIndex],alignmentLabels[index*3+columnIndex],'tableCellAlign',{arg:name}))));
-  return [group('表格',menu('Table','选择','tableSelect',{color:'blue'})+column(line('Grid2X2','查看网格线','tableGridlines'),line('TableProperties','属性','tableDialog'))),
+  return [group('表格',menu('Table','选择','tableSelect',{color:'blue'})+column(line('Grid2X2','查看网格线','tableGridlines'),line('TableProperties','属性','tableProperties'))),
+    group('绘图',big('PencilRuler','绘制表格','drawTable',{color:'blue'})+big('Eraser','橡皮擦','eraseTableBorder',{color:'purple'})),
     group('行和列',menu('Trash2','删除','tableDelete',{color:'red'})+big('Rows3','在上方插入','tableOp',{arg:'addRowBefore'})+big('Rows3','在下方插入','tableOp',{arg:'addRowAfter'})+big('Columns3','在左侧插入','tableOp',{arg:'addColumnBefore'})+big('Columns3','在右侧插入','tableOp',{arg:'addColumnAfter'})),
     group('合并',column(line('Combine','合并单元格','tableOp',{arg:'mergeCells'}),line('Split','拆分单元格','tableSplitCells'),line('Rows2','拆分表格','splitTable'))),
     group('单元格大小',menu('MoveHorizontal','自动调整','tableAutoFit')+column(line('ArrowDownUp','高度','tableRowHeight'),line('ArrowLeftRight','宽度','tableColumnWidth'),row(small('Rows3','平均分布各行','tableDistribute',{arg:'rows'}),small('Columns3','平均分布各列','tableDistribute',{arg:'columns'})))),
     group('对齐方式',column(...cells)+column(line('TextCursor','文字方向','tableTextDirection'),line('PanelsTopLeft','单元格边距','tableCellMargins'))),
-    group('数据',column(line('ArrowDownAZ','排序','tableSort'),line('Table2','重复标题行','tableRepeatHeader'),line('Text','转换为文本','tableConvertText')))];
+    group('数据',big('ArrowDownAZ','排序','tableSort')+column(line('Table2','重复标题行','tableRepeatHeader'),
+      line('Text','转换为文本','tableConvertText'),line('=ƒx','公式','tableFormula')))];
 }
 
 function picture(ctx) {
@@ -200,13 +335,65 @@ function shapeFormat(ctx) {
     group('大小',big('Scaling','大小和位置','objectLayout',{color:'blue'}))];
 }
 
-function developer({macroStatus}) {
-  return [group('代码',big('Code2','Visual Basic','macroVisualBasic',{color:'blue'})+big('SquareCode','宏','macroList',{color:'blue'})+column(line('CircleDot',macroStatus?'停止录制':'录制宏',macroStatus?'macroStop':'macroRecord'),line('Pause',macroStatus==='paused'?'继续录制':'暂停录制','macroPause',{disabled:!macroStatus}))),
-    group('控件',big('TextCursorInput','文本框','textBox',{color:'blue'})+big('Braces','合并域','insertNamedField')),group('保护',big('LockKeyhole','限制编辑','restrict',{color:'orange'}))];
+/**
+ * @brief 为选中的原生图表提供布局和大小命令。
+ * @param {object} ctx 当前功能区上下文。
+ * @returns {string[]} 图表格式选项卡中的命令组。
+ */
+function chartFormat(ctx) {
+  /// 复用通用对象的排列和大小设置，保留图表数据部件。
+  const map=ctx.editor.state.selection.node?.attrs.chartModel?.type==='map';
+  const disabled=!ctx.editor.isEditable||!ctx.editor.state.selection.node?.attrs.chartModel;
+  return [map?group('当前所选内容',menu('Globe','系列选项','chartMapFormat',{disabled})+
+    big('Settings2','设置所选内容格式','chartMapSettings',{disabled})):
+    group('当前所选内容',column(line('Settings2','设置所选内容格式','chartFormatSettings',{disabled}),
+      line('RotateCcw','重设以匹配样式','chartResetFormat',{disabled}))),
+    arrange(ctx),group('大小',big('Scaling','大小和位置','objectLayout',{color:'blue'}))];
 }
 
-function tableDesign() {
-  return [group('表格样式选项',column(line('Rows2','标题行','tableRepeatHeader'),line('Grid2X2','查看网格线','tableGridlines'))),group('表格样式',menu('PaintBucket','底纹','tableShade',{color:'orange'})),group('表格属性',big('TableProperties','属性','tableDialog'))];
+/**
+ * @brief 为选中的原生图表显示类型、数据和图表元素命令。
+ * @param {object} ctx 选区和编辑权限。
+ * @returns {string[]} 图表设计工具组。
+ */
+function chartDesign({editor}) {
+  /// 外部图表保留为原始绘图，数据修改命令面向本应用创建的图表。
+  const attributes=editor.state.selection.node?.attrs;
+  const disabled=!editor.isEditable || !attributes?.chartModel;
+  return [
+    /// 布局与样式图库显示同一图表的实际数据和可用命令。
+    group('图表布局',menu('ChartNoAxesColumnIncreasing','添加图表元素','chartElements',{disabled})+
+      menu('LayoutGrid','快速布局','quickChartLayout',{disabled})),
+    group('图表样式',menu('Palette','更改颜色','chartColors',{disabled})+chartRibbonStyles(attributes?.chartModel||attributes?.chartPreview,disabled)),
+    group('数据',big('ArrowLeftRight','切换行/列','chartSwitchRows',{disabled:disabled||attributes?.chartModel?.type==='map'})+
+      big('Table2','选择数据','selectChartData',{disabled})+splitTool('Sheet','编辑数据','chartEditData','editChartDataMenu',{large:true,disabled})+
+      big('RefreshCw','刷新数据','refreshChartData',{disabled,color:'blue'})),
+    group('类型',big('ChartColumn','更改图表类型','chartChangeType',{disabled})+
+      line('Save','保存为模板','saveChartTemplate',{disabled})),
+  ];
+}
+
+function developer({macroStatus,editor,contentDesignMode}) {
+  /// 将宏安全性放在录制命令旁边，进入同一个信任中心设置。
+  return [group('代码',big('Code2','Visual Basic','macroVisualBasic',{color:'blue'})+big('SquareCode','宏','macroList',{color:'blue'})+column(line('CircleDot',macroStatus?'停止录制':'录制宏',macroStatus?'macroStop':'macroRecord'),line('Pause',macroStatus==='paused'?'继续录制':'暂停录制','macroPause',{disabled:!macroStatus}),line('ShieldCheck','宏安全性','macroSecurity',{color:'orange'}))),
+    group('控件',menu('TextCursorInput','内容控件','wordContentControls',{color:'blue',disabled:!editor.isEditable})+
+      column(line('PencilRuler','设计模式','toggleControlDesign',{active:contentDesignMode}),
+        line('Settings2','属性','wordControlProperties',{disabled:editor.state.selection.node?.type.name!=='wordContentControl'}),
+        line('Braces','合并域','insertNamedField'))+big('TextCursorInput','文本框','textBox',{color:'blue'})),
+    group('保护',big('LockKeyhole','限制编辑','restrict',{color:'orange'}))];
+}
+
+/**
+ * @brief 渲染表设计的条件选项、着色样式和底纹入口。
+ * @param {object} context 带表格选区及主题色板的功能区上下文。
+ * @returns {string[]} 表设计命令组。
+ */
+function tableDesign({editor,designLayout}) {
+  /// 表格胶片条和展开图库都使用当前表格的条件与实际主题。
+  const attrs=tableDesignSelection(editor),disabled=!editor.isEditable||!attrs;
+  return [group('表格样式选项',tableLookControls(attrs,disabled)),
+    group('表格样式',tableStyleStrip(attrs,wordDesignColors(designLayout),disabled)+menu('PaintBucket','底纹','tableShade',{color:'orange',disabled})),
+    group('表格属性',big('TableProperties','属性','tableProperties',{disabled}))];
 }
 
 function headerFooter({storyLayout}) {
@@ -256,11 +443,66 @@ function smartArtFormat(ctx) {
   ];
 }
 
-const renderers = { home,insert,design,layout,references,mailings,review,view,help,tableDesign,table,picture,shapeFormat,smartArtDesign,smartArtFormat,headerFooter,developer };
+/**
+ * @brief 渲染选中三维模型时的调整、视图、排列和大小命令。
+ * @param {object} ctx 文档和选区的功能区状态。
+ * @returns {string[]} 三维模型上下文选项卡中的各组命令。
+ */
+function model3D(ctx) {
+  /// 模型尺寸使用厘米输入，编辑器统一保存为布局像素。
+  const model=ctx.editor.state.selection.node?.attrs;
+  if (!model) return [];
+  const disabled=!ctx.editor.isEditable;
+  const size=(axis,label,glyph)=>`<label class="word-model-ribbon-size">${icon(glyph)}<span>${label}</span>
+    <input type="number" step="0.1" min="0.64" max="47.63" data-change="modelField" data-model-field="${axis}"
+      aria-label="${label}（厘米）" value="${Number((model[axis]*2.54/96).toFixed(2))}" ${disabled?'disabled':''}><span>厘米</span></label>`;
+  return [group('调整',splitTool('Box','3D 模型','insertModel3D','modelSources',{large:true,disabled})+
+      splitTool('RotateCcw','重置 3D 模型','resetModel3D','modelReset',{large:true,disabled}),null,'word-model-adjust'),
+    group('3D 模型视图',modelViewStrip(model,disabled),'modelFormat','word-model-ribbon-views'),
+    group('辅助功能',big('TextSelect','替换文字','modelAlt',{disabled})),arrange(ctx),
+    group('大小',big('ZoomIn','平移与缩放','modelPanZoom',{active:ctx.modelPanZoom,disabled})+
+      column(size('height','高度','MoveVertical'),size('width','宽度','MoveHorizontal')),'modelFormat')];
+}
+
+/**
+ * @brief 显示所选公式可用的本地结构、转换和编辑命令。
+ * @param {object} ctx 文档及选区上下文。
+ * @returns {string[]} 各公式功能组。
+ */
+function equation(ctx) {
+  /// 菜单预设和手动编辑共用同一个原生公式写入流程。
+  const disabled = !ctx.editor.isEditable;
+  return [
+    group('工具',splitTool('=π','公式','equationEdit','equationGallery',{large:true,disabled})),
+    group('转换',column(line('Binary','专业','equationDisplay',{arg:'professional',disabled}),
+      line('Code2','线性','equationDisplay',{arg:'linear',disabled}))),
+    group('结构',menu('=½','分数','equationFraction',{disabled})+menu('=x²','上下标','equationScript',{disabled})+
+      menu('=√','根式','equationRadical',{disabled})+menu('=∑','大型运算符','equationOperator',{disabled})+
+      menu('=( )','括号','equationBracket',{disabled})+menu('=f(x)','函数','equationFunction',{disabled})+
+      menu('Grid3X3','矩阵','equationMatrix',{disabled})),
+  ];
+}
+
+/**
+ * @brief 显示通过已安装应用核对过的本地绘图工具组。
+ * @param {object} ctx 当前选区、笔刷和编辑权限。
+ * @returns {string[]} 绘图功能组。
+ */
+function draw(ctx) {
+  const disabled=!ctx.editor.isEditable;
+  /// 选项卡保留明确的绘图激活状态，普通选择仍交给正文编辑器。
+  return [group('撤消',column(line('Undo2','撤消','undo',{disabled}),line('Redo2','恢复','redo',{disabled}))),
+    group('绘图工具',big('MousePointer2','选择','inkTool',{arg:'select',active:ctx.inkTool==='select',disabled})+
+      big('LassoSelect','套索选择','inkTool',{arg:'lasso',active:ctx.inkTool==='lasso',disabled})+
+      big('Eraser','橡皮擦','inkTool',{arg:'eraser',active:ctx.inkTool==='eraser',disabled})+wordInkPenRibbon(ctx)),
+    group('重播',big('PlayCircle','墨迹重播','inkReplay',{color:'green'}))];
+}
+
+const renderers = { home,insert,draw,design,layout,references,mailings,review,view,help,tableDesign,table,picture,shapeFormat,smartArtDesign,smartArtFormat,chartDesign,chartFormat,model3D,headerFooter,developer,equation };
 const renderedMarkup=new WeakMap();
 
 export function renderRibbon(root, tab, ctx) {
-  const value=`<div class="ribbon-groups">${(renderers[tab] || renderers.home)(ctx).join('')}</div><button type="button" class="ribbon-collapse" data-action="collapseRibbon" aria-label="折叠功能区" title="折叠功能区 (Ctrl+F1)">${icon('ChevronDown')}</button>`;
+  const value=`<div class="ribbon-groups">${(renderers[tab] || renderers.home)(ctx).join('')}</div><button type="button" class="ribbon-collapse" data-menu="ribbonDisplay" aria-label="功能区显示选项" title="功能区显示选项">${icon('ChevronDown')}</button>`;
   if (renderedMarkup.get(root)===value) return;
   const active=root.ownerDocument?.activeElement;
   const label=active&&root.contains(active)?active.getAttribute('aria-label'):null;

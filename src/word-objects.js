@@ -78,7 +78,9 @@ export function readDrawingFrame(drawing) {
   const container = anchor || child(drawing,'inline');
   const graphic = child(container,'graphic');
   const data = child(graphic,'graphicData');
-  const shape = elements(data).find(node => ['pic','wsp','wgp','relIds'].includes(node.localName));
+  /// 同时识别原生图表，确保图表关系进入文档导入流程。
+    /// Word 2010 及更新版本的笔迹也使用同一绘图画框。
+    const shape = elements(data).find(node => ['pic','wsp','wgp','relIds','chart','chartEx','model3d','contentPart'].includes(node.localName));
   if (!shape) return null;
   const extent = child(container,'extent');
   const props = child(container,'docPr');

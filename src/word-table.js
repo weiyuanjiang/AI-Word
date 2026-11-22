@@ -1,5 +1,6 @@
 import { colorIsValid } from './model.js';
 import { attr, child, el, esc, float, nativeElement, nativeXml, on, val, w } from './word-xml.js';
+import {wordTableStyle} from './word-table-styles.js';
 
 const sides = ['top', 'right', 'bottom', 'left'];
 const directions = new Set(['lrTb', 'tbRl', 'btLr']);
@@ -64,7 +65,11 @@ export function readTableAttrs(node, styles) {
   const setting = name => layers.map(layer=>child(layer,name)).findLast(Boolean);
   const alignment = attr(setting('jc'));
   const indent = float(attr(setting('tblInd'), 'w'));
-  const borders = Object.assign({}, ...inherited.map(style => readBorders(child(style,'tblBorders'))),readBorders(child(properties,'tblBorders')));
+  /// 内置样式仍可动态改色，手工设置的边框单独保留。
+  const tableStyleName=val(styles?.get(tableStyleId),'name');
+  const styleBorders=wordTableStyle({wordTableStyleId:tableStyleId,wordTableStyleName:tableStyleName})?[]:
+    inherited.map(style=>readBorders(child(style,'tblBorders')));
+  const borders = Object.assign({}, ...styleBorders,readBorders(child(properties,'tblBorders')));
   const cellMargins = Object.assign({},...layers.map(layer=>readMargins(child(layer,'tblCellMar'))));
   return {
     alignment: alignments.has(alignment) ? alignment : alignment === 'end' ? 'right' : 'left',
@@ -74,6 +79,7 @@ export function readTableAttrs(node, styles) {
     cellMargins: Object.keys(cellMargins).length ? cellMargins : null,
     nativeTable: true,
     wordTableStyleId: tableStyleId,
+    wordTableStyleName: tableStyleName,
     wordTableLook: nativeElement(child(properties,'tblLook')),
     wordBorders: borders,
     altTitle: val(properties, 'tblCaption'),
@@ -120,12 +126,20 @@ export function writeTableAttrs(attrs = {}) {
     encodeMargins('tblCellMar', attrs.cellMargins) + nativeXml(attrs.wordTableLook) + w('tblCaption', attrs.altTitle) + w('tblDescription', attrs.altDescription) + '</w:tblPr>';
 }
 
-export function writeRowAttrs(attrs, cells) {
+/**
+ * @brief 导出表格行的布局及可选的 Word 结构修订。
+ * @param {object} attrs 表格行属性。
+ * @param {object[]} cells 当前行中的单元格。
+ * @param {string} [revision=''] 标准行插入或删除元素。
+ * @returns {string} 表格行的属性元素。
+ */
+export function writeRowAttrs(attrs, cells, revision='') {
+  /// 修订与行尺寸、重复标题一起位于行属性内。
   const row = attrs || {};
   const repeat = row.repeatHeader ?? cells.some(cell => cell.type === 'tableHeader');
   return el('trPr', (row.cantSplit ? '<w:cantSplit/>' : '') +
     (float(row.rowHeight) == null ? '' : `<w:trHeight w:val="${dxa(row.rowHeight)}" w:hRule="${row.heightRule === 'exact' ? 'exact' : 'atLeast'}"/>`) +
-    (repeat ? '<w:tblHeader/>' : '') + w('jc',row.wordRowAlignment));
+    (repeat ? '<w:tblHeader/>' : '') + w('jc',row.wordRowAlignment)+revision);
 }
 
 export function writeCellAttrs(attrs, span, width, merge) {

@@ -38,13 +38,15 @@ function storyDetails(blocks) {
 
 function layoutBaseline(layout) {
   return {
-    size: layout.size, orientation: layout.orientation, margins: { ...layout.margins }, columns: layout.columns,columnFormat:layout.columnFormat,
+    size: layout.size, customPaper:layout.customPaper, orientation: layout.orientation, margins: { ...layout.margins }, columns: layout.columns,columnFormat:layout.columnFormat,
     multiplePages: layout.multiplePages, pageBorder: layout.pageBorder, lineNumbering: layout.lineNumbering,
     border: layout.border, lineNumbers: layout.lineNumbers, pageNumber: layout.pageNumber,
     header: layout.header, footer: layout.footer, differentFirstPage: layout.differentFirstPage,
     sectionType: layout.sectionType,
     gutter: layout.gutter, headerDistance: layout.headerDistance, footerDistance: layout.footerDistance,
     verticalAlign: layout.verticalAlign, documentGrid: layout.documentGrid, gridLinePitch: layout.gridLinePitch, gridCharacterSpace: layout.gridCharacterSpace,
+    /// 记录载入时的文字方向，用于保留原始节属性。
+    textDirection:layout.textDirection,
   };
 }
 
@@ -63,11 +65,21 @@ export function readPageSettings(settings) {
     bookFoldPages:float(val(settings,'bookFoldPrintingSheets')) || 0,
     evenAndOdd:Boolean(on(child(settings,'evenAndOddHeaders'))),
     gutterPosition:on(child(settings,'gutterAtTop')) ? 'top' : 'left',
+    /// 断字在文档级设置中读取，大写选项的原生命名表示抑制。
+    hyphens:Boolean(on(child(settings,'autoHyphenation'))),
+    hyphenateCaps:!on(child(settings,'doNotHyphenateCaps')),
+    hyphenLimit:float(val(settings,'consecutiveHyphenLimit'))||0,
     nativeCompatibility:nativeElement(child(settings,'compat')),
   };
 }
 
-export function writePageSettings(layout) {
+/**
+ * @brief 按 Word 顺序序列化页面、注释及兼容性设置。
+ * @param {object} layout 文档版式。
+ * @param {string} [notes] 已序列化的注释设置。
+ * @returns {string} 文档设置节点内容。
+ */
+export function writePageSettings(layout,notes='') {
   const native=layout.nativeCompatibility;
   const compat=Array.isArray(native?.children)?native.children:[];
   const compatibilityMode=compat.find(entry=>entry.name==='compatSetting'&&entry.attributes?.name==='compatibilityMode');
@@ -76,12 +88,15 @@ export function writePageSettings(layout) {
   })];
   return (layout.multiplePages==='mirror' ? '<w:mirrorMargins/>' : '') +
     (layout.gutterPosition==='top' ? '<w:gutterAtTop/>' : '') +
+    (layout.hyphens ? '<w:autoHyphenation/>' : '') +
+    (layout.hyphenLimit>0 ? `<w:consecutiveHyphenLimit w:val="${layout.hyphenLimit}"/>` : '') +
+    (layout.hyphenateCaps===false ? '<w:doNotHyphenateCaps/>' : '') +
     (layout.evenAndOdd ? '<w:evenAndOddHeaders/>' : '') +
     (layout.multiplePages==='two' ? '<w:printTwoOnOne/>' : '') +
     (layout.multiplePages==='book' ? '<w:bookFoldPrinting/>' : '') +
     (layout.multiplePages==='reverseBook' ? '<w:bookFoldRevPrinting/>' : '') +
     (isBookFold(layout)&&layout.bookFoldPages>0 ? `<w:bookFoldPrintingSheets w:val="${layout.bookFoldPages}"/>` : '') +
-    nativeXml(makeProperty('compat',native?.attributes,[...compat,...defaults]));
+    notes+nativeXml(makeProperty('compat',native?.attributes,[...compat,...defaults]));
 }
 
 function readBorder(node) {
@@ -151,7 +166,10 @@ export function readSections(nodes, { readStory, color, warnings, ...pageSetting
     const width = millimeters(attr(size, orient === 'landscape' ? 'h' : 'w'));
     const height = millimeters(attr(size, orient === 'landscape' ? 'w' : 'h'))*(splitSheets(pageSettings)?2:1);
     const format = Object.entries(paperSizes).find(([, dims]) => Math.abs(dims[0] - width) < 1 && Math.abs(dims[1] - height) < 1)?.[0];
-    if (size && !format) warnings.add('自定义纸张尺寸按最接近的编辑视图显示');
+    /// 在支持的尺寸范围内复原原始自定义纸型。
+    const customPaper=size && !format && [width,height].every(value=>value>=25.39&&value<=558.81) ?
+      [width,height].map(value=>Math.min(558.8,Math.max(25.4,Number(value.toFixed(2))))) : null;
+    if (size && !format && !customPaper) warnings.add('自定义纸张尺寸超出编辑范围');
     const marginNode = child(node, 'pgMar');
     const margins = Object.fromEntries(sides.map(side => [side, float(attr(marginNode, side))])
       .filter(([, value]) => value != null).map(([side, value]) => [side, millimeters(value)]));
@@ -166,7 +184,7 @@ export function readSections(nodes, { readStory, color, warnings, ...pageSetting
     const lineNumbers = readLineNumbers(child(node, 'lnNumType'));
     const { headerVariants, footerVariants } = variantSettings;
     const normalized = normalizeLayout({
-      size: format || 'A4', orientation: orient, margins, color,
+      size: format || (customPaper?'custom':'A4'), customPaper, orientation: orient, margins, color,
       ...readColumns(child(node,'cols')),
       header: headerVariants.default.text,
       footer: footerVariants.default.text,
@@ -177,6 +195,8 @@ export function readSections(nodes, { readStory, color, warnings, ...pageSetting
       sectionType: sectionType(val(node, 'type')),
       ...pageSettings, gutter:0, headerDistance:12.7, footerDistance:12.7, ...otherMargins,
       verticalAlign:Object.keys(alignments).find(key=>alignments[key]===vertical) || 'top',
+      /// 直接还原 Word 保存的节内排版方向。
+      textDirection:val(node,'textDirection')||'lrTb',
       documentGrid:gridTypes.has(gridType) ? gridType : 'default', gridLinePitch:linePitch == null ? 5.5 : millimeters(linePitch),
       gridCharacterSpace:charSpace==null?0:charSpace/4096,
       ...variantSettings,
@@ -223,6 +243,7 @@ function renderProperties(layout) {
   const type = sectionType(layout.sectionType);
   if (type !== baseline?.sectionType && (type !== 'nextPage' || entries.has('type'))) set('type', makeProperty('type', { val: type }));
   if (!entries.has('pgSz') || layout.size !== baseline?.size || layout.orientation !== baseline?.orientation ||
+      JSON.stringify(layout.customPaper)!==JSON.stringify(baseline?.customPaper??null) ||
       splitSheets(layout)!==splitSheets(baseline||{})) {
     const [width, height] = dimensions(layout);
     const attributes = { w: twips(width), h: twips(height) };
@@ -258,6 +279,10 @@ function renderProperties(layout) {
     set('vAlign',vertical === 'top' ? null : makeProperty('vAlign',{ val:alignments[vertical] }));
   }
   if (Boolean(layout.differentFirstPage) !== Boolean(baseline?.differentFirstPage)) set('titlePg', layout.differentFirstPage ? makeProperty('titlePg') : null);
+  /// 仅在编辑排版方向时替换原生节属性，横排使用默认值。
+  if (layout.textDirection!==baseline?.textDirection) {
+    set('textDirection',layout.textDirection&&layout.textDirection!=='lrTb'?makeProperty('textDirection',{val:layout.textDirection}):null);
+  }
   const format = gridTypes.has(layout.documentGrid) ? layout.documentGrid : 'default';
   if (layout.documentGrid != null && (format !== baseline?.documentGrid || layout.gridLinePitch !== baseline?.gridLinePitch ||
       layout.gridCharacterSpace!==baseline?.gridCharacterSpace)) {

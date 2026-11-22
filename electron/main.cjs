@@ -4,15 +4,28 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { randomUUID } = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { makeNativeSmartArt } = require('./smart-art-native.cjs');
 const { openInstalledWord, readWordZone, strongestWordZone, wordZoneId, wordZoneFromId, writeWordZone } = require('./word-vba.cjs');
 const { readWordLayout } = require('./word-layout.cjs');
+const { convertWordFile, wordImportExtensions } = require('./word-conversion.cjs');
 const { createOleSessions, oleDocumentZone } = require('./ole-sessions.cjs');
+const {normalizeWordTrust,trustPath,networkPath,wordTrustFingerprint,wordOpenProtection,assertWordTrustSave}=require('./word-trust.cjs');
 
 const origin = 'wordapp://desktop';
 const assetRoot = path.join(__dirname, '..', 'dist');
-const fileFilters = [{ name: 'Word 文档', extensions: ['docx'] }, { name: 'Word 启用宏的文档', extensions: ['docm'] }, { name: '纯文本', extensions: ['txt'] }];
+/** @brief 常规文件格式及固定版式输出各用独立的文件选择器。 */
+const fileFilters = [
+  {name:'Word 文档',extensions:['docx']},{name:'Word 启用宏的文档',extensions:['docm']},
+  {name:'Word 97–2003 文档',extensions:['doc']},{name:'RTF 格式',extensions:['rtf']},
+  {name:'OpenDocument 文本',extensions:['odt']},{name:'纯文本',extensions:['txt']},
+];
+const xpsFilter={name:'XPS 文档',extensions:['xps']};
+/** @brief 本机设计资源的保存对话框只接收主题或样式集。 */
+const designFileFilters={theme:{name:'Office 主题',extensions:['thmx']},styleSet:{name:'Word 模板',extensions:['dotx']}};
+const saveExtensions=new Set(fileFilters.flatMap(filter=>filter.extensions));
+const openExtensions=[...new Set([...saveExtensions,...wordImportExtensions])];
+const openFileFilters=[{name:'所有文档',extensions:openExtensions},...fileFilters,{name:'PDF 文档',extensions:['pdf']}];
 const maxFileBytes = 50 * 1024 * 1024;
 const printPages = new Map();
 const allowedFiles = new Set();
@@ -20,12 +33,17 @@ const oleSessions = createOleSessions({dialog,tempRoot:()=>app.getPath('temp'),c
 const windows = new Map();
 const recoveryWrites = new Map();
 const documentWrites = new Map();
+/** @brief 串行提交策略与文档信任事务，避免多窗口相互覆盖。 */
+const trustWrites = new Map();
 const nativeSmartArt = makeNativeSmartArt();
-let settings = { recent: [], preferences: {}, macros: [] };
+let settings = { recent: [], preferences: {}, macros: [], trust:normalizeWordTrust(), trustedDocuments:[], trustEvents:[] };
+/** @brief 当前实例的策略修订号，供同时打开的设置窗口检测冲突。 */
+let trustRevision = 0;
 let settingsWrite = Promise.resolve();
 let documentNumber = 0;
 let focusedWindow;
 let pairedWindows;
+let installedFontList;
 
 app.setName('Word Electron');
 app.setAppUserModelId('local.word.electron');
@@ -246,12 +264,17 @@ function arrangeWindows(context) {
   return true;
 }
 
+/** @brief 返回本地文档的扩展名，用于选择已有的格式转换器。 */
+const documentExtension=filename=>path.extname(filename).slice(1).toLowerCase();
+
+/** @brief 检查系统选择器、启动参数及拖放提供的输入文件。 */
 function validDocument(filename) {
-  return typeof filename === 'string' && path.isAbsolute(filename) && /\.(?:doc[xm]|txt)$/i.test(filename);
+  return typeof filename==='string'&&path.isAbsolute(filename)&&openExtensions.includes(documentExtension(filename));
 }
 
 function documentArg(args) {
-  return args.findLast(arg => !arg.startsWith('-') && /\.(doc[xm]|txt)$/i.test(arg));
+  /// 启动参数过滤与普通打开共享同一扩展名列表。
+  return args.findLast(arg=>!arg.startsWith('-')&&openExtensions.includes(documentExtension(arg)));
 }
 
 async function readBytes(filename, limit = maxFileBytes) {
@@ -260,12 +283,127 @@ async function readBytes(filename, limit = maxFileBytes) {
   return fs.readFile(filename);
 }
 
+/**
+ * @brief 读取文档本体、最终路径、Windows 来源和 SHA-256 指纹。
+ * @param {string} filename 用户选中的文档。
+ * @returns {Promise<object>} 可供策略计算和打开文档的凭据。
+ */
+async function readDocumentIdentity(filename) {
+  /// 同时读取正文、最终路径及实际文件的来源标记。
+  const real=await fs.realpath(filename);
+  const [bytes,zone]=await Promise.all([readBytes(real),readWordZone(real)]);
+  return {bytes,real,sourceZone:wordZoneId(zone),fingerprint:wordTrustFingerprint(real,bytes)};
+}
+
+/**
+ * @brief 汇总可供设置窗口显示的策略、版本和信任记录数量。
+ * @returns {object} 供渲染进程使用的信任中心摘要。
+ */
+function trustSnapshot() {
+  /// 指纹和完整路径保留在便携版的主进程配置中。
+  return {policy:settings.trust,revision:trustRevision,trustedCount:settings.trustedDocuments.length,events:settings.trustEvents};
+}
+
+/**
+ * @brief 在用户启用日志期间，记录应用内的策略事件。
+ * @param {string} action 策略事件类型。
+ * @param {string} [filename] 涉及的文件路径，仅记录文件名。
+ * @param {string} [reason] 策略使用的来源或类型分组。
+ */
+function recordTrustEvent(action,filename='',reason='') {
+  /// 保存最近一百条记录，范围限于当前应用的配置目录。
+  if (!settings.trust.logging) return;
+  settings.trustEvents=[{at:new Date().toISOString(),action,name:path.basename(filename),reason},...settings.trustEvents].slice(0,100);
+  void persistSettings().catch(()=>{});
+}
+
+/**
+ * @brief 检查文件阻止与来源规则后生成打开记录。
+ * @param {string} filename 受支持的文档路径。
+ * @returns {Promise<object>} 文档字节、文件名和保护状态。
+ */
 async function readDocument(filename) {
-  if (!validDocument(filename)) throw new Error('请选择 DOCX、DOCM 或 TXT 文件');
-  const bytes = await readBytes(filename);
-  const zone = /\.doc[xm]$/i.test(filename) ? await readWordZone(filename) : null;
+  /// 文件通过策略后才交给渲染进程解析。
+  if (!validDocument(filename)) throw new Error('请选择 Word、RTF、ODT、PDF 或 TXT 文档。');
+  const {bytes,real,sourceZone,fingerprint}=await readDocumentIdentity(filename);
+  let protection;
+  try {
+    protection=wordOpenProtection(settings.trust,filename,real,sourceZone,fingerprint,settings.trustedDocuments);
+  } catch (error) {
+    recordTrustEvent('已阻止打开',filename,'文件类型');
+    throw error;
+  }
+  if (protection) recordTrustEvent('已在受保护的视图中打开',filename,protection.reason);
+  /// 受保护状态和来源仍依附于原文件；本机转换只接收已经检查过的字节。
+  const extension=documentExtension(filename);
+  /// PDF 文字层由应用自带的离线解析器处理。
+  const converted=wordImportExtensions.has(extension)&&extension!=='pdf';
+  const payload=converted?await convertWordFile(bytes,extension,'docx',maxFileBytes):bytes;
   allowedFiles.add(filename);
-  return { path: filename, name: path.basename(filename), bytes, sourceZone:wordZoneId(zone) };
+  return {path:filename,name:path.basename(filename),bytes:payload,sourceZone,protection,converted};
+}
+
+/**
+ * @brief 规范并保存便携版信任中心策略，必要时清除已信任文档。
+ * @param {object} _context 调用设置的窗口。
+ * @param {object} change 设置快照、修订号和清除标记。
+ * @returns {Promise<object>} 提交后的设置快照。
+ */
+function updateTrustSettings(_context,change) {
+  /// 串行验证设置并解析新增位置，保留已经保存的离线目录。
+  return enqueue(trustWrites,'settings',async()=>{
+    if (change?.revision!==trustRevision) throw new Error('信任中心设置已在其他窗口更新，请重新打开此对话框。');
+    const policy=normalizeWordTrust(change.policy);
+    const existing=new Set(settings.trust.locations.map(item=>item.path.toLowerCase()));
+    for (const item of policy.locations) {
+      if (existing.has(item.path.toLowerCase())) continue;
+      if (networkPath(item.path)&&!policy.networkLocations) throw new Error('添加网络位置前，请允许网络上的受信任位置。');
+      const real=await fs.realpath(item.path).catch(()=>null);
+      const canonical=trustPath(real);
+      if (!canonical||!(await fs.stat(canonical).catch(()=>null))?.isDirectory()) throw new Error(`找不到文件夹“${item.path}”。`);
+      if (networkPath(canonical)&&!policy.networkLocations) throw new Error('此文件夹指向网络位置。');
+      item.path=canonical;
+    }
+    const previous={trust:settings.trust,trustedDocuments:settings.trustedDocuments};
+    settings.trust=normalizeWordTrust(policy);
+    if (change.clearDocuments===true) settings.trustedDocuments=[];
+    try { await persistSettings(); }
+    catch (error) { Object.assign(settings,previous); throw error; }
+    trustRevision++;
+    const snapshot=trustSnapshot();
+    broadcast('app:trust',snapshot);
+    return snapshot;
+  });
+}
+
+/**
+ * @brief 在用户确认后允许当前保护视图文档进入编辑，并按策略保存信任指纹。
+ * @param {object} context 当前文档所在窗口。
+ * @returns {Promise<boolean>} 当前文档已允许编辑时返回真。
+ */
+function enableTrustEditing(context) {
+  /// 串行复查最新策略、当前窗口内容及文件指纹，避免接受已替换的文件。
+  return enqueue(trustWrites,'settings',async()=>{
+    const group=context.group,document=group?.document,protection=document?.protection;
+    const filename=document?.path||document?.source;
+    if (!protection||protection.locked||!validDocument(filename)||!allowedFiles.has(filename)) return false;
+    const {real,sourceZone,fingerprint}=await readDocumentIdentity(filename);
+    if (context.group!==group||group.document!==document) return false;
+    if (fingerprint.key!==protection.fingerprint?.key||fingerprint.digest!==protection.fingerprint?.digest) {
+      throw new Error('文档已发生变化。请重新打开后启用编辑。');
+    }
+    const current=wordOpenProtection(settings.trust,filename,real,sourceZone,fingerprint,settings.trustedDocuments);
+    if (current?.locked) return false;
+    if (current?.reason!=='fileBlock'&&!settings.trust.disableDocuments&&
+        (settings.trust.networkDocuments||!networkPath(filename)&&!networkPath(real))) {
+      const previous=settings.trustedDocuments;
+      settings.trustedDocuments=[fingerprint,...previous.filter(item=>item.key!==fingerprint.key)].slice(0,512);
+      try { await persistSettings(); }
+      catch (error) { settings.trustedDocuments=previous; throw error; }
+    }
+    recordTrustEvent('已启用编辑',filename,protection.reason);
+    return true;
+  });
 }
 
 async function remember(filename) {
@@ -307,18 +445,58 @@ async function withPrintWindow(html, css, operation) {
   }
 }
 
+/**
+ * @brief 获取 Windows 已安装的字体家族名称。
+ * @returns {Promise<string[]>} 当前进程共享的字体家族列表。
+ */
+function installedFonts() {
+  /// 通过只读系统字体接口枚举家族，避免在每次展开字体框时启动进程。
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  if (installedFontList) return installedFontList;
+  installedFontList = new Promise(resolve => {
+    const command = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
+      'Add-Type -AssemblyName System.Drawing; [System.Drawing.FontFamily]::Families | Select-Object -ExpandProperty Name';
+    execFile('powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command',command],
+      { windowsHide: true, timeout: 10000 }, (error, stdout) => {
+        /// 枚举失败时保留界面的基础字体和输入能力。
+        const names = error ? [] : stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        if (error) installedFontList = null;
+        resolve(Array.from(new Set(names)));
+      });
+  });
+  return installedFontList;
+}
+
 function registerHandlers() {
   handle('document:smart-art-render',(_context,model)=>nativeSmartArt.render(model));
   handle('app:initial', async context => {
     const startup = context.startup;
     context.startup = null;
-    return { settings, recovery: await latestRecovery(), startup, file: context.pendingFile, attached: groupState(context.group),
+    const publicSettings={recent:settings.recent,preferences:settings.preferences,macros:settings.macros,trust:settings.trust};
+    return { settings:publicSettings, recovery: await latestRecovery(), startup, file: context.pendingFile, attached: groupState(context.group),
       windowId: context.id, windows: windowList(), comparison: comparisonState(context) };
   });
   handle('app:preferences', async (_context, preferences) => {
     settings.preferences = { ...settings.preferences,...preferences };
     await persistSettings();
   });
+  /** @brief 将用户当前的功能区备份写入明确选择的本地文件。 */
+  handle('app:export-ui-preferences',async(context,value)=>{
+    if (typeof value!=='string'||Buffer.byteLength(value)>65536) throw new Error('功能区配置超出导出范围。');
+    /// 使用系统保存对话框和既有的原子写入流程。
+    const result=await dialog.showSaveDialog(context.window,{title:'导出功能区配置',defaultPath:'Word 功能区.json',
+      filters:[{name:'Word Electron 界面设置',extensions:['json']}]});
+    if(result.canceled) return false;
+    const filename=/\.json$/i.test(result.filePath)?result.filePath:result.filePath+'.json';
+    await atomicWrite(filename,Buffer.from(value,'utf8'));
+    return true;
+  });
+  /// 信任中心使用独立的策略版本和当前文档校验。
+  handle('app:trust-settings',trustSnapshot);
+  handle('app:trust-update',updateTrustSettings);
+  handle('document:trust-editing',enableTrustEditing);
+  /// 各文档窗口通过同一份系统字体缓存填充列表。
+  handle('app:fonts', () => installedFonts());
   handle('app:store-macro',async (_context,macro) => {
     if (!macro || typeof macro.id!=='string' || !/^[\p{L}_][\p{L}\p{N}_]{0,79}$/u.test(macro.name||'') || !Array.isArray(macro.operations)) throw new Error('宏的名称或录制内容无效');
     if (Buffer.byteLength(JSON.stringify(macro)) > 17*1024*1024) throw new Error('宏的录制内容过大');
@@ -390,7 +568,9 @@ function registerHandlers() {
   handle('document:detach', detachDocument);
   handle('document:publish', publishDocument);
   handle('document:new-window', (_context,document,options) => {
-    const opened = createWindow({ kind:'document',pane:typeof options?.pane==='string'?options.pane:undefined });
+    /// 合并打印通过新文档的真实打印页面处理，打印机由用户在该窗口选择。
+    const opened = createWindow({ kind:'document',pane:typeof options?.pane==='string'?options.pane:undefined,
+      showPrint:options?.showPrint===true });
     attachDocument(opened,document);
     return opened.id;
   });
@@ -409,6 +589,12 @@ function registerHandlers() {
     return Boolean(target);
   });
   handle('document:recover', (context,draft) => context.group ? writeRecovery(context.group.id,draft) : undefined);
+  /// 只返回用户在系统对话框明确选中的目录。
+  handle('app:choose-folder',async (context,directory)=>{
+    const defaultPath=typeof directory==='string'&&path.isAbsolute(directory)?directory:undefined;
+    const selection=await dialog.showOpenDialog(context.window,{title:'选择文件夹',defaultPath,properties:['openDirectory']});
+    return selection.canceled?null:selection.filePaths[0];
+  });
   handle('document:keep-draft', (_context,draft) => writeRecovery(randomUUID(),draft));
   handle('document:latest-draft', context => latestRecovery(context.group?.id));
   handle('document:resolved-draft', (_context,id) => {
@@ -417,14 +603,19 @@ function registerHandlers() {
   });
   handle('document:open', async (context,directory) => {
     const defaultPath = typeof directory==='string'&&path.isAbsolute(directory)?directory:undefined;
-    const selection = await dialog.showOpenDialog(context.window, { title: '打开',defaultPath,properties: ['openFile'], filters: [
-      { name: '所有文档', extensions: ['docx', 'docm', 'txt'] }, ...fileFilters
-    ] });
+    const selection = await dialog.showOpenDialog(context.window, { title: '打开',defaultPath,properties: ['openFile'],filters:openFileFilters });
     return selection.canceled ? null : readDocument(selection.filePaths[0]);
   });
   handle('document:recent', async (_context,filename) => {
     if (!settings.recent.some(item => item.path === filename)) throw new Error('文件不在最近列表中');
     return readDocument(filename);
+  });
+  /** @brief 从系统文件选择器获取比较所需的文档内容。 */
+  handle('document:comparison-file',async (context,role)=>{
+    /// 比较与普通打开共用同一套文件读取、来源和只读规则。
+    const title=role==='original'?'打开原文档':'打开修订的文档';
+    const selection=await dialog.showOpenDialog(context.window,{title,properties:['openFile'],filters:openFileFilters});
+    return selection.canceled?null:readDocument(selection.filePaths[0]);
   });
   handle('document:startup', context => {
     const filename = context.pendingFile;
@@ -443,19 +634,27 @@ function registerHandlers() {
     return settings.recent;
   });
   handle('document:save-path', async (context,title,format,directory) => {
-    const preferred = fileFilters.find(filter => filter.extensions.includes(format)) || fileFilters[0];
+    /// XPS 由发布入口独立选择，普通保存只使用可编辑格式。
+    const filters=format==='xps'?[xpsFilter]:fileFilters;
+    const preferred = filters.find(filter => filter.extensions.includes(format)) || filters[0];
     const [extension] = preferred.extensions;
     const safeName = `${validFilename(title)}.${extension}`;
     const defaultPath = typeof directory==='string'&&path.isAbsolute(directory)?path.join(directory,safeName):safeName;
-    const result = await dialog.showSaveDialog(context.window, { title: '另存为',defaultPath,
-      filters: [preferred, ...fileFilters.filter(filter => filter !== preferred)] });
+    const result = await dialog.showSaveDialog(context.window, { title: format==='xps'?'发布为 XPS':'另存为',defaultPath,
+      filters: [preferred, ...filters.filter(filter => filter !== preferred)] });
     if (result.canceled) return null;
-    const filename = validDocument(result.filePath) ? result.filePath : `${result.filePath}.${extension}`;
+    const chosen=documentExtension(result.filePath);
+    const supported=format==='xps'?chosen==='xps':saveExtensions.has(chosen);
+    const filename=supported?result.filePath:result.filePath+'.'+extension;
+    /// 在系统对话框返回实际扩展名后检查对应的保存规则。
+    assertWordTrustSave(settings.trust,filename);
     allowedFiles.add(filename);
     return { path: filename, name: path.basename(filename) };
   });
   handle('document:write', async (context,filename,bytes) => {
-    if (!validDocument(filename) || !allowedFiles.has(filename) || !(bytes instanceof Uint8Array) || bytes.byteLength > maxFileBytes) {
+    const extension=typeof filename==='string'?documentExtension(filename):'';
+    if (typeof filename!=='string'||!path.isAbsolute(filename)||(!saveExtensions.has(extension)&&extension!=='xps')||
+        !allowedFiles.has(filename)||!(bytes instanceof Uint8Array)||bytes.byteLength>maxFileBytes) {
       throw new Error('无法写入所选文档');
     }
     const owner = findFileWindow(filename);
@@ -463,11 +662,17 @@ function registerHandlers() {
     await enqueue(documentWrites,fileKey(filename),async () => {
       const document = context.group?.document;
       const source = document?.path || document?.source;
-      const zone = /\.doc[xm]$/i.test(filename) ? strongestWordZone(await readWordZone(filename),
+      /// 规则在排队写入时再次读取，覆盖原位保存及多个窗口的并行操作。
+      assertWordTrustSave(settings.trust,filename);
+      if (document?.protection) throw new Error('此文档处于受保护的视图。');
+      const zone = extension!=='txt'&&extension!=='xps' ? strongestWordZone(await readWordZone(filename),
         validDocument(source) && await readWordZone(source), wordZoneFromId(oleDocumentZone(document))) : null;
-      await atomicWrite(filename,bytes,zone);
+      /// 旧格式和 XPS 以原生 Word 转换后的字节原子保存。
+      const converted=['doc','rtf','odt','xps'].includes(extension);
+      const output=converted?await convertWordFile(bytes,'docx',extension,maxFileBytes):bytes;
+      await atomicWrite(filename,output,zone);
     });
-    await remember(filename).catch(() => {});
+    if (extension!=='xps') await remember(filename).catch(() => {});
     return settings.recent;
   });
   handle('document:open-in-word', async context => {
@@ -507,6 +712,37 @@ function registerHandlers() {
     await remember(destination).catch(() => {});
     return { path:destination,name:newName };
   });
+  /** @brief 在系统文件管理器中选中当前窗口所保存的本地文档。 */
+  handle('document:show-location',async context=>{
+    /// 按当前文档记录复核文件来源，渲染器无需提供文件路径。
+    const filename=context.group?.document.path;
+    if (!filename||!allowedFiles.has(filename)) return false;
+    await fs.access(filename);
+    shell.showItemInFolder(filename);
+    return true;
+  });
+  /** @brief 读取用户从本机文件选择器指定的主题。 */
+  handle('document:pick-theme',async context=>{
+    /// 文件大小在读取前检查，主题由渲染器解析标准部件。
+    const picked=await dialog.showOpenDialog(context.window,{title:'浏览主题',properties:['openFile'],filters:[designFileFilters.theme]});
+    if (picked.canceled||!picked.filePaths[0]) return null;
+    const filename=picked.filePaths[0];
+    if ((await fs.stat(filename)).size>24*1024*1024) throw new Error('主题文件超出可读取的大小。');
+    return fs.readFile(filename);
+  });
+  /** @brief 按用户选择的文件名保存独立的本地设计资源。 */
+  handle('document:save-design',async(context,kind,title,bytes)=>{
+    /// 仅接受登记的格式和有限大小的数据，写入保持原子性。
+    const filter=Object.hasOwn(designFileFilters,kind)&&designFileFilters[kind];
+    if (!filter||!ArrayBuffer.isView(bytes)||!bytes.byteLength||bytes.byteLength>24*1024*1024) return false;
+    const [extension]=filter.extensions;
+    const picked=await dialog.showSaveDialog(context.window,{title:kind==='theme'?'保存当前主题':'另存为新样式集',
+      defaultPath:`${validFilename(title)}.${extension}`,filters:[filter]});
+    if (picked.canceled||!picked.filePath) return false;
+    const pathWithExtension=picked.filePath.toLowerCase().endsWith('.'+extension)?picked.filePath:picked.filePath+'.'+extension;
+    await atomicWrite(pathWithExtension,Buffer.from(bytes));
+    return true;
+  });
   handle('document:confirm', async (context,name) => {
     const { response } = await dialog.showMessageBox(context.window, { type: 'warning', title: 'Microsoft Word',
       message: `是否保存对“${name}”的更改？`, buttons: ['保存', '不保存', '取消'], defaultId: 0, cancelId: 2, noLink: true });
@@ -518,6 +754,18 @@ function registerHandlers() {
     if (result.canceled) return null;
     const filename = result.filePaths[0];
     return { name: path.basename(filename), bytes: await readBytes(filename, 15 * 1024 * 1024) };
+  });
+  /// 设备模型选择器与本机 Word 的文件扩展名一致，读取用户明确选中的文件。
+  handle('document:model-3d',async context=>{
+    const extensions=['obj','3mf','ply','stl','glb'];
+    const result=await dialog.showOpenDialog(context.window,{title:'插入 3D 模型',properties:['openFile'],filters:[
+      {name:'所有的 3D 模型',extensions},
+      ...extensions.map(extension=>({name:extension.toUpperCase()+' 3D 模型',extensions:[extension]})),
+    ]});
+    if (result.canceled) return null;
+    const filename=result.filePaths[0],format=path.extname(filename).slice(1).toLowerCase();
+    if (!extensions.includes(format)) throw new Error('请选择 OBJ、3MF、PLY、STL 或 GLB 模型。');
+    return {name:path.basename(filename),format,bytes:await readBytes(filename,24*1024*1024)};
   });
   handle('document:screenshot-sources',async context => {
     const sources = await desktopCapturer.getSources({ types:['screen','window'],thumbnailSize:{width:300,height:185},fetchWindowIcons:false });
@@ -578,16 +826,19 @@ function registerHandlers() {
     return filename;
   });
   handle('document:print', (_context,html,css,options) => withPrintWindow(html, css, contents => new Promise((resolve, reject) => {
-    const { deviceName,copies,collate,duplexMode,pagesPerSheet,pageRanges,pageSize,printBackground } = options || {};
+    const { deviceName,copies,collate,duplexMode,pagesPerSheet,pageRanges,pageSize,printBackground,quick } = options || {};
     const printOptions = Object.fromEntries(Object.entries({deviceName,copies,collate,duplexMode,pagesPerSheet,pageRanges,pageSize}).filter(([,value])=>value!=null));
-    contents.print({ ...printOptions,printBackground:printBackground!==false,silent:Boolean(deviceName) }, (success,error) => {
+    /// 快速打印使用本机默认设备，其余路径保留已选择的设备和打印对话框。
+    contents.print({ ...printOptions,printBackground:printBackground!==false,silent:quick===true||Boolean(deviceName) }, (success,error) => {
       if (success || error === 'Print job canceled') resolve(success);
       else reject(new Error(error || '打印失败'));
     });
   })));
   handle('app:link', (_context,url) => {
     const parsed = new URL(url);
-    if (['https:', 'http:', 'mailto:'].includes(parsed.protocol)) return shell.openExternal(parsed.href);
+    /// 仅使用信任中心当前允许的协议交给系统处理。
+    if (settings.trust.linkProtocol[parsed.protocol]===true) return shell.openExternal(parsed.href);
+    throw new Error('信任中心的协议设置已阻止此链接。');
   });
   handle('app:clipboard', (context,action) => {
     if (['cut', 'copy', 'paste', 'selectAll'].includes(action)) context.window.webContents[action]();
@@ -648,6 +899,10 @@ if (!app.requestSingleInstanceLock()) {
     Menu.setApplicationMenu(null);
     await fs.mkdir(dataFile('recovery'),{recursive:true});
     settings = await readJson('settings.json', settings);
+    /// 迁移以前保存在常规选项中的 Internet 保护设置。
+    settings.trust=normalizeWordTrust(settings.trust,settings.preferences?.protectedView!==false);
+    settings.trustedDocuments=Array.isArray(settings.trustedDocuments)?settings.trustedDocuments.slice(0,512):[];
+    settings.trustEvents=Array.isArray(settings.trustEvents)?settings.trustEvents.slice(0,100):[];
     protocol.handle('wordapp', request => {
       const url = new URL(request.url);
       if (url.hostname !== 'desktop') return new Response('Not found', { status: 404 });

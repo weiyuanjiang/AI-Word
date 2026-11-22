@@ -12,17 +12,29 @@
     <header class="titlebar" id="titlebar">
       <span class="word-icon" role="img" aria-label="Word"></span>
       <div id="quick-access" class="quick-access">
-        <button class="autosave" data-action="autosave" aria-pressed="false"><span>自动保存</span><span class="switch">关</span></button>
+        <!-- @brief 快速访问工具栏的命令支持独立显示、排序与移动。 -->
+        <button class="autosave" id="quick-autosave" data-action="autosave" aria-pressed="false"><span>自动保存</span><span class="switch">关</span></button>
         <button class="title-button" id="quick-new" data-action="new" title="新建 (Ctrl+N)" aria-label="新建" hidden><i data-icon="FilePlus2"></i></button>
         <button class="title-button" id="quick-open" data-action="openFromShortcut" title="打开 (Ctrl+O)" aria-label="打开" hidden><i data-icon="FolderOpen"></i></button>
-        <button class="title-button save-icon" data-action="save" title="保存 (Ctrl+S)" aria-label="保存"><i data-icon="Save"></i></button>
-        <button class="title-button" data-action="undo" title="撤消 (Ctrl+Z)" aria-label="撤消"><i data-icon="Undo2"></i></button>
-        <button class="title-button" data-action="redo" title="恢复 (Ctrl+Y)" aria-label="恢复"><i data-icon="Redo2"></i></button>
+        <button class="title-button save-icon" id="quick-save" data-action="save" title="保存 (Ctrl+S)" aria-label="保存"><i data-icon="Save"></i></button>
+        <div class="quick-undo" id="quick-undo">
+          <button class="title-button" data-action="undo" title="撤消 (Ctrl+Z)" aria-label="撤消"><i data-icon="Undo2"></i></button>
+          <button class="title-button quick-undo-dropdown" data-menu="undoHistory" title="撤消选项" aria-label="撤消选项"><i data-icon="ChevronDown"></i></button>
+        </div>
+        <button class="title-button" id="quick-redo" data-action="redo" title="重做 (Ctrl+Y)" aria-label="重做"><i data-icon="Redo2"></i></button>
+        <button class="title-button" id="quick-print-direct" data-action="quickPrintDirect" title="快速打印" aria-label="快速打印" hidden><i data-icon="Printer"></i></button>
         <button class="title-button" id="quick-print" data-action="openBackstage" data-arg="print" title="打印预览和打印 (Ctrl+P)" aria-label="打印预览和打印" hidden><i data-icon="Printer"></i></button>
+        <button class="title-button" id="quick-editor" data-action="proof" title="编辑器" aria-label="编辑器" hidden><i data-icon="PenLine"></i></button>
+        <button class="title-button" id="quick-read-aloud" data-action="readAloud" title="大声朗读" aria-label="大声朗读" hidden><i data-icon="AudioLines"></i></button>
+        <button class="title-button" id="quick-draw-table" data-action="drawTable" title="绘制表格" aria-label="绘制表格" hidden><i data-icon="Table2"></i></button>
+        <button class="title-button" id="quick-touch-mode" data-menu="quickTouch" title="触摸/鼠标模式" aria-label="触摸/鼠标模式" hidden><i data-icon="Hand"></i></button>
         <span class="quick-macros" id="quick-macros"></span>
-        <button class="title-button title-menu" data-menu="quick" title="自定义快速访问工具栏" aria-label="自定义快速访问工具栏"><i data-icon="ChevronDown"></i></button>
+        <button class="title-button title-menu" data-menu="quick" title="自定义快速访问工具栏" aria-label="自定义快速访问工具栏"><i data-icon="=⇟" data-office-icon="QuickAccessCustomize"></i></button>
       </div>
-      <button class="doc-title" id="doc-title" data-action="rename" title="重命名文档">Word</button>
+      <!-- @brief 已保存的标题打开文件名称与本地位置，空白文档显示普通标题。 -->
+      <button class="doc-title" id="doc-title" data-menu="documentTitle" aria-haspopup="dialog">
+        <span id="doc-title-text">Word</span><span id="doc-title-state" hidden></span><span id="doc-title-arrow" hidden><i data-icon="ChevronDown" class="chevron"></i></span>
+      </button>
       <label class="title-search" id="title-search"><i data-icon="Search"></i><input type="search" id="command-search" placeholder="搜索" autocomplete="off" aria-label="搜索 Word 命令"></label>
       <div class="titlebar-end">
         <button class="title-button" id="title-help" data-action="help" title="帮助" aria-label="帮助"><i data-icon="CircleHelp"></i></button>
@@ -35,10 +47,18 @@
         <div class="collaboration">
           <button data-action="comments"><i data-icon="MessageSquare"></i>批注</button>
           <button data-menu="editingMode"><i data-icon="Pencil"></i><span id="edit-mode-label">编辑</span><i class="chevron" data-icon="ChevronDown"></i></button>
-          <button class="share" data-menu="share"><i data-icon="Share2"></i>共享<i class="chevron" data-icon="ChevronDown"></i></button>
         </div>
       </div>
       <div class="ribbon" id="ribbon" role="tabpanel" aria-label="功能区命令"></div>
+      <!-- @brief 在文档窗口显示用户选择的快速访问工具栏位置和文档打开状态。 -->
+      <div id="quick-access-below" class="quick-access-below" hidden></div>
+      <div id="protected-view" class="word-protected-view" hidden>
+        <strong>受保护的视图</strong><span id="protected-view-message"></span><button type="button" data-action="enableEditing">启用编辑</button>
+      </div>
+      <!-- @brief 消息栏遵从信任中心的宏和通知设置。 -->
+      <div id="word-active-content" class="word-protected-view" hidden>
+        <strong>安全警告</strong><span>宏已被禁用。</span>
+      </div>
       <div class="work-area">
         <aside id="navigation" class="navigation" aria-label="导航"></aside>
         <div class="document-panes" id="document-panes">
@@ -66,6 +86,8 @@
           </div>
         </div>
         <aside id="side-pane" class="side-pane" aria-label="任务窗格" hidden></aside>
+        <!-- @brief 合并结果的原文档和修订文档并排显示。 -->
+        <aside id="comparison-sources" aria-label="源文档" hidden></aside>
       </div>
       <footer class="status-bar" aria-label="状态栏">
         <div class="status-left">
@@ -80,12 +102,14 @@
           <button data-action="readMode" aria-label="阅读模式" title="阅读模式"><i data-icon="BookOpen"></i></button>
           <button data-action="printMode" class="selected" aria-label="打印布局" title="打印布局"><i data-icon="FileText"></i></button>
           <button data-action="webMode" aria-label="Web 版式" title="Web 版式"><i data-icon="Globe"></i></button>
-          <div class="zoom-control"><button data-action="zoomOut" aria-label="缩小">−</button><input type="range" id="zoom" min="40" max="200" step="5" value="110" aria-label="缩放"><button data-action="zoomIn" aria-label="放大">+</button></div>
-          <button id="zoom-percent" data-action="zoomDialog">110%</button>
+          <!-- @brief 缩放滑块与缩放窗口共享百分比范围。 -->
+          <div class="zoom-control"><button data-action="zoomOut" aria-label="缩小">−</button><input type="range" id="zoom" min="10" max="500" step="1" value="100" aria-label="缩放"><button data-action="zoomIn" aria-label="放大">+</button></div>
+          <button id="zoom-percent" data-action="zoomDialog">100%</button>
         </div>
       </footer>
     </div>
     <main id="backstage" class="backstage" aria-label="文件"></main>
+    <div id="mini-toolbar" class="word-mini-toolbar" role="toolbar" aria-label="浮动格式工具栏" hidden></div>
     <div id="popup" class="popup" hidden></div>
     <div id="toast" class="toast" role="status" hidden></div>
     <dialog id="dialog" class="word-dialog"><form method="dialog" id="dialog-form"></form></dialog>

@@ -1,9 +1,14 @@
 import { colorIsValid, dimensions, effectiveMargins, escapeHtml as h, facingPages, fontName, fonts, isBookFold, languageLabels,
   lineNumberSettings, lineRestartModes, marginPresets, multiplePageModes, pageBorderSettings, pageBorderStyles, pageSides,
-  paperSizes, sheetDimensions, sizes, splitSheets } from './model.js';
-import { $, close, option, paintIcons } from './ui.js';
+  paperNames, paperSizes, sheetDimensions, splitSheets } from './model.js';
+import { $, close, icon, option, paintIcons } from './ui.js';
 import { borderCss, characterGrid, lineGrid } from './page-appearance.js';
+import { chineseFontSizes, ribbonFontSizes } from './font-picker.js';
+import { cssUnderlineStyle, underlineChoices, wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import './office-dialogs.css';
+import {trustShield} from './word-trust-ui.js';
+import { wordDesignFonts, wordDesignPalette } from './word-design.js';
+import {wordQuickAccessCommands,wordQuickAccessOrder,wordQuickAccessVisible,wordShortcutBindings,wordShortcutCommands,wordShortcutKey,wordUiPreferences} from './word-ui-preferences.js';
 
 const modal = $('#dialog');
 const form = $('#dialog-form');
@@ -91,11 +96,8 @@ function bindTabs(root, onChange = () => {}) {
   };
 }
 
-const fontSizes = [
-  [42, '初号'], [36, '小初'], [26, '一号'], [24, '小一'], [22, '二号'], [18, '小二'], [16, '三号'],
-  [15, '小三'], [14, '四号'], [12, '小四'], [10.5, '五号'], [9, '小五'], [7.5, '六号'], [6.5, '小六'],
-  [5.5, '七号'], [5, '八号'], ...sizes.map(size => [size, String(size)]),
-];
+/** @brief 共享功能区的中文和数字字号选项。 */
+const fontSizes = [...chineseFontSizes,...ribbonFontSizes.map(size=>[size,String(size)])];
 const fontStyles = [['regular', '常规'], ['italic', '倾斜'], ['bold', '加粗'], ['bolditalic', '加粗 倾斜']];
 const fontSample = '等线  AaBbCc';
 
@@ -107,18 +109,28 @@ function pickerColor(value) {
   return colorIsValid(context.fillStyle) ? context.fillStyle : null;
 }
 
+/**
+ * @brief 打开包含字体、下划线和字距预览的字体对话框。
+ * @param {object} attrs 当前选区的字符属性。
+ * @param {string[]} families 可用字体家族。
+ * @returns {Promise<object|null>} 确认后的格式值。
+ */
 export async function showFontDialog(attrs, families = fonts) {
   const family = attrs.font || attrs.fontFamily || families[0];
-  const size = Number.parseFloat(attrs.size ?? attrs.fontSize) || 10.5;
+  /// 空白文档的字体对话框采用与正文一致的默认字号。
+  const size = Number.parseFloat(attrs.size ?? attrs.fontSize) || 11;
   const style = attrs.bold ? (attrs.italic ? 'bolditalic' : 'bold') : (attrs.italic ? 'italic' : 'regular');
   const color = pickerColor(attrs.color);
+  const underlineColor=wordUnderlineColor(attrs.underlineColor);
   const familyChoices = [...new Set([...families, family])].filter(Boolean);
   const font = field('中文字体(T)', 'font', family, { list: 'office-font-names', required: true }) +
     `<datalist id="office-font-names">${familyChoices.map(name => option(name)).join('')}</datalist>`;
   const sizeChoices = fontSizes.filter(([points], index) => fontSizes.findIndex(([other]) => other === points) === index);
   const effects = checkbox('删除线(K)', 'strike', attrs.strike) + checkbox('上标(P)', 'superscript', attrs.superscript) + checkbox('下标(B)', 'subscript', attrs.subscript);
   const basic = `<div class="word-font-fields">${font}${field('字形(Y)', 'fontStyle', style, { options: fontStyles, rows: 4 })}${field('字号(S)', 'sizeChoice', size, { options: sizeChoices, rows: 4 })}${numberField('自定义字号', 'size', size, 1, 1638)}</div>` +
-    group('所有文字', `<div class="office-field-row">${field('字体颜色(C)', 'color', color || '#000000', { type: 'color' })}${checkbox('自动', 'automatic', !color)}${field('下划线线型(U)', 'underline', attrs.underline ? 'single' : 'none', { options: [['none', '(无)'], ['single', '单线']] })}</div>`) +
+    group('所有文字', `<div class="office-field-row">${field('字体颜色(C)', 'color', color || '#000000', { type: 'color' })}${checkbox('自动', 'automatic', !color)}
+      ${field('下划线线型(U)', 'underline', attrs.underline ? wordUnderlineStyle(attrs.underlineStyle) : 'none', { options: underlineChoices })}</div>
+      <div class="office-field-row">${field('下划线颜色(I)','underlineColor',underlineColor||'#000000',{type:'color'})}${checkbox('自动','underlineAutomatic',!underlineColor)}</div>`) +
     group('效果', `<div class="office-effects">${effects}</div>`);
   const advanced = attrs.letterSpacing == null ? group('字符间距', field('间距(S)', 'spacingMode', 'normal', { options: [['normal', '标准']], disabled: true })) :
     group('字符间距', `<div class="office-field-row">${field('间距(S)', 'spacingMode', Number(attrs.letterSpacing) > 0 ? 'expand' : Number(attrs.letterSpacing) < 0 ? 'condense' : 'normal', { options: [['normal', '标准'], ['expand', '加宽'], ['condense', '紧缩']] })}${numberField('磅值(B)', 'spacingPoints', Math.abs(Number(attrs.letterSpacing) || 0), 0, 100, 0.1)}</div>`);
@@ -132,10 +144,17 @@ export async function showFontDialog(attrs, families = fonts) {
         const sample = $('[data-font-preview]', root);
         const styles = valueOf(root, 'fontStyle');
         sample.style.fontFamily = fontName(valueOf(root, 'font'));
-        sample.style.fontSize = `${Math.max(8, Math.min(36, Number(valueOf(root, 'size')) || 10.5))}pt`;
+        sample.style.fontSize = `${Math.max(8, Math.min(36, Number(valueOf(root, 'size')) || 11))}pt`;
         sample.style.fontWeight = styles.includes('bold') ? '700' : '400';
         sample.style.fontStyle = styles.includes('italic') ? 'italic' : 'normal';
-        sample.style.textDecoration = [valueOf(root, 'underline') === 'single' ? 'underline' : '', checked(root, 'strike') ? 'line-through' : ''].filter(Boolean).join(' ') || 'none';
+        /// 预览线型与独立颜色，并按是否应用下划线调整颜色控件可用状态。
+        const underline=valueOf(root,'underline');
+        sample.style.textDecorationLine = [underline!=='none'?'underline':'', checked(root, 'strike')?'line-through':''].filter(Boolean).join(' ') || 'none';
+        sample.style.textDecorationStyle = cssUnderlineStyle(underline);
+        sample.style.textDecorationThickness = /thick|heavy/i.test(underline)?'2px':'auto';
+        sample.style.textDecorationColor=checked(root,'underlineAutomatic')?'currentColor':valueOf(root,'underlineColor');
+        root.elements.underlineAutomatic.disabled=underline==='none';
+        root.elements.underlineColor.disabled=underline==='none'||checked(root,'underlineAutomatic');
         sample.style.color = checked(root, 'automatic') ? '' : valueOf(root, 'color');
         sample.style.letterSpacing = `${spacingValue(root)}pt`;
         sample.style.transform = checked(root, 'superscript') ? 'translateY(-5px) scale(.82)' : checked(root, 'subscript') ? 'translateY(5px) scale(.82)' : '';
@@ -154,8 +173,12 @@ export async function showFontDialog(attrs, families = fonts) {
         refresh();
       };
       root.oninput = fontChanged;
-      root.elements.font.focus();
-      root.elements.font.select();
+      /// 从其他下划线入口打开时直接定位到线型列表。
+      if (attrs.focusField==='underline') root.elements.underline.focus();
+      else {
+        root.elements.font.focus();
+        root.elements.font.select();
+      }
       refresh();
     },
   });
@@ -163,7 +186,8 @@ export async function showFontDialog(attrs, families = fonts) {
   return {
     font: values.font.trim(), size: Number(values.size),
     bold: values.fontStyle.includes('bold'), italic: values.fontStyle.includes('italic'),
-    underline: values.underline === 'single', strike: Boolean(values.strike),
+    underline: values.underline !== 'none', underlineStyle: wordUnderlineStyle(values.underline),
+    underlineColor:values.underlineAutomatic?null:wordUnderlineColor(values.underlineColor), strike: Boolean(values.strike),
     subscript: Boolean(values.subscript), superscript: Boolean(values.superscript),
     color: values.automatic ? null : values.color,
     ...(attrs.letterSpacing == null ? {} : { letterSpacing: values.spacingMode === 'normal' ? 0 : (values.spacingMode === 'condense' ? -1 : 1) * (Number(values.spacingPoints) || 0) }),
@@ -184,18 +208,18 @@ const paragraphPaging = [
 ];
 
 export async function showParagraphDialog(attrs) {
-  const lineHeight = Number(attrs.lineHeight) || 1.15;
+  const lineHeight = Number(attrs.lineHeight) || 1.16;
   const lineMode = fixedLineSpacing(attrs.lineSpacingRule) && attrs.lineSpacingPoints > 0 ? attrs.lineSpacingRule :
     lineSpacings.some(([value]) => Number(value) === lineHeight) ? String(lineHeight) : 'multiple';
   const specialIndent = Number(attrs.firstLine) || 0;
-  const align = attrs.textAlign || 'justify';
+  const align = attrs.wordDistributed ? 'justify-all' : attrs.textAlign || 'left';
   const supportsPaging = paragraphPaging.some(([key]) => key in attrs);
   const supportsDirection = 'textDirection' in attrs;
   const indents = group('缩进', `<div class="office-two-columns">
     <div>${numberField('左侧(L)', 'indentLeft', attrs.indentLeft || 0, -1584, 1584)}${numberField('右侧(R)', 'indentRight', attrs.indentRight || 0, -1584, 1584)}</div>
     <div>${field('特殊(S)', 'indentType', specialIndent < 0 ? 'hanging' : specialIndent > 0 ? 'first' : 'none', { options: [['none', '(无)'], ['first', '首行缩进'], ['hanging', '悬挂缩进']] })}${numberField('缩进值(Y)', 'indentValue', Math.abs(specialIndent), 0, 300)}</div></div>`);
   const spacing = group('间距', `<div class="office-two-columns">
-    <div>${numberField('段前(B)', 'spaceBefore', attrs.spaceBefore || 0, 0, 1584)}${numberField('段后(F)', 'spaceAfter', attrs.spaceAfter || 0, 0, 1584)}</div>
+    <div>${numberField('段前(B)', 'spaceBefore', attrs.spaceBefore ?? 0, 0, 1584)}${numberField('段后(F)', 'spaceAfter', attrs.spaceAfter ?? 8, 0, 1584)}</div>
     <div>${field('行距(N)', 'lineMode', lineMode, { options: lineSpacings })}${numberField('设置值(A)', 'lineHeight', fixedLineSpacing(lineMode)?attrs.lineSpacingPoints:lineHeight, fixedLineSpacing(lineMode)?0.05:0.8, fixedLineSpacing(lineMode)?1584:5)}</div></div>`);
   const basic = group('常规', field('对齐方式(G)', 'textAlign', align, { options: textAlignments })) + indents + spacing;
   const paged = group('分页', paragraphPaging.map(([key, label]) => checkbox(label, key, attrs[key], !(key in attrs))).join(''));
@@ -234,6 +258,7 @@ export async function showParagraphDialog(attrs) {
   if (!values) return null;
   return {
     textAlign: values.textAlign.replace('-all', ''),
+    wordDistributed: values.textAlign === 'justify-all',
     indentLeft: Number(values.indentLeft), indentRight: Number(values.indentRight),
     firstLine: values.indentType === 'none' ? 0 : (values.indentType === 'hanging' ? -1 : 1) * Number(values.indentValue || 0),
     spaceBefore: Number(values.spaceBefore), spaceAfter: Number(values.spaceAfter),
@@ -365,6 +390,145 @@ export async function showPageBorderDialog(layout,{ withScope = true } = {}) {
   }}),...(withScope?{applyTo:answer.applyTo}:{})};
 }
 
+/**
+ * @brief 显示主文档文字方向、示例及应用范围。
+ * @param {object} layout 当前节的版式。
+ * @param {boolean} multipleSections 文档是否已有多个节。
+ * @returns {Promise<object|null>} 选择的方向和应用范围。
+ */
+export function showSectionTextDirectionDialog(layout,multipleSections) {
+  /// 主文档启用水平、垂直和东亚字符旋转，文字对象的旋转按钮保持禁用。
+  const choices=[
+    ['lrTb','水平'],['btLr','将所有文字旋转 270°',true],['tbRl','垂直'],
+    ['tbRlV','将所有文字旋转 90°',true],['lrTbV','将中文字符旋转 270°'],
+  ];
+  const options=choices.map(([key,label,disabled])=>`<label class="office-direction-option" data-direction="${key}" title="${h(label)}">
+    <input type="radio" name="textDirection" value="${key}" aria-label="${h(label)}"
+      ${layout.textDirection===key?'checked':''} ${disabled?'disabled':''}><span aria-hidden="true"><span class="word-direction-cjk">文</span><span class="word-direction-cjk">字</span> Abc</span></label>`).join('');
+  const scope=multipleSections?'section':'document';
+  /// 每个汉字单独旋转，西文与换行保持同一份示例数据。
+  const glyphs=[...'示例文字'].map(glyph=>`<span class="word-direction-cjk">${glyph}</span>`).join('');
+  const preview=`<div class="office-direction-sample" data-section-direction-preview><div>
+    ${glyphs} Sample<br>${glyphs} Sample<br>${glyphs}</div></div>`;
+  const body=`<div class="office-direction-columns">${group('方向(O)',`<div class="office-direction-options">${options}</div>`)}
+    ${group('预览',preview)}</div>`+
+    field('应用于(Y)','applyTo',scope,{options:pageScopeOptions.filter(([value])=>value!=='section'||multipleSections)});
+  return dialog('文字方向 - 主文档',body,{
+    className:'office-native-dialog office-direction-dialog',
+    setup(root) {
+      /// 实时换算预览布局，最终选项在确认后由页面设置命令应用。
+      const refresh=()=>$('[data-section-direction-preview]',root).dataset.direction=valueOf(root,'textDirection')||layout.textDirection;
+      root.oninput=refresh;
+      refresh();
+    },
+  });
+}
+
+/**
+ * @brief 显示 Word 文档级的断字设置。
+ * @param {object} layout 文档断字设置。
+ * @returns {Promise<object|null>} 断字设置或手动断字入口。
+ */
+export function showHyphenationDialog(layout) {
+  /// 原生兼容模式中的断字区保持只读，连续次数使用零表示没有限制。
+  const body=checkbox('自动断字(A)','hyphens',layout.hyphens)+
+    checkbox('单词的字母全部大写时断字(C)','hyphenateCaps',layout.hyphenateCaps)+
+    field('断字区(Z):','hyphenationZone','',{type:'number',disabled:true})+
+    field('连续断字次数限为(L):','hyphenLimit',layout.hyphenLimit||'',{type:'number',min:0,max:32767})+
+    '<input name="manual" type="hidden">';
+  return dialog('断字',body,{
+    className:'office-native-dialog office-hyphenation-dialog',
+    leftActions:'<button type="button" data-hyphenate-manually>手动(M)...</button>',
+    setup(root) {
+      /// 从同一个设置面板进入手动选点流程，保留已选择的文档设置。
+      root.elements.hyphenLimit.placeholder='没有限制';
+      $('[data-hyphenate-manually]',root).onclick=()=>{
+        root.elements.manual.value='1';
+        root.requestSubmit();
+      };
+    },
+  });
+}
+
+/**
+ * @brief 编辑当前主题的所有文字、背景、强调及超链接颜色。
+ * @param {object} layout 文档当前主题方案。
+ * @param {string} name 新方案的建议名称。
+ * @returns {Promise<object|null>} 保存的方案名称和完整颜色表。
+ */
+export async function showWordThemeColors(layout,name) {
+  /// 对话框遵循原生主题槽位顺序，两个示例同时预览深色和浅色背景。
+  const palette=wordDesignPalette(layout);
+  const labels=['文字/背景 - 深色 1(I)','文字/背景 - 浅色 1(B)','文字/背景 - 深色 2(D)','文字/背景 - 浅色 2(L)',
+    '着色 1(1)','着色 2(2)','着色 3(3)','着色 4(4)','着色 5(5)','着色 6(6)','超链接(H)','已访问的超链接(E)'];
+  const rows=labels.map((label,index)=>field(label,'color'+index,palette[index],{type:'color'})).join('');
+  const sample=`<div class="word-color-preview" aria-label="主题颜色示例">${['dark','light'].map(tone=>
+    `<div class="word-color-preview-card" data-tone="${tone}"><strong>文本</strong><span class="word-color-preview-shapes"></span>
+      <span class="word-color-bars">${[9,20,31,25,16,9].map((height,index)=>`<i style="height:${height}px;background:var(--word-color-${index+4})"></i>`).join('')}</span>
+      <u>超链接</u><u>已访问</u></div>`).join('')}</div>`;
+  const answer=await dialog('新建主题颜色',
+    `<div class="word-theme-color-columns">${group('主题颜色',rows)}${group('示例',sample)}</div>${field('名称(N):','name',name,{required:true})}`,{
+      className:'office-native-dialog word-theme-colors-dialog',accept:'保存(S)',
+      leftActions:'<button type="button" data-reset-theme-colors>重置(R)</button>',
+      setup(root) {
+        /// 每次选择颜色时更新示例，并在有变更时开放重置按钮。
+        const reset=$('[data-reset-theme-colors]',root);
+        const example=$('.word-color-preview',root);
+        const refresh=()=>{
+          const current=palette.map((_,index)=>valueOf(root,'color'+index));
+          current.forEach((value,index)=>example.style.setProperty('--word-color-'+index,value));
+          reset.disabled=current.every((color,index)=>color.toLowerCase()===palette[index].toLowerCase());
+        };
+        reset.onclick=()=>{
+          palette.forEach((color,index)=>{root.elements.namedItem('color'+index).value=color;});
+          refresh();
+        };
+        root.oninput=refresh;
+        root.elements.name.select();
+        refresh();
+      },
+    });
+  /// 读取确认时的完整颜色方案，取消操作不写入本机设置。
+  return answer?{name:answer.name,colors:palette.map((_,index)=>answer['color'+index])}:null;
+}
+
+/**
+ * @brief 编辑主题标题及正文的西文和中文字体。
+ * @param {object} layout 当前文档主题。
+ * @param {string} name 新方案的建议名称。
+ * @param {string[]} installed 本机发现的字体。
+ * @returns {Promise<object|null>} 保存的字体映射。
+ */
+export async function showWordThemeFonts(layout,name,installed) {
+  /// 分组展示字体映射和与之对应的动态示例。
+  const [[majorLatin,majorChinese],[minorLatin,minorChinese]]=wordDesignFonts(layout);
+  const families=[...new Set([...installed,...fonts,majorLatin,majorChinese,minorLatin,minorChinese].filter(Boolean).map(fontName))];
+  const list=`<datalist id="word-theme-font-families">${families.map(value=>`<option value="${h(value)}"></option>`).join('')}</datalist>`;
+  const fields=(key,title,body,text)=>`<div class="word-theme-font-section"><div>
+    ${field(`标题字体(${text})`,'major'+key,title,{required:true,list:'word-theme-font-families'})}
+    ${field(`正文字体(${text})`,'minor'+key,body,{required:true,list:'word-theme-font-families'})}</div>
+    <div><span>示例</span><div class="word-theme-font-preview" data-font-sample="${key}">
+      <strong>${key==='Latin'?'Heading':'标题'}</strong><small>${key==='Latin'?'Body text, body text, body text.':'正文文本正文文本。正文文本。'}</small></div></div></div>`;
+  const answer=await dialog('新建主题字体',group('西文',fields('Latin',majorLatin,minorLatin,'西文'))+
+    group('中文',fields('Chinese',majorChinese,minorChinese,'中文'))+field('名称(N):','name',name,{required:true})+list,{
+    className:'office-native-dialog word-theme-fonts-dialog',accept:'保存(S)',
+    setup(root) {
+      /// 通过逐项设置 DOM 字体属性更新显示，字体名称保持原样供保存。
+      const refresh=()=>{
+        for (const key of ['Latin','Chinese']) {
+          const preview=`[data-font-sample="${key}"]`;
+          $(preview+' strong',root).style.fontFamily=JSON.stringify(valueOf(root,'major'+key));
+          $(preview+' small',root).style.fontFamily=JSON.stringify(valueOf(root,'minor'+key));
+        }
+      };
+      root.oninput=refresh;
+      root.elements.name.select();
+      refresh();
+    },
+  });
+  return answer?{name:answer.name,fonts:[[answer.majorLatin,answer.majorChinese],[answer.minorLatin,answer.minorChinese]]}:null;
+}
+
 export async function showPageSetupDialog(layout, { scopes = ['document', 'section', 'fromHere'], selectedScope = scopes[0], selectedTab = 'margins' } = {}) {
   const initialMargins = layout.margins || marginPresets.normal;
   const distance = (label, name, initial, max = 50) => numberField(label, name, initial / 10, 0, max);
@@ -375,15 +539,24 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
     group('纸张方向', `<div class="office-orientations">${orientationChoice('portrait', '纵向(P)', orientation)}${orientationChoice('landscape', '横向(S)', orientation)}</div>`)+
     group('页码范围',field('多页(M)','multiplePages',layout.multiplePages||'normal',{options:multiplePageModes})+
       field('每册中的页数','bookFoldPages',layout.bookFoldPages||0,{options:[['0','全部'],...[...new Set([4,8,12,16,20,24,28,32,40,48,56,64,layout.bookFoldPages].filter(Boolean))].sort((a,b)=>a-b).map(value=>[value,String(value)])]}));
-  const paper = group('纸张大小', field('纸张大小(R)', 'size', layout.size || 'A4', { options: Object.keys(paperSizes) }) +
-    field('宽度(W)', 'paperWidth', '', { readonly: true }) + field('高度(H)', 'paperHeight', '', { readonly: true }));
+  /// 宽度和高度以厘米直接编辑，输入新尺寸会切换到自定义纸型。
+  let customPaper=layout.customPaper || paperSizes[layout.size] || paperSizes.A4;
+  const paperOptions=Object.keys(paperSizes).concat('custom').map(key=>[key,paperNames[key] || key]);
+  const paper = group('纸张大小', field('纸张大小(R)', 'size', layout.size || 'A4', { options:paperOptions }) +
+    numberField('宽度(W)（厘米）','paperWidth','',2.54,55.88)+numberField('高度(H)（厘米）','paperHeight','',2.54,55.88));
   const pageLayout = group('节', field('节的起始位置(T)', 'sectionType', layout.sectionType || 'nextPage', { options: pageSectionTypes })) +
     group('页眉和页脚', `<div class="office-two-columns office-page-header-settings">
       <div>${checkbox('奇偶页不同(O)', 'evenAndOdd', layout.evenAndOdd)}${checkbox('首页不同(I)', 'differentFirstPage', layout.differentFirstPage)}</div>
       <div><span>距边界</span>${distance('页眉(H)', 'headerDistance', layout.headerDistance ?? 12.7)}${distance('页脚(F)', 'footerDistance', layout.footerDistance ?? 12.7)}</div></div>`) +
     group('页面', field('垂直对齐方式(V)', 'verticalAlign', layout.verticalAlign || 'top', { options: pageVerticalAlignment }));
   const gridType = layout.documentGrid === 'none' ? 'default' : layout.documentGrid || 'default';
-  const grid = group('文字排列',numberField('栏数(C)','columns',layout.columns||1,1,3,1))+
+  /// 文档网格共享文字方向与分栏数；特殊东亚方向在修改其他参数时保留。
+  const verticalText=layout.textDirection==='tbRl';
+  const gridDirection=`<div class="office-grid-direction"><span>方向:</span><div>
+    <label class="office-grid-choice"><input type="radio" name="gridTextDirection" value="lrTb" ${verticalText?'':'checked'}>水平(Z)</label>
+    <label class="office-grid-choice"><input type="radio" name="gridTextDirection" value="tbRl" ${verticalText?'checked':''}>垂直(V)</label>
+    </div></div>`;
+  const grid=group('文字排列',gridDirection+numberField('栏数(C)','columns',layout.columns||1,1,3,1))+
     group('网格', `<div class="office-two-columns">${pageGridTypes.map(([key, label]) => `<label class="office-grid-choice"><input type="radio" name="documentGrid" value="${key}" ${key === gridType ? 'checked' : ''}>${h(label)}</label>`).join('')}</div>`) +
     group('字符数',`<div class="office-two-columns">${numberField('每行(E)','gridCharacters','',1,999,1)}
       ${numberField('间距(I)（磅）','gridCharacterPitch',roundPoints(10.5+(layout.gridCharacterSpace||0)),0.5,110.5)}</div>`) +
@@ -398,6 +571,7 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
   let childValues={};
   let changedGridLines=false;
   let changedGridCharacters=false;
+  let changedTextDirection=false;
   const values = await dialog('页面设置', initial + preview, {
     className: 'office-native-dialog office-page-dialog',
     leftActions: '<button type="button" data-page-default>设为默认值(D)</button>',
@@ -409,12 +583,28 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
         const changed=event?.target.name;
         if (['gridLines','gridLinePitch'].includes(changed)) changedGridLines=true;
         if (['gridCharacters','gridCharacterPitch'].includes(changed)) changedGridCharacters=true;
+        /// 用户在文档网格切换文字排列时，同步本机 Word 使用的纸张方向。
+        if (changed==='gridTextDirection') {
+          changedTextDirection=true;
+          root.elements.orientation.value=valueOf(root,'gridTextDirection')==='tbRl'?'landscape':'portrait';
+        }
         if (changed==='gutterPosition') bindingPosition=valueOf(root,'gutterPosition');
+        /// 在横向显示下交换宽高，模型始终保存纵向宽高。
+        const editedPaper=['paperWidth','paperHeight'].includes(changed);
+        if (editedPaper) {
+          root.elements.size.value='custom';
+          if (!root.elements.paperWidth.validity.valid || !root.elements.paperHeight.validity.valid ||
+              !root.elements.paperWidth.value || !root.elements.paperHeight.value) return;
+          const typed=[Number(valueOf(root,'paperWidth'))*10,Number(valueOf(root,'paperHeight'))*10];
+          customPaper=valueOf(root,'orientation')==='landscape'?typed.reverse():typed;
+        }
         const selected={
           size:valueOf(root,'size'),orientation:valueOf(root,'orientation'),multiplePages:valueOf(root,'multiplePages'),
+          customPaper,
           margins:Object.fromEntries(pageSides.map(side=>[side,10*Number(valueOf(root,side))])),
           gutter:10*Number(valueOf(root,'gutter')),gutterPosition:valueOf(root,'gutterPosition'),
           documentGrid:valueOf(root,'documentGrid'),
+          textDirection:changedTextDirection?valueOf(root,'gridTextDirection'):layout.textDirection,
         };
         selected.gutterPosition=facingPages(selected)?'left':bindingPosition;
         root.elements.gutterPosition.value=selected.gutterPosition;
@@ -423,8 +613,10 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
         root.elements.left.previousElementSibling.textContent=facingPages(selected)?'内侧(I)':'左(L)';
         root.elements.right.previousElementSibling.textContent=facingPages(selected)?'外侧(O)':'右(R)';
         const [paperWidth,paperHeight]=sheetDimensions(selected);
-        root.elements.paperWidth.value = `${paperWidth / 10} 厘米`;
-        root.elements.paperHeight.value = `${paperHeight / 10} 厘米`;
+        if (!editedPaper) {
+          root.elements.paperWidth.value=String(Number((paperWidth/10).toFixed(2)));
+          root.elements.paperHeight.value=String(Number((paperHeight/10).toFixed(2)));
+        }
         const [width,height]=dimensions(selected);
         const odd=effectiveMargins(selected);
         const bodyHeight=Math.max(1,(height-odd.top-odd.bottom)*72/25.4);
@@ -449,6 +641,7 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
           for (const side of pageSides) sample.style.setProperty(`padding-${side}`,`${Math.min(38,margin[side]*scale)}px`);
           sample.style.setProperty('--office-grid-pitch',`${gridHasLines?Math.max(2,pitch*scale):4}px`);
           sample.dataset.verticalAlign=valueOf(root,'verticalAlign');
+          sample.dataset.textDirection=selected.textDirection;
         }
       };
       $('[data-line-numbers]',root).onclick=async()=>{
@@ -471,7 +664,7 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
   if (!values) return null;
   const sides = Object.fromEntries(pageSides.map(key => [key, Number(values[key])]));
   return {
-    size: values.size, orientation: values.orientation, ...sides,
+    size: values.size, customPaper:values.size==='custom'?customPaper:null, orientation: values.orientation, ...sides,
     applyTo: values.applyTo, setDefault: Boolean(values.setDefault),
     gutter: Number(values.gutter) * 10, gutterPosition: values.gutterPosition || 'left',
     multiplePages:values.multiplePages, bookFoldPages:Number(values.bookFoldPages)||0, columns:Number(values.columns)||1,
@@ -479,6 +672,7 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
     differentFirstPage: Boolean(values.differentFirstPage), evenAndOdd: Boolean(values.evenAndOdd),
     headerDistance: Number(values.headerDistance) * 10, footerDistance: Number(values.footerDistance) * 10,
     verticalAlign: values.verticalAlign, documentGrid: values.documentGrid,
+    ...(changedTextDirection?{textDirection:values.gridTextDirection}:{}),
     gridLinePitch: changedGridLines&&values.gridLinePitch ? Number(values.gridLinePitch)*25.4/72 : (layout.gridLinePitch??5.5),
     gridCharacterSpace:changedGridCharacters&&values.gridCharacterPitch ? roundPoints(Number(values.gridCharacterPitch)-10.5) : (layout.gridCharacterSpace||0),
     ...childValues,
@@ -801,58 +995,199 @@ export function showFindDialog(mode,current,onAction) {
   });
 }
 
+/**
+ * @brief 显示本机样式的缩放窗口。
+ * @param {number} zoom 当前显示百分比。
+ * @returns {Promise<{mode:string,value:number}|null>} 缩放方式与百分比或并排页数。
+ */
+export async function showZoomDialog(zoom) {
+  /// 预设百分比、适合页面或文字宽度，以及并排页数在同一个对话框中选择。
+  const options=[['200','200%'],['100','100%'],['75','75%'],['pageWidth','页宽(P)'],['textWidth','文字宽度(T)'],['whole','整页(W)'],['multiple','多页(M)']];
+  const row=([key,label])=>`<label><input type="radio" name="zoomMode" value="${key}" ${String(zoom)===key?'checked':''}>${label}</label>`;
+  const body=group('显示比例',`<div class="word-zoom-choices"><div>${options.slice(0,3).map(row).join('')}</div>
+    <div>${options.slice(3,6).map(row).join('')}</div><div>${row(options[6])}<label class="word-zoom-pages">
+    ${icon('PanelsTopLeft')}<select name="pages" aria-label="选择并排页数">${[1,2,3,4].map(n=>option(`1 × ${n}`,n,n===2)).join('')}</select></label></div></div>
+    ${numberField('百分比(E)','value',zoom,10,500,1)}`);
+  const data=await dialog('缩放',body,{className:'office-native-dialog word-zoom-dialog',setup(root){
+    /// 编辑百分比会回到自定义比例，点选预设时立即更新数值。
+    const value=root.elements.namedItem('value');
+    const radios=[...root.querySelectorAll('[name="zoomMode"]')];
+    root.oninput=event=>{
+      if (event.target===value) {
+        for (const radio of radios) radio.checked=false;
+      } else if (event.target.name==='pages') {
+        radios.at(-1).checked=true;
+      } else if (event.target.name==='zoomMode'&&Number(event.target.value)) value.value=event.target.value;
+    };
+  }});
+  if (!data) return null;
+  const mode=data.zoomMode;
+  return {mode:!mode||Number(mode)?'percent':mode,value:Number(mode==='multiple'?data.pages:data.value)};
+}
+
+/** @brief 生成 Word 选项页面中的带标题设置组。 */
 const optionsSection = (title, content) => `<section class="options-section"><h3>${h(title)}</h3>${content}</section>`;
 const userThemes = [['system','使用系统设置'], ['light','白色'], ['dark','深灰色']];
 const customizableTabs = [
-  ['home','开始'], ['insert','插入'], ['design','设计'], ['layout','布局'], ['references','引用'],
+  ['home','开始'], ['insert','插入'], ['draw','绘图'], ['design','设计'], ['layout','布局'], ['references','引用'],
   ['mailings','邮件'], ['review','审阅'], ['view','视图'], ['help','帮助'],
 ];
 
-export async function showOptions(state) {
+/** @brief 保存选项分类的说明文字和图标，供选项页标题使用。 */
+const optionsHeadings = {
+  '常规': ['Settings2','使用 Word 时采用的常规选项。'],
+  '显示': ['ScanEye','更改文档内容在屏幕上的显示方式和在打印时的显示方式。'],
+  '校对': ['SpellCheck','更改 Word 更正文字和设置其格式的方式。'],
+  '保存': ['Save','自定义文档保存方式。'],
+  '版式': ['PanelsTopLeft','设置新文档的页面版式。'],
+  '语言': ['Languages','设置创作和校对语言。'],
+  '辅助功能': ['Accessibility','设置 Word 的辅助功能。'],
+  '高级': ['Settings','设置编辑和显示选项。'],
+  '自定义功能区': ['LayoutPanelTop','自定义功能区。'],
+  '快速访问工具栏': ['ListChecks','自定义快速访问工具栏。'],
+  '信任中心': ['', '帮助保持文档和计算机的安全以及计算机的状况良好。'],
+};
+
+/**
+ * @brief 显示 Word 选项并汇总用户在各分类中的更改。
+ * @param {object} state 应用状态和当前用户设置。
+ * @param {string} [initialPage] 命令直接打开的选项分类。
+ * @param {Function} [chooseFolder] 打开本地文件夹选择器的函数。
+ * @param {Function} [openTrustCenter] 打开当前应用的信任中心设置。
+ * @param {Function} [openTrustInfo] 在默认浏览器中打开 Microsoft 信任中心。
+ * @param {Function} [saveUiPreferences] 使用本地对话框保存功能区配置。
+ * @returns {Promise<object|null>} 确认后的设置，取消时返回空值。
+ */
+export async function showOptions(state,initialPage,chooseFolder,openTrustCenter,openTrustInfo,saveUiPreferences) {
+  /// 在对话框内部编辑副本，取消时保留原来的设置。
   const prefs = { ...state.prefs };
+  /// 快捷键映射使用独立副本，取消 Word 选项时不改变活动按键。
+  prefs.shortcutBindings=wordShortcutBindings(prefs.shortcutBindings);
   const defaults = {
     size: state.defaultLayout?.size || 'A4',
     orientation: state.defaultLayout?.orientation || 'portrait',
     margins: { ...marginPresets.normal, ...state.defaultLayout?.margins },
   };
   const tabVisibility = Object.fromEntries(customizableTabs.map(([key]) => [key, !prefs.hiddenRibbonTabs?.includes(key)]));
+  const ribbonOrder=[...new Set([...(prefs.ribbonTabOrder||[]),...customizableTabs.map(([key])=>key)])].filter(key=>Object.hasOwn(tabVisibility,key));
+  /// 工具栏菜单和选项窗口使用同一份命令清单。
+  const quickChoices=wordQuickAccessCommands.map(([key,label])=>[key,label]);
+  const quickOrder=wordQuickAccessOrder(prefs.quickOrder);
+  const setLabels=new Map(customizableTabs);
+  const quickLabels=new Map(quickChoices);
+  const pasteOptions=[['source','保留源格式(默认)'],['text','仅保留文本']];
+  /**
+   * @brief 生成自定义命令列表及移动、添加和删除按钮。
+   * @param {string} kind 自定义功能区或快速访问工具栏。
+   * @param {string[]} order 排列的命令标识。
+   * @param {Map<string,string>} labels 命令名称。
+   * @param {Function} row 绘制右栏的单项。
+   * @returns {string} 自定义页面两栏内容。
+   */
+  const customize=(kind,order,labels,row)=>{
+    /// 左栏列出可用命令，右栏保留当前配置及其顺序。
+    const choices=Array.from(labels,([key,label])=>[key,label]);
+    return `<div class="word-options-customize" data-custom-kind="${kind}"><div>
+      ${field('从下列位置选择命令','commandSource','popular',{options:[['popular','常用命令'],['all','所有命令']]})}
+      <select data-available-commands size="14" aria-label="可用命令">${choices.map(([key,label])=>option(label,key,key===choices[0][0])).join('')}</select></div>
+      <div class="word-option-transfer"><button type="button" data-option-transfer="add">添加 &gt;&gt;</button><button type="button" data-option-transfer="remove">&lt;&lt; 删除</button></div>
+      <div><label class="word-option-target">${kind==='ribbon'?'自定义功能区':'自定义快速访问工具栏'}</label>
+      <div class="word-option-command-list">${order.map(key=>`<div data-custom-key="${key}" tabindex="0">${row(key,labels.get(key))}</div>`).join('')}</div></div>
+      <div class="word-option-order"><button type="button" data-option-move="-1" aria-label="上移">▲</button>
+      <button type="button" data-option-move="1" aria-label="下移">▼</button></div></div>`;
+  };
   const groups = {
     '常规': () =>
-      optionsSection('用户界面选项', checkbox('自动折叠功能区(N)', 'collapsed', prefs.collapsed)) +
-      optionsSection('对 Microsoft Office 进行个性化设置', field('用户名(U)', 'author', prefs.author || '作者') + field('Office 主题(T)', 'theme', prefs.theme, { options: userThemes })) +
+      /// 这些选项直接控制选区工具栏、功能区预览、标题栏和屏幕提示。
+      optionsSection('用户界面选项',
+        checkbox('选择时显示浮动工具栏(M)','showMiniToolbar',prefs.showMiniToolbar!==false)+
+        checkbox('启用实时预览(L)','livePreview',prefs.livePreview!==false)+
+        checkbox('自动折叠功能区(N)', 'collapsed', prefs.collapsed)+
+        checkbox('默认折叠 Microsoft 搜索框(F)','collapseSearch',prefs.collapseSearch)+
+        field('屏幕提示样式(R)','screenTips',prefs.screenTips || 'feature',{options:[
+          ['feature','在屏幕提示中显示功能说明'],['label','不在屏幕提示中显示功能说明'],['none','不显示屏幕提示'],
+        ]})) +
+      optionsSection('对 Microsoft Office 进行个性化设置', field('用户名(U)', 'author', prefs.author || '作者') +
+        field('缩写(I)','authorInitials',prefs.authorInitials||'')+field('Office 主题(T)', 'theme', prefs.theme, { options: userThemes })) +
       optionsSection('启动选项', checkbox('此应用程序启动时显示开始屏幕', 'startScreen', prefs.startScreen !== false)),
     '显示': () =>
-      optionsSection('始终在屏幕上显示这些格式标记', checkbox('显示所有格式标记', 'marks', prefs.marks)) +
-      optionsSection('打印选项', checkbox('打印背景颜色和图像', 'printBackground', prefs.printBackground !== false)),
-    '校对': () => optionsSection('在 Word 中更正拼写和语法时', checkbox('键入时检查拼写', 'spellcheck', prefs.spellcheck !== false)),
+      optionsSection('页面显示选项',checkbox('在页面视图中显示页面间空白(W)','pageWhiteSpace',prefs.pageWhiteSpace!==false)+
+        checkbox('显示突出显示标记(H)', 'showHighlights', prefs.showHighlights !== false)) +
+      optionsSection('始终在屏幕上显示这些格式标记',
+        `<div class="word-option-mark">${checkbox('制表符(T)', 'tabMarks', prefs.tabMarks)}<span aria-hidden="true">→</span></div>
+        <div class="word-option-mark">${checkbox('空格(S)', 'spaceMarks', prefs.spaceMarks)}<span aria-hidden="true">···</span></div>
+        <div class="word-option-mark">${checkbox('段落标记(M)', 'paragraphMarks', prefs.paragraphMarks)}<span aria-hidden="true">¶</span></div>`+
+        checkbox('显示所有格式标记(A)', 'marks', prefs.marks)) +
+      optionsSection('打印选项',checkbox('打印在 Word 中创建的图形(R)','printDrawings',prefs.printDrawings!==false)+
+        checkbox('打印背景色和图像(B)', 'printBackground', prefs.printBackground === true)),
+    '校对': () =>
+      optionsSection('在 Microsoft Office 程序中更正拼写时', checkbox('标记重复单词(R)', 'repeatedWords', prefs.repeatedWords !== false)) +
+      optionsSection('在 Word 中更正拼写和语法时', checkbox('键入时检查拼写(P)', 'spellcheck', prefs.spellcheck !== false)),
     '保存': () =>
-      optionsSection('保存文档', checkbox('自动保存已保存的文档', 'autosave', prefs.autosave) +
-        checkbox('使用键盘快捷方式打开或保存文件时不显示 Backstage', 'skipBackstage', prefs.skipBackstage)),
+      optionsSection('保存文档', field('将文件保存为此格式(F)', 'defaultSaveFormat', prefs.defaultSaveFormat || 'docx', {
+        options: [['docx','Word 文档 (*.docx)'], ['docm','Word 启用宏的文档 (*.docm)']],
+      })+checkbox('保存自动恢复信息时间间隔(A)','autoRecover',prefs.autoRecover!==false)+
+        numberField('分钟','autoRecoverMinutes',prefs.autoRecoverMinutes??10,1,120,1)+
+        checkbox('如果我没保存就关闭，请保留上次自动恢复的版本(K)','keepUnsaved',prefs.keepUnsaved)+
+        checkbox('使用键盘快捷方式打开或保存文件时不显示 Backstage', 'skipBackstage', prefs.skipBackstage)+
+        `<div class="word-preference-folder">${field('默认本地文件位置(I)','defaultSaveDirectory',prefs.defaultSaveDirectory)}${chooseFolder?'<button type="button" data-option-folder>浏览…</button>':''}</div>`+
+        checkbox('自动保存已保存的文档', 'autosave', prefs.autosave)),
     '版式': () =>
       optionsSection('新建文档的页面设置', field('纸张大小', 'layout-size', defaults.size, { options: Object.keys(paperSizes) }) +
         field('纸张方向', 'layout-orientation', defaults.orientation, { options: [['portrait', '纵向'], ['landscape', '横向']] }) +
         [['上','top'], ['下','bottom'], ['左','left'], ['右','right']].map(([label,key]) => numberField(`${label}边距（厘米）`, `layout-${key}`, defaults.margins[key] / 10, 0.4, 20)).join('')),
     '语言': () => optionsSection('Office 创作语言和校对', field('校对语言', 'language', prefs.language, { options: Object.entries(languageLabels) })),
-    '辅助功能': () => optionsSection('辅助功能选项', checkbox('减少界面动画', 'reduceMotion', prefs.reduceMotion)),
+    '辅助功能': () => optionsSection('辅助功能选项',checkbox('减少界面动画', 'reduceMotion', prefs.reduceMotion)+
+      checkbox('保存前检查辅助功能','checkAccessibilityOnSave',prefs.checkAccessibilityOnSave)),
     '高级': () =>
-      optionsSection('显示', numberField('默认缩放比例 (%)', 'zoom', prefs.zoom, 40, 200, 5) +
+      optionsSection('编辑选项',
+        checkbox('键入内容替换所选文字(T)','typingReplacesSelection',prefs.typingReplacesSelection!==false)+
+        checkbox('选定时自动选定整个单词(W)','selectWholeWord',prefs.selectWholeWord)+
+        checkbox('允许拖放式文字编辑(D)','allowTextDrag',prefs.allowTextDrag!==false)+
+        checkbox('用 Ctrl + 单击跟踪超链接(H)','linkCtrlClick',prefs.linkCtrlClick!==false)+
+        checkbox('用 Insert 键控制改写模式(O)','insertKeyOvertype',prefs.insertKeyOvertype!==false)+
+        checkbox('使用改写模式(V)','overtype',prefs.overtype))+
+      optionsSection('剪切、复制和粘贴',field('从其他程序粘贴(T)','pasteMode',prefs.pastePlain?'text':'source',{options:pasteOptions})+
+        checkbox('用 Insert 键粘贴(Y)','insertKeyPaste',prefs.insertKeyPaste))+
+      optionsSection('图像大小和质量',
+        checkbox('不压缩文件中的图像(N)','doNotCompressImages',prefs.doNotCompressImages!==false)+
+        numberField('默认分辨率（ppi）','imageDpi',prefs.imageDpi||220,96,330,1))+
+      optionsSection('显示文档内容',checkbox('在屏幕上显示绘图和文本框','showDrawingObjects',prefs.showDrawingObjects!==false)+
+        checkbox('显示裁剪标记','showCropMarks',prefs.showCropMarks!==false))+
+      optionsSection('显示',numberField('显示此数目的“最近使用的文档”','recentCount',prefs.recentCount??50,0,50,1)+
+        numberField('默认缩放比例 (%)', 'zoom', prefs.zoom, 10, 500, 1) +
         checkbox('显示标尺', 'ruler', prefs.ruler) + checkbox('显示网格线', 'grid', prefs.grid) + checkbox('显示导航窗格', 'navigation', prefs.navigation)),
     '自定义功能区': () =>
-      optionsSection('自定义功能区　主选项卡', customizableTabs.map(([key,label]) => checkbox(label, `ribbon-${key}`, tabVisibility[key])).join('') +
-        checkbox('开发工具', 'developer', prefs.developer)),
+      customize('ribbon',ribbonOrder,setLabels,(key,label)=>checkbox(label,`ribbon-${key}`,tabVisibility[key]))+
+        checkbox('开发工具', 'developer', prefs.developer)+
+        '<div class="word-option-custom-actions"><span>键盘快捷方式</span><button type="button" data-option-shortcuts>自定义(T)…</button>'+
+        '<button type="button" data-option-import>导入配置…</button><button type="button" data-option-export>导出配置…</button>'+
+        '<input type="file" data-ui-import accept=".json" hidden><output data-ui-status aria-live="polite"></output></div>'+
+        '<fieldset class="word-shortcut-editor" hidden><legend>自定义键盘</legend><label>命令<select data-shortcut-command>'+
+        Object.entries(wordShortcutCommands).map(([key,[name]])=>option(name,key,false)).join('')+
+        '</select></label><label>请按新快捷键<input data-shortcut-key readonly aria-label="请按新快捷键"></label>'+
+        '<button type="button" data-shortcut-bind>指定</button><button type="button" data-shortcut-remove>删除</button>'+
+        '<p data-shortcut-assignment></p></fieldset>',
     '快速访问工具栏': () =>
-      optionsSection('自定义快速访问工具栏', checkbox('新建', 'quickNew', prefs.quickNew) + checkbox('打开', 'quickOpen', prefs.quickOpen) +
-        checkbox('快速打印', 'quickPrint', prefs.quickPrint) + checkbox('撤消和恢复', 'quickUndo', prefs.quickUndo !== false)),
+      customize('quick',quickOrder,quickLabels,(key,label)=>checkbox(label,key,wordQuickAccessVisible(prefs,wordQuickAccessCommands.find(item=>item[0]===key))))+
+      checkbox('在功能区下方显示快速访问工具栏','quickBelowRibbon',prefs.quickBelowRibbon),
+    '信任中心': () =>
+      /// 选项页用于介绍信任中心，具体策略由独立的设置窗口管理。
+      optionsSection('安全和其他信息','<p>请访问 Office.com 以了解有关保护你的隐私和安全的详细信息。</p><button type="button" class="trust-options-link" data-trust-info>Microsoft 信任中心</button>')+
+      optionsSection('Microsoft Word 信任中心','<p>信任中心包含安全设置和隐私设置。这些设置有助于保护计算机的安全。建议不要更改这些设置。</p><div class="trust-options-settings"><button type="button" data-trust-center>信任中心设置(T)…</button></div>'),
   };
   const names = Object.keys(groups);
-  let current = names[0];
+  let current = names.includes(initialPage)?initialPage:names[0];
+  /** @brief 保存当前分类中的有效控件值，供切换分类和确认时使用。 */
   function capture(root) {
+    /// 每个控件只写入内部副本；页面版式与功能区可见性分别维护。
     for (const input of root.querySelectorAll('[name]')) {
-      if (!input.validity.valid) continue;
+      if (!input.validity.valid||input.name==='commandSource') continue;
       if (input.name.startsWith('ribbon-')) tabVisibility[input.name.slice(7)] = input.checked;
       else if (input.name === 'layout-size') defaults.size = input.value;
       else if (input.name === 'layout-orientation') defaults.orientation = input.value;
       else if (input.name.startsWith('layout-')) defaults.margins[input.name.slice(7)] = Number(input.value) * 10;
+      else if (input.name==='pasteMode') prefs.pastePlain=input.value==='text';
       else prefs[input.name] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? Number(input.value) : input.value;
     }
   }
@@ -860,26 +1195,147 @@ export async function showOptions(state) {
     `${['自定义功能区'].includes(name) ? '<div class="options-divider"></div>' : ''}<button type="button" data-option="${index}">${name}</button>`).join('')}</nav><div class="option-body"></div></div>`, {
     className: 'office-native-dialog options-dialog',
     setup(root) {
+      /// 绘制当前分类，并在切换时保存上一页的编辑值。
       const box = $('.option-body', root);
       const draw = () => {
-        box.innerHTML = `<p class="options-description">使用 Word 时采用的${current}选项。</p>${groups[current]()}`;
-        for (const button of root.querySelectorAll('[data-option]')) button.classList.toggle('active', names[Number(button.dataset.option)] === current);
+        /// 将选项分类的原生风格图标、说明文字和设置组放在同一滚动区域。
+        const [glyph,description] = optionsHeadings[current];
+        box.innerHTML = `<p class="options-description">${glyph?icon(glyph):trustShield}<span>${h(description)}</span></p>${groups[current]()}`;
+        paintIcons(box);
+        box.scrollTop=0;
+        for (const button of root.querySelectorAll('[data-option]')) {
+          const active = names[Number(button.dataset.option)] === current;
+          button.classList.toggle('active', active);
+          button.setAttribute('aria-current', active ? 'page' : 'false');
+        }
       };
       $('.option-list',root).onclick = event => {
+        /// 切换分类之前保留用户尚未确认的修改。
         const button = event.target.closest('[data-option]');
         if (!button) return;
         capture(box);
         current = names[Number(button.dataset.option)];
         draw();
       };
+      box.onclick=async event=>{
+        /// 入口窗口保留当前分类，关闭信任中心后恢复设置入口的焦点。
+        if (event.target.closest('[data-trust-center]')) { await openTrustCenter?.(); return; }
+        if (event.target.closest('[data-trust-info]')) { await openTrustInfo?.(); return; }
+        /// 自定义页按选中项执行添加、移除或重新排列。
+        if (event.target.closest('[data-option-folder]')) {
+          const location=box.querySelector('[name="defaultSaveDirectory"]');
+          const result=await chooseFolder(location.value);
+          if (result&&location.isConnected) location.value=result;
+          return;
+        }
+        if(event.target.closest('[data-option-shortcuts]')) {
+          /// 在同一设置表单内配置键位，提交前页面状态保持可编辑。
+          const panel=$('.word-shortcut-editor',box);
+          panel.hidden=!panel.hidden;
+          panel.querySelector('[data-shortcut-key]').focus();
+          showAssignment();
+          return;
+        }
+        if(event.target.closest('[data-shortcut-bind],[data-shortcut-remove]')) {
+          const shortcut=$('[data-shortcut-key]',box).value;
+          const command=$('[data-shortcut-command]',box).value;
+          if(!shortcut) return;
+          /// 指定和删除只更改当前编辑副本。
+          if(event.target.closest('[data-shortcut-remove]')) delete prefs.shortcutBindings[shortcut];
+          else prefs.shortcutBindings=wordShortcutBindings({...prefs.shortcutBindings,[shortcut]:command});
+          showAssignment();
+          return;
+        }
+        if(event.target.closest('[data-option-import]')) { $('[data-ui-import]',box).click(); return; }
+        if(event.target.closest('[data-option-export]')) {
+          /// 导出当前界面配置的副本，包含尚在此窗口编辑的选择。
+          capture(box);
+          const value=wordUiPreferences({...prefs,ribbonTabOrder:ribbonOrder,quickOrder,
+            hiddenRibbonTabs:Object.keys(tabVisibility).filter(key=>!tabVisibility[key])},customizableTabs.map(([key])=>key),quickChoices.map(([key])=>key));
+          const saved=await saveUiPreferences?.(JSON.stringify({version:1,preferences:value},null,2));
+          const status=$('[data-ui-status]',box);
+          if(saved&&status) status.textContent='已导出功能区配置。';
+          return;
+        }
+        const editor=event.target.closest('[data-custom-kind]');
+        if (!editor) return;
+        const clicked=event.target.closest('[data-custom-key]');
+        if (clicked) {
+          editor.querySelector('[data-custom-key].selected')?.classList.remove('selected');
+          clicked.classList.add('selected');
+          return;
+        }
+        const move=Number(event.target.closest('[data-option-move]')?.dataset.optionMove);
+        const transfer=event.target.closest('[data-option-transfer]')?.dataset.optionTransfer;
+        if (!move&&!transfer) return;
+        const selected=editor.querySelector('[data-custom-key].selected')?.dataset.customKey;
+        const key=transfer==='add'?editor.querySelector('[data-available-commands]').value:selected;
+        if (!key) return;
+        const isRibbon=editor.dataset.customKind==='ribbon';
+        const order=isRibbon?ribbonOrder:quickOrder;
+        const position=order.indexOf(key);
+        capture(box);
+        /// 通过数组顺序和可见性执行修改，刷新后恢复列表选中项。
+        if (move) {
+          const target=position+move;
+          if (target<0||target>=order.length) return;
+          [order[position],order[target]]=[order[target],order[position]];
+        } else if (isRibbon) tabVisibility[key]=transfer==='add';
+        else prefs[key]=transfer==='add';
+        draw();
+        box.querySelector(`[data-custom-key="${key}"]`)?.classList.add('selected');
+      };
+      /** @brief 在快捷键编辑区显示正在选择的键位分配。 */
+      function showAssignment() {
+        const key=$('[data-shortcut-key]',box)?.value;
+        const status=$('[data-shortcut-assignment]',box);
+        if(!status) return;
+        const assignment=prefs.shortcutBindings[key];
+        status.textContent=key?(assignment?'当前分配给 '+wordShortcutCommands[assignment][0]:'当前键位可指定'):'';
+      }
+      box.onkeydown=event=>{
+        if(!event.target.hasAttribute('data-shortcut-key')) return;
+        const key=wordShortcutKey(event);
+        if(!key) return;
+        /// 键盘录入阶段只记录键名，不触发该键的既有命令。
+        event.preventDefault();
+        event.stopPropagation();
+        event.target.value=key;
+        showAssignment();
+      };
+      box.onchange=async event=>{
+        if(!event.target.hasAttribute('data-ui-import')) return;
+        const input=event.target;
+        const file=input.files[0];
+        if(!file) return;
+        try {
+          /// 文件只包含此应用的本地界面设置，读取后先校对字段再应用。
+          if(file.size>65536) throw new Error('配置文件过大。');
+          const config=JSON.parse(await file.text());
+          if(config.version!==1||!config.preferences||!input.isConnected) throw new Error('请选择 Word Electron 导出的界面配置。');
+          const next=wordUiPreferences(config.preferences,customizableTabs.map(([key])=>key),quickChoices.map(([key])=>key));
+          Object.assign(prefs,next);
+          for(const key of Object.keys(tabVisibility)) tabVisibility[key]=!next.hiddenRibbonTabs.includes(key);
+          ribbonOrder.splice(0,ribbonOrder.length,...new Set([...next.ribbonTabOrder,...Object.keys(tabVisibility)]));
+          quickOrder.splice(0,quickOrder.length,...new Set([...next.quickOrder,...quickChoices.map(([key])=>key)]));
+          draw();
+          $('[data-ui-status]',box).textContent='配置已载入。';
+        } catch(error) {
+          const status=$('[data-ui-status]',box);
+          if(status) status.textContent=error.message;
+        }
+      };
       root.onsubmit = () => capture(box);
       draw();
     }
   });
+  /// 取消操作不改变应用状态，确认时统一返回新的设置。
   if (!result) return null;
   return {
     ...prefs,
     defaultLayout: { ...state.defaultLayout, ...defaults },
     hiddenRibbonTabs: customizableTabs.filter(([key]) => !tabVisibility[key]).map(([key]) => key),
+    ribbonTabOrder:ribbonOrder,
+    quickOrder,
   };
 }

@@ -84,7 +84,11 @@ export function renderRecent(state, root) {
   }
   const entries = (state.recent || []).filter(entry => typeof entry.path === 'string' && typeof entry.name === 'string');
   const searchFile = entry => entry.name.toLocaleLowerCase().includes(query) || folderPath(entry.path).toLocaleLowerCase().includes(query);
-  const documents = entries.filter(entry => searchFile(entry) && (mode !== 'pinned' || entry.pinned));
+  /// 最近文档数量限制仅应用于普通列表，收藏项可以单独访问。
+  const count=Number.isFinite(Number(state.prefs.recentCount))?Math.max(0,Number(state.prefs.recentCount)):50;
+  const candidates=entries.filter(entry=>searchFile(entry)&&(mode!=='pinned'||entry.pinned));
+  const recentSet=new Set(candidates.filter(entry=>!entry.pinned).slice(0,count));
+  const documents = candidates.filter(entry=>entry.pinned||recentSet.has(entry));
   if (mode === 'folders') {
     const folders = folderEntries(entries).filter(entry => folderPath(entry.path).toLocaleLowerCase().includes(query));
     container.innerHTML = folders.map(entry => recentFolder(entry)).join('');
@@ -126,7 +130,8 @@ function openPanel(state) {
 
 function savePanel(state) {
   const title = state.document.title;
-  const macroEnabled = state.document.format === 'docm';
+  /// 已有文档沿用原格式，新文档使用选项中的默认格式。
+  const macroEnabled = (state.document.format || state.prefs.defaultSaveFormat) === 'docm';
   const entries = folderEntries(state.recent || []);
   return `<h1>另存为</h1><div class="office-file-split">
     <nav class="office-file-places" aria-label="保存位置">
@@ -139,7 +144,7 @@ function savePanel(state) {
       <div class="office-save-row">
         <div class="office-save-inputs">
           <input id="save-name" type="text" value="${h(title)}" placeholder="在此处输入文件名" aria-label="文件名" autocomplete="off">
-          <select id="save-format" aria-label="保存类型">${option('Word 文档 (*.docx)','docx',!macroEnabled)}${option('Word 启用宏的文档 (*.docm)','docm',macroEnabled)}${option('纯文本 (*.txt)','txt')}</select>
+          <select id="save-format" aria-label="保存类型">${option('Word 文档 (*.docx)','docx',!macroEnabled)}${option('Word 启用宏的文档 (*.docm)','docm',macroEnabled)}${option('Word 97–2003 文档 (*.doc)','doc')}${option('RTF 格式 (*.rtf)','rtf')}${option('OpenDocument 文本 (*.odt)','odt')}${option('纯文本 (*.txt)','txt')}</select>
         </div>
         ${fileAction('保存', 'Save', 'saveFromBackstage')}
       </div>
@@ -186,16 +191,8 @@ function infoPanel(state) {
 function exportPanel() {
   return `<h1>导出</h1><div class="office-file-split">
     <nav class="office-file-places" aria-label="导出类型">${filePlace('创建 PDF/XPS 文档', 'FileText', 'openBackstage', 'export', true)}${filePlace('更改文件类型', 'Save', 'openBackstage', 'saveAs')}</nav>
-    <section class="office-file-directory"><h2>创建 PDF/XPS 文档</h2><p>将文档发布为 PDF，保留页面布局和格式。</p>${tile('创建 PDF', 'FileOutput', 'exportPdf')}</section>
+    <section class="office-file-directory"><h2>创建 PDF/XPS 文档</h2><p>保留页面布局和格式。</p><div class="office-file-tiles">${tile('创建 PDF','FileOutput','exportPdf')}${tile('创建 XPS','FileOutput','exportXps')}</div></section>
   </div>`;
-}
-
-function sharePanel(state) {
-  return `<h1>共享</h1><div class="office-file-split">
-    <nav class="office-file-places" aria-label="共享方式">${filePlace('共享', 'Share2', 'openBackstage', 'share', true)}</nav>
-    <section class="office-file-directory"><h2>共享副本</h2><div class="office-file-tiles">
-      ${tile('Word 文档', 'FileText', 'saveAs')}${tile('PDF', 'FileOutput', 'exportPdf')}${state.document.path || state.document.source ? tile('复制文件位置', 'Link2', 'copyPath') : ''}
-    </div></section></div>`;
 }
 
 function accountPanel(state) {
@@ -237,13 +234,13 @@ export function renderBackstage(state, root) {
     navItem('开始','House','home',section), navItem('新建','CirclePlus','new',section), navItem('打开','FolderOpen','open',section),
   ];
   if (filed) {
-    navigation.push(navItem('共享','Share2','share',section), '<div class="rule"></div>',
+    navigation.push('<div class="rule"></div>',
       navItem('信息','Info','info',section), navItem('保存','Save','save',section,'save'),
       navItem('另存为','SaveAll','saveAs',section), navItem('打印','Printer','print',section),
       navItem('导出','ArrowUpFromLine','export',section), navItem('关闭','FolderClosed','close',section,'closeDocument'));
   }
   const screens = { home: homePanel, new: newPanel, open: openPanel, info: infoPanel, saveAs: savePanel, print: renderPrintPanel,
-    share: sharePanel, export: exportPanel, account: accountPanel };
+    export: exportPanel, account: accountPanel };
   root.innerHTML = `<nav class="backstage-nav${filed ? ' filed' : ''}" aria-label="文件"><div>
     ${filed ? navItem('返回','CircleArrowLeft','return',section,'returnEditor') : ''}${navigation.join('')}</div>
     <div><div class="rule"></div>${navItem('帐户','UserRound','account',section)}${navItem('选项','ListChecks','options',section,'options')}</div>

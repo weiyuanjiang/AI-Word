@@ -17,7 +17,8 @@ body.dark {
 
 .office-icon {
   --office-image-size: 16px;
-  background-image: var(--office-atlas, url('../public/word-ribbon-small.png'));
+  /* @brief 依据屏幕密度选择对应的图集，切片坐标始终以逻辑像素计。 */
+  background-image: var(--office-atlas, image-set(url('../public/word-ribbon-small.png') 1x, url('../public/word-ribbon-large.png') 2x));
   background-repeat: no-repeat;
   background-size: calc(var(--office-image-size) * 16) auto;
   background-position: calc(var(--office-image-column) * var(--office-image-size) * -1) calc(var(--office-image-row) * var(--office-image-size) * -1);
@@ -29,6 +30,8 @@ body.dark {
   background-image: var(--office-atlas, url('../public/word-ribbon-large.png'));
 }
 .office-icon[data-office-art='modern'] { --office-atlas: url('/word-ribbon-modern.png'); }
+/* @brief 小号图标使用完整的 16 像素视图框，以免切掉图集边缘。 */
+.r-tool > .office-icon:not(.chevron), .r-tool > .office-vector:not(.chevron) { flex-shrink: 0; }
 body.dark .office-icon { filter: invert(.88) hue-rotate(180deg); }
 button:disabled > .office-icon[data-office-art='modern'] { filter: grayscale(1); }
 body.dark button:disabled > .office-icon[data-office-art='modern'] { filter: grayscale(1) invert(.88); }
@@ -48,6 +51,82 @@ body.dark .office-vector {
 }
 button:disabled > .office-vector { filter: grayscale(1); }
 .r-tool.large > .office-vector:not(.chevron) { width: 32px; height: 32px; }
+.r-split-large .split-main > .office-vector { width: 32px; height: 32px; }
+
+/** @brief 折叠的开始选项卡按钮保留清晰图标和原生下拉位置。 */
+.style-collapsed > .r-tool.large,.edit-collapsed > .r-tool.large {
+  min-width:42px; height:68px; padding:0 4px; gap:2px;
+}
+.style-collapsed > .r-tool.large > .icon,.edit-collapsed > .r-tool.large > .icon { margin-bottom:0; }
+.r-proof .tool-label { width:31px; text-wrap:balance; }
+
+/** @brief 折叠编辑浮层保留查找的独立箭头以及组选项名称。 */
+.popup[data-popup='editing'] { width:96px; min-width:96px; padding:1px; border:1px solid var(--word-control-edge); border-radius:3px; }
+.word-edit-dropdown-row { display:flex; min-width:0; align-items:stretch; }
+.popup[data-popup='editing'] .menu-item { min-height:26px; padding:2px 5px; gap:5px; border-radius:0; font-size:12px; }
+.word-edit-dropdown-row > .menu-item:first-child { flex:1; }
+.word-edit-dropdown-row > .word-edit-dropdown-arrow { flex:0 0 23px; width:23px; justify-content:center; padding:0; }
+.word-edit-dropdown-arrow svg { width:9px; height:9px; }
+.word-edit-dropdown-name { padding:1px 0; text-align:center; font-size:11px; }
+
+/** @brief 样式预览图例及其应用命令采用同一个紧凑浮层。 */
+.popup[data-popup='styles'] { width:min(452px,calc(100vw - 14px)); padding:0; border:1px solid var(--word-control-edge); border-radius:3px; }
+.word-quick-style-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:2px; }
+.word-quick-style-grid .style-card {
+  min-width:0; min-height:56px; padding:0 2px; border:1px solid transparent; border-radius:0;
+}
+.word-quick-style-grid .style-card span { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:14px; }
+.word-quick-style-grid .style-card:is(:hover,[aria-pressed='true']) { border-color:var(--word-control-light-edge); }
+.word-quick-style-grid .style-card.style-h1 span { font-size:30px; color:#0e445d; }
+.word-quick-style-grid .style-card.style-h2 span { font-size:27px; color:#0e445d; }
+.word-quick-style-grid .style-card.style-title span { font-size:36px; }
+.word-quick-style-grid .style-card.style-subtitle span { font-size:18px; color:var(--muted); }
+.word-quick-style-grid .style-card.style-intenseQuote span { border-top:1px solid currentColor; padding:2px 9px 0; }
+.word-quick-style-commands { border-top:1px solid var(--line); padding:3px 3px 10px; }
+.word-quick-style-commands .menu-item { min-height:28px; font-size:12px; }
+
+/** @brief 样式图库与文档正文采用一致的字符效果。 */
+:is(.style-subtleEmphasis,.style-emphasis,.style-intenseEmphasis,.style-quote,.style-intenseQuote,.style-bookTitle) span,
+.document [data-word-run-style='SubtleEmphasis'],.document [data-word-run-style='Emphasis'],
+.document [data-word-run-style='IntenseEmphasis'],.document [data-word-run-style='BookTitle'] { font-style:italic; }
+:is(.style-strong,.style-intenseReference,.style-bookTitle) span,
+.document [data-word-run-style='Strong'],.document [data-word-run-style='IntenseReference'],
+.document [data-word-run-style='BookTitle'] { font-weight:700; }
+:is(.style-subtleEmphasis,.style-subtleReference) span,
+.document [data-word-run-style='SubtleEmphasis'],.document [data-word-run-style='SubtleReference'] { color:#595959; }
+:is(.style-intenseEmphasis,.style-intenseQuote,.style-intenseReference) span,
+.document [data-word-run-style='IntenseEmphasis'],.document [data-word-run-style='IntenseReference'],
+.document [data-word-style='IntenseQuote'] { color:#0e445d; }
+.document [data-word-style='IntenseQuote'] { margin:15pt 36pt; border-block-start:1px solid currentColor; text-align:center; font-style:italic; }
+.document [data-word-style='ListParagraph'] { margin-inline-start:36pt; }
+.selecting-objects .document { cursor:default; }
+
+/** @brief 标题栏菜单的勾选列、行高和文件名称输入区域。 */
+.popup:is([data-popup='quick'],[data-popup='undoHistory'],[data-popup='ribbonDisplay'],[data-popup='quickTouch'],[data-popup='documentTitle']) {
+  padding:0; border-color:var(--word-control-edge); border-radius:3px;
+}
+.popup[data-popup='quick'] { width:186px; }
+.popup[data-popup='quick'] .popup-title { padding:6px 12px 5px; font-size:12px; }
+.popup[data-popup='quick'] .menu-item {
+  display:grid; grid-template-columns:20px minmax(0,1fr); gap:4px; min-height:28px;
+  padding:1px 7px 1px 10px; border-radius:0; white-space:nowrap;
+}
+.popup[data-popup='quick'] .menu-item[aria-pressed='true']:not(:hover) { background:transparent; }
+.popup[data-popup='quick'] .menu-item .menu-check,.popup[data-popup='quick'] .menu-glyph { grid-area:1 / 1; }
+.popup[data-popup='quick'] .menu-check { width:13px; height:13px; margin:0; }
+.popup[data-popup='quick'] .menu-item > span:nth-child(2) { grid-column:2; }
+.popup[data-popup='quick'] .popup-separator { margin:0; }
+.word-title-form { display:grid; gap:7px; padding:12px; width:min(315px,calc(100vw - 18px)); }
+.word-title-form input { height:27px; padding:3px 5px; background:var(--ribbon); border:1px solid var(--word-control-light-edge); border-radius:2px; }
+.word-title-form button { display:flex; align-items:center; gap:6px; padding:3px; min-height:24px; text-align:left; }
+.word-title-form button span { min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+
+/** @brief 触摸模式放宽命令之间的间距并放大点击区域。 */
+.word-touch-mode .ribbon { height:123px; }
+.word-touch-mode .group-content { min-height:96px; gap:5px; }
+.word-touch-mode .r-tool.large { height:91px; min-width:49px; }
+.word-touch-mode .r-tool.small,.word-touch-mode .r-tool.small-text { min-height:29px; }
+.word-touch-mode .r-row { min-height:30px; gap:4px; }
 
 .r-tool:not(:disabled):hover, .menu-item:not(:disabled):hover, .title-button:not(:disabled):hover,
 .group-launch:not(:disabled):hover, .style-card:not(:disabled):hover { background-color: var(--word-control-hover); }
@@ -87,6 +166,9 @@ button:disabled > .office-vector { filter: grayscale(1); }
   outline-offset: -1px;
 }
 .r-tool .chevron { margin-left: 3px; }
+/** @brief 用右向箭头标识可以在侧面展开的菜单行。 */
+.menu-item .menu-submenu-arrow { width: 9px; height: 9px; flex: 0 0 9px; margin-left: auto; }
+.popup-flyout { z-index: 6; border-radius: 3px; padding: 2px; }
 
 .r-split { display: inline-flex; flex-shrink: 0; border-radius: 4px; }
 .r-split .split-main, .r-split .split-arrow { position: relative; }
@@ -129,21 +211,296 @@ button:disabled > .office-vector { filter: grayscale(1); }
   clip-path: polygon(0 0,85% 0,85% 13%,13% 13%,13% 85%,0 85%,0 0,35% 27%,48% 27%,94% 74%,94% 43%,100% 43%,100% 100%,42% 100%,42% 88%,79% 88%,35% 42%);
 }
 .group-launch { display: grid; place-items: center; width: 15px; }
-.r-clipboard { padding-left: 9px; padding-right: 4px; }
-.r-font .group-content, .r-paragraph .group-content { align-items: center; }
-.r-font .r-column, .r-paragraph .r-column { gap: 7px; }
-.r-font .r-select.font-family { width: 129px; }
-.r-font .r-select.font-size { width: 46px; }
-.r-font .r-select:hover { background-color: var(--word-control-hover); }
-.r-font .r-select:focus { border-color: var(--word-control-edge); }
-.r-font .r-row:nth-child(2) .r-tool:not(.split-arrow) { min-width: 24px; }
+.r-clipboard { padding-left: 9px; padding-right: 7px; }
+/** @brief 布置开始选项卡中每行高 24 像素的字体与段落命令。 */
+.r-font { width: 289px; padding-inline: 8px 5px; }
+.r-paragraph { width: 196px; padding-inline: 7px; }
+:is(.r-font,.r-paragraph) .r-column { gap: 2px; }
+:is(.r-font,.r-paragraph) .r-row { gap: 2px; }
+.r-font .r-row:first-child, .r-font .r-row:last-child { gap: 3px; }
+.r-font .r-row:last-child :is(.r-tool.small:has(.chevron),.r-split-small) { min-width: 39px; }
+:is(.r-font,.r-paragraph) .r-tool.small { min-width: 24px; }
+.r-paragraph .r-tool.small:has(.chevron) { min-width: 35px; }
+.r-paragraph .r-row-separator { height: 16px; width: 1px; background-color: var(--line); margin: 0 2px 0 1px; }
+
+/** @brief 呈现可直接输入的字体和字号组合框，以及对应的列表。 */
+.r-font-picker {
+  display: inline-flex;
+  height: 23px;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--word-control-light-edge);
+  border-radius: 3px;
+  background: var(--panel);
+}
+.r-font-picker.font-family { width: 172px; }
+.r-font-picker.font-size { width: 46px; }
+.r-font-picker:is(:hover,:focus-within,:has(button[aria-expanded='true'])) { border-color: var(--word-control-edge); }
+.r-font-picker input {
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  outline: none;
+  padding: 1px 4px;
+  font-size: 12px;
+}
+.r-font-picker button { flex: 0 0 14px; display: grid; place-items: center; padding: 0; border-left: 1px solid transparent; }
+.r-font-picker button:is(:hover,:focus-visible,[aria-expanded='true']) { border-left-color: var(--word-control-light-edge); background: var(--word-control-hover); }
+.r-font-picker button[aria-expanded='true'] { background: var(--word-control-open); }
+.r-font-picker button .chevron { width: 8px; height: 8px; }
+/** @brief 浮动工具栏和功能说明共用紧凑的 Office 浅色边框。 */
+.word-mini-toolbar,.word-screen-tip {
+  position: fixed;
+  z-index: 4;
+  border: 1px solid var(--word-control-light-edge);
+  border-radius: 3px;
+  background: var(--ribbon);
+  box-shadow: 0 5px 12px #0003;
+  padding: 4px;
+}
+.word-mini-toolbar .font-family { width: 130px; }
+.word-mini-toolbar .r-column { gap: 3px; }
+.word-screen-tip {
+  z-index: 9;
+  display: grid;
+  gap: 5px;
+  max-width: 265px;
+  padding: 8px 10px;
+  font-size: 12px;
+  pointer-events: none;
+}
+.title-search.collapsed-search:not(:focus-within) { width: 32px; justify-content: center; padding: 0; cursor: pointer; }
+.title-search.collapsed-search:not(:focus-within) input { position: absolute; inset: 0; cursor: pointer; opacity: 0; }
+.popup:is([data-popup='fontFamilies'],[data-popup='fontSizes']) { min-width: 0; padding: 1px; border-radius: 3px; }
+.popup[data-popup='fontFamilies'] { width: 300px; }
+.popup[data-popup='fontSizes'] { width: 66px; }
+.popup[data-popup='fontFamilies'] .popup-title { padding: 4px 8px; border-block: 1px solid var(--line); font-size: 12px; }
+:is(.word-font-option,.word-size-option) {
+  display: flex;
+  width: 100%;
+  min-height: 20px;
+  align-items: center;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  text-align: left;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.word-font-option { gap: 4px; min-height: 25px; padding-left: 8px; font-size: 15px; }
+.word-font-option small { font-size: 11px; }
+:is(.word-font-option,.word-size-option)[aria-selected='true'] { border-color: var(--word-control-light-edge); background: var(--word-control-selected); }
+:is(.word-font-option,.word-size-option):is(:hover,:focus-visible) { outline: 0; border-color: var(--word-control-edge); background: var(--word-control-open); }
 .style-gallery { gap: 0; padding-top: 7px; }
 .style-card { min-height: 57px; min-width: 87px; border-color: var(--line); }
 .style-card + .style-card { margin-left: -1px; }
 
 .word-paste-caption { padding: 3px 4px 4px; font-weight: 600; }
+/** @brief 在下划线菜单中直观展示每一种线型。 */
+.popup[data-popup='underlineStyles'] { width: 174px; padding: 2px; border-radius: 3px; }
+.word-underline-choices { display:grid; }
+.word-underline-choices button { display:flex; align-items:center; min-height:25px; padding:1px 8px; border:1px solid transparent; border-radius:2px; text-align:left; font-size:12px; }
+.word-underline-choices button:is(:hover,[aria-pressed='true']) { border-color:var(--word-control-light-edge); background:var(--word-control-hover); }
+.word-underline-choices svg { width:100%; height:10px; }
+.popup[data-popup='underlineStyles'] .menu-item { min-height: 27px; font-size: 12px; }
+/** @brief 复现文字效果的五列预设与多种变体的字体预览。 */
+.popup[data-popup='textEffects'] { width: 282px; padding: 0; border-radius: 3px; }
+.popup[data-popup='textEffects'] .menu-item { min-height: 28px; font-size: 12px; padding-inline: 6px 8px; }
+.word-text-effect-gallery { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 0; padding: 2px; }
+.word-text-effect-tile {
+  min-width: 0;
+  height: 57px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 1px;
+  font: 38px/1 Calibri,DengXian,'Segoe UI',sans-serif;
+}
+.word-text-effect-tile:is(:hover,:focus-visible) { background: var(--word-control-open); border-color: #6c91b8; outline: 0; }
+.word-text-effect-variants { grid-template-columns: repeat(3,1fr); }
+/** @brief 布局图库使用原生大小的纸张缩略图和滚动规格列表。 */
+.popup[data-popup='margins'] { width: 315px; padding: 0; border-radius: 3px; }
+.popup[data-popup='orientation'] { width: 135px; padding: 1px; border-radius: 3px; min-width: 0; }
+.popup[data-popup='size'] { display: flex; flex-direction: column; width: 238px; padding: 0; border-radius: 3px; overflow: hidden; }
+.word-paper-list { min-height: 0; overflow-y: auto; scrollbar-color: #777 var(--chrome); }
+.word-paper-icon { display: block; width: 56px; height: 50px; flex: 0 0 56px; }
+:is(.word-margin-option,.word-paper-option,.word-paper-orientation) {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  text-align: left;
+  border: 1px solid transparent;
+  padding: 0 7px;
+  font-size: 12px;
+}
+:is(.word-margin-option,.word-paper-option,.word-paper-orientation)[aria-pressed='true'] { background: var(--word-control-selected); }
+:is(.word-margin-option,.word-paper-option,.word-paper-orientation):is(:hover,:focus-visible) { background: var(--word-control-open); border-color: var(--word-control-light-edge); outline: none; }
+.word-margin-option { gap: 8px; min-height: 90px; }
+.word-margin-custom { min-height:64px; border-top:1px solid var(--line); }
+.popup[data-popup='margins'] > .menu-item { min-height:29px; border-top:1px solid var(--line); }
+.word-margin-figures { display: grid; grid-template-columns: 42px 65px 42px 65px; gap: 3px 5px; margin-top: 4px; }
+.word-paper-option { gap: 5px; height: 48px; padding-inline: 3px 6px; }
+.word-paper-option :is(strong,small) { display: block; }
+.word-paper-option small { font-size: 12px; margin-top: 3px; }
+.word-paper-option .word-paper-icon { width: 47px; height: 41px; flex-basis: 47px; }
+.word-paper-orientation { gap: 4px; height: 51px; }
+.popup[data-popup='size'] > .menu-item { flex: 0 0 29px; border-top: 1px solid var(--line); font-size: 12px; }
+/** @brief 纸张缩略图菜单使用固定栏宽和原生的选中行位置。 */
+.popup:is([data-popup='columns'],[data-popup='writingDirection'],[data-popup='breaks'],[data-popup='lineNumbers'],[data-popup='hyphenation']) {
+  min-width:0; padding:0; border-radius:3px; font-size:12px;
+}
+.popup[data-popup='columns'] { width:111px; }
+.popup[data-popup='writingDirection'] { width:201px; }
+.popup[data-popup='breaks'] { width:243px; }
+.popup[data-popup='lineNumbers'] { width:173px; }
+.popup[data-popup='hyphenation'] { width:136px; }
+.word-layout-tile {
+  display:flex; align-items:center; gap:8px; width:100%; height:48px; padding:3px 8px; border:1px solid transparent;
+  font-size:12px; white-space:nowrap; text-align:left;
+}
+.word-layout-tile[aria-pressed='true'] { background:var(--word-control-selected); }
+.word-layout-tile:is(:hover,:focus-visible):not(:disabled) { background:var(--word-control-open); border-color:var(--word-control-light-edge); outline:0; }
+.word-layout-tile-icon { display:grid; place-items:center; width:40px; height:40px; flex:0 0 40px; background:var(--panel); }
+.word-layout-tile-icon svg { display:block; width:32px; height:24px; }
+.word-layout-tile-icon svg text { font:10px 'Segoe UI','Microsoft YaHei',sans-serif; fill:currentColor; }
+.popup[data-popup='writingDirection'] .word-layout-tile { height:64px; }
+.popup[data-popup='writingDirection'] .word-layout-tile-icon { width:55px; flex-basis:55px; height:56px; }
+.popup[data-popup='writingDirection'] .word-layout-tile-icon svg { width:46px; height:34px; }
+.popup[data-popup='breaks'] .word-layout-tile { height:64px; gap:15px; white-space:normal; }
+.popup[data-popup='breaks'] .word-layout-tile-icon { width:48px; flex-basis:48px; height:52px; }
+.popup[data-popup='breaks'] .word-layout-tile-icon svg { width:40px; height:45px; }
+.word-layout-menu-heading { height:27px; padding:5px 12px; border-bottom:1px solid var(--line); font-weight:600; }
+.popup[data-popup='breaks'] section + section { border-top:1px solid var(--line); }
+.word-layout-break-description { display:grid; gap:2px; line-height:1.22; }
+.word-layout-break-description small { font-size:12px; overflow-wrap:anywhere; }
+.popup:is([data-popup='columns'],[data-popup='writingDirection'],[data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item { min-height:29px; font-size:12px; }
+.popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item { background:transparent; position:relative; }
+.popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item:is(:hover,:focus-visible) { background:var(--word-control-open); }
+.popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-check { position:absolute; inset-inline-start:10px; width:14px; }
+.popup:is([data-popup='columns'],[data-popup='writingDirection'],[data-popup='lineNumbers'],[data-popup='hyphenation']) .popup-separator { margin:0; }
+/** @brief 对齐插入选项卡的分组宽度和布局选项卡的带单位输入框。 */
+.r-insert-pages { min-width: 87px; padding-left: 9px; }
+.r-insert-table { padding-inline: 6px; }
+.r-insert-text .r-tool.small { justify-content: flex-start; min-width: 26px; }
+.r-layout-paragraph .group-content { gap: 3px; }
+.r-layout-label { height: 24px; padding: 3px 2px 0; font-size: 12px; }
+.r-number { gap: 2px; height: 25px; font-size: 12px; }
+.r-number-value { display: inline-flex; position: relative; }
+.r-number-value input {
+  width: 80px;
+  height: 23px;
+  border-radius: 2px;
+  border: 1px solid var(--word-control-light-edge);
+  padding: 1px 4px;
+  background: var(--panel);
+}
+.r-number-value input::-webkit-inner-spin-button { opacity: 1; }
+.r-number-unit { position: absolute; top: 3px; left: calc(6px + var(--r-number-text)); pointer-events: none; }
+.r-number-value input:focus + .r-number-unit { visibility: hidden; }
+/** @brief 使用本机 Word 的六列项目符号和三列编号图库布局。 */
+.popup[data-popup='bulletStyles'], .popup[data-popup='numberingStyles'], .popup[data-popup='lists'] { border-radius:3px; padding:3px; }
+.popup[data-popup='bulletStyles'] { width:308px; min-width:308px; padding:0; border-color:#656565; }
+.popup[data-popup='numberingStyles'] { min-width: 270px; }
+.popup[data-popup='lists'] { min-width: 270px; }
+.popup[data-popup='shade'] { min-width: 280px; border-radius:3px; padding:3px; }
+.popup[data-popup='shade'] .color-grid { grid-template-columns:repeat(10, 23px); gap:2px; padding:4px; }
+.popup[data-popup='shade'] .color-cell { width:23px; height:22px; }
+.popup[data-popup='shade'] .color-cell:disabled { opacity:.24; }
+.word-contrast-filter { display:flex; justify-content:flex-end; align-items:center; gap:6px; min-height:30px; padding:3px 6px; border-bottom:1px solid var(--line); font-size:12px; }
+.popup:is([data-popup='bulletStyles'],[data-popup='numberingStyles']) .popup-title { padding:4px 8px 6px; font-size:12px; }
+.popup[data-popup='bulletStyles'] .popup-title { padding:6px 11px 5px; min-height:28px; }
+.word-bullet-gallery { display:grid; grid-template-columns:repeat(6,40px); gap:8px; padding:4px 4px 12px; }
+.word-bullet-card, .word-number-card { display:grid; place-items:center; border:1px solid #c8c8c8; border-radius:0; background:var(--panel); }
+.word-bullet-card { width:40px; height:40px; font:21px 'Segoe UI Symbol', sans-serif; }
+.word-bullet-card:first-child { font:12px 'Microsoft YaHei', sans-serif; }
+.word-bullet-card img { width:16px; height:16px; object-fit:contain; }
+.word-bullet-card svg { width:26px; height:26px; color:var(--ink); }
+.popup[data-popup='bulletStyles'] .menu-item { min-height:29px; border-radius:0; padding:4px 10px; }
+.popup[data-popup='bulletStyles'] .popup-separator { margin:0; }
+.popup[data-popup='bulletStyles'] .word-bullet-card.active:not(:hover) { outline:1px solid #6e6e6e; outline-offset:2px; border-color:#b4b4b4; background:var(--panel); }
+.word-number-gallery { display:grid; grid-template-columns:repeat(3, 77px); gap:5px; padding:2px 2px 7px; }
+.word-number-card { width:77px; height:77px; font:12px 'Microsoft YaHei', sans-serif; }
+.word-number-sample { display:flex; flex-direction:column; gap:4px; width:90%; }
+.word-number-sample > span { display:flex; align-items:center; gap:3px; text-align:left; }
+.word-number-sample b { min-width:21px; font:10px DengXian, sans-serif; }
+.word-number-sample i { flex:1; height:1px; background:#8e8e8e; }
+:is(.word-bullet-card,.word-number-card):is(:hover,.active) { border-color:#487fc1; background:var(--word-control-hover); }
 .word-paste-choices { display: flex; padding: 0 2px; }
 .word-paste-choices button { width: 26px; height: 27px; border: 1px solid transparent; border-radius: 2px; }
 .word-paste-choices button:not(:disabled):hover { border-color: var(--word-control-light-edge); }
 .popup[data-popup='paste'] { min-width: 160px; border-color: var(--word-control-edge); border-radius: 3px; padding: 3px; }
 .popup[data-popup='paste'] .menu-item { min-height: 27px; }
+
+/** @brief 文档格式功能组中的主题缩略图与样式集缩略图。 */
+.word-style-set-strip {
+  display:flex; align-self:flex-start; margin-top:6px; height:60px;
+  width:clamp(96px,calc(100vw - 590px),1106px); border:1px solid var(--word-control-light-edge); border-radius:3px;
+}
+.word-style-set-strip [data-word-style-strip] { display:flex; overflow:hidden; }
+.word-style-set-step { display:flex; flex-direction:column; flex:0 0 23px; border-left:1px solid var(--line); }
+.word-style-set-step button { flex:1; padding:0; min-height:0; border-radius:0; }
+.word-style-set-step button + button { border-top:1px solid var(--line); }
+.word-style-set-step svg { width:9px; height:9px; }
+.word-style-set-tile { display:flex; flex-direction:column; padding:2px; align-items:stretch; width:72px; flex:none; border:1px solid transparent; border-radius:0; }
+.word-style-set-tile:is(:hover,[aria-pressed="true"]), .word-theme-menu button:is(:hover,[aria-pressed="true"]) { background:var(--word-control-selected); border-color:var(--word-control-edge); }
+.style-set-sample { display:block; width:100%; height:53px; overflow:hidden; background:#fff; color:#222; padding:2px 1px; }
+.style-set-page { display:block; width:100%; zoom:.23; font-family:'DengXian','Microsoft YaHei',sans-serif; }
+.style-set-page > span { display:block; }
+.style-set-title { line-height:1.04; min-height:35px; }
+.style-set-heading { line-height:1.08; min-height:20px; }
+.style-set-body { font-size:11pt; line-height:1.12; }
+.popup[data-popup="wordStyleSets"] {
+  width:min(max(305px,var(--word-popup-anchor-width)),calc(100vw - 13px)); max-width:none;
+}
+.word-style-set-menu { display:grid; grid-template-columns:repeat(auto-fill,72px); padding:1px 2px 6px; }
+.word-style-set-menu .word-style-set-tile { min-height:58px; }
+.word-design-menu .menu-heading { padding:5px 9px; margin:0 -1px 3px; font-weight:600; border-bottom:1px solid var(--line); }
+.popup:is([data-popup="wordStyleSets"],[data-popup="themes"],[data-popup="documentSpacing"],
+  [data-popup="themeColors"],[data-popup="themeFonts"],[data-popup="themeEffects"]) {
+  padding:0; border-radius:3px; border-color:var(--word-control-edge);
+}
+.word-design-menu-commands { border-top:1px solid var(--line); padding:2px 0 5px; }
+.word-design-menu-commands .menu-item { border-radius:0; min-height:28px; padding-left:10px; }
+.popup[data-popup="themes"] { width:308px; max-width:calc(100vw - 12px); }
+.word-theme-menu-scroll { max-height:min(396px,calc(85vh - 102px)); overflow:auto; }
+.word-theme-menu { display:grid; grid-template-columns:repeat(4,72px); padding:1px 1px 4px; }
+.word-theme-menu button { display:grid; gap:1px; height:72px; border:1px solid transparent; border-radius:0; padding:3px 2px; text-align:center; overflow:hidden; }
+.word-theme-menu button > span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.word-theme-sample {
+  display:flex; align-items:end; gap:1px; width:64px; height:48px; padding:0 0 11px 5px;
+  background:url('../public/word-theme-gallery.png') no-repeat;
+  background-size:512px 144px; background-position:calc(-64px * var(--word-theme-x)) calc(-48px * var(--word-theme-y));
+  color:var(--word-theme-text); font-size:13px; line-height:1;
+}
+.word-theme-swatches { display:flex; width:102px; flex:none; }
+.word-theme-swatches i { flex:1; height:12px; }
+.word-theme-fonts { display:flex; align-items:end; padding:4px; width:43px; height:45px; flex:none; background:var(--panel); border:1px solid var(--line); }
+.word-theme-fonts span:first-child { font-size:13px; }
+.word-theme-fonts span:last-child { font-size:9px; }
+.popup[data-popup='themeColors'] { width:261px; }
+.popup[data-popup='themeFonts'] { width:238px; }
+.popup[data-popup='themeEffects'] { width:308px; }
+.word-design-options { max-height:min(539px,calc(100vh - 215px)); overflow-y:auto; scrollbar-color:#7a7a7a var(--chrome); }
+.word-design-options .menu-item { min-height:24px; border-radius:0; gap:11px; border:1px solid transparent; padding:0 8px; font-size:12px; }
+.word-design-options .menu-item[aria-pressed='true'] { background:var(--word-control-selected); }
+.word-design-options .menu-item:is(:hover,:focus-visible) { background:var(--word-control-open); border-color:var(--word-control-light-edge); }
+.popup[data-popup='themeFonts'] .menu-item:not(.word-design-menu-commands .menu-item) { min-height:60px; gap:19px; padding:6px; }
+.popup[data-popup='themeFonts'] .menu-item > span:last-child { min-width:0; }
+.popup[data-popup='themeFonts'] .menu-item > span:last-child > :is(strong,span) {
+  display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:15px;
+}
+.word-theme-effects-grid { display:grid; grid-template-columns:repeat(4,72px); padding:0 1px 10px; }
+.word-theme-effect-tile { display:grid; justify-items:center; gap:1px; min-width:0; height:72px; padding:2px; overflow:hidden; border:1px solid transparent; border-radius:1px; }
+.word-theme-effect-tile[aria-pressed='true'] { background:var(--word-control-selected); }
+.word-theme-effect-tile:is(:hover,:focus-visible) { background:var(--word-control-open); border-color:var(--word-control-light-edge); outline:0; }
+.word-theme-effect-tile > span:last-child { width:100%; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-size:12px; text-align:center; }
+.word-theme-effect-image { width:64px; height:49px; border:1px solid var(--line); background:white; }
+.word-theme-effect-image svg { display:block; width:100%; height:100%; }
+.word-theme-effect-image svg[data-shadow='true'] .word-theme-effect-arrow { filter:drop-shadow(2px 2px 1px #0005); }
+.popup[data-popup="documentSpacing"] { width:170px; }
+.word-spacing-option { display:flex; align-items:center; gap:10px; padding:4px 10px; min-height:47px; width:100%; text-align:left; }
+.word-spacing-option[aria-pressed="true"] { background:var(--word-control-selected); }
+.word-spacing-icon { width:36px; height:36px; padding:2px; flex:none; }

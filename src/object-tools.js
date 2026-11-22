@@ -22,8 +22,9 @@ const horizontalAlignment=[['left','左对齐'],['center','居中'],['right','�
 const verticalAlignment=[['top','顶端对齐'],['center','居中'],['bottom','底端对齐'],['inside','内侧'],['outside','外侧']];
 const sideLabels={top:'上',right:'右',bottom:'下',left:'左'};
 const detachedGroups=new WeakMap();
-const objectKinds={image:'图片',wordTextBox:'文本框',wordGroup:'组合',wordSmartArt:'SmartArt',wordOle:'嵌入对象'};
-const objectIcons={image:'Image',wordTextBox:'TextCursorInput',wordGroup:'Group',wordSmartArt:'Workflow',wordOle:'SquareStack'};
+/// 三维模型在选择窗格中可独立选取和重新定位。
+const objectKinds={image:'图片',wordTextBox:'文本框',wordGroup:'组合',wordSmartArt:'SmartArt',wordOle:'嵌入对象',wordChart:'图表',wordModel3D:'3D 模型'};
+const objectIcons={image:'Image',wordTextBox:'TextCursorInput',wordGroup:'Group',wordSmartArt:'Workflow',wordOle:'SquareStack',wordChart:'ChartColumn',wordModel3D:'Box'};
 
 function getObjects(editor) {
   const entries=[];
@@ -47,7 +48,7 @@ function currentSelection(app, entries=getObjects(app.editor)) {
 }
 
 function groupingGeometry(editor,entries) {
-  if (entries.length<2||entries.some(({floating,node})=>!floating||node.attrs.hidden||node.type.name==='wordOle'
+  if (entries.length<2||entries.some(({floating,node})=>!floating||node.attrs.hidden||['wordOle','wordChart'].includes(node.type.name)
       ||(node.type.name==='image'&&/^data:image\/gif;/i.test(node.attrs.src||'')))) return null;
   const shapes=entries.map(entry=>({...entry,rect:objectGeometry(editor,entry.pos)}));
   const page=shapes[0].rect?.index;
@@ -99,11 +100,27 @@ function selectInPane(app,id,additive) {
   if (paneFocus) document.querySelector(`[data-object-select="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
 }
 
+/**
+ * @brief 将编辑器中的图形对象同步到当前对象选择。
+ * @param {object} app 当前文档窗口及编辑器。
+ * @param {MouseEvent} event 编辑区鼠标事件。
+ */
 export function selectObjectOnCanvas(app,event) {
   if (event.button!==0||!app.isEditable()||!app.editor?.view.dom.contains(event.target)) return;
   if (event.target.closest('[data-word-resize]')) return;
   const frame=event.target.closest('.word-object-frame');
   const id=frame?.closest('[data-object-id]')?.dataset.objectId;
+  /// 对象选择模式只接收图形，选择完成后恢复常规正文光标。
+  if (app.state.selectingObjects) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!id) return;
+    selectInPane(app,id,event.ctrlKey||event.shiftKey);
+    app.state.selectingObjects=false;
+    event.target.closest('#workspace')?.classList.remove('selecting-objects');
+    app.editor.view.focus();
+    return;
+  }
   if (!(event.ctrlKey||event.metaKey||event.shiftKey)) {
     if (event.detail===2&&id&&event.target.closest('.word-text-box')) {
       const editor=app.editor;

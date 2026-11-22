@@ -33,26 +33,44 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .word-icon { flex: 0 0 16px; width: 16px; height: 16px; background: center/contain no-repeat image-set(url('../public/word-mark-16.png') 1x, url('../public/word-mark-32.png') 2x); }
 
 .titlebar {
-  height: 47px; display: flex; align-items: center; gap: 12px; padding: 0 145px 0 15px;
-  background: var(--chrome); position: relative; isolation: isolate; -webkit-app-region: drag;
+  height:47px; display:flex; align-items:center; gap:13px; padding:0 146px 0 15px;
+  background:var(--chrome); position:relative; isolation:isolate; -webkit-app-region:drag;
 }
+/** @brief 使浅色标题栏与窗口两端的底色连续。 */
+body:not(.dark) .titlebar { background:linear-gradient(100deg,#eae5e5 0%,#e5e5e5 100%); }
 .titlebar button, .titlebar input, .title-search { -webkit-app-region: no-drag; }
-.quick-access, .titlebar-end { display: flex; align-items: center; gap: 3px; }
+.quick-access, .titlebar-end { display:flex; flex:none; align-items:center; gap:0; }
+/* @brief 自定义工具栏与受保护文档的窗口提示区域。 */
+.quick-access-below { display:flex; align-items:center; min-height:29px; padding:0 10px; background:var(--ribbon); border-bottom:1px solid var(--line); }
+.word-protected-view { display:flex; gap:11px; align-items:center; padding:5px 13px; color:#463300; background:#fff1c7; border-bottom:1px solid #efd57d; }
+.word-protected-view button { padding:2px 9px; border:1px solid #af964b; border-radius:2px; background:#fffaf0; }
 .titlebar-end { margin-left: auto; gap: 8px; }
-.title-button { display: grid; place-items: center; width: 27px; height: 26px; padding: 0; border-radius: 4px; color: var(--muted); }
-.title-menu { width: 17px; }
-.title-menu svg { width: 11px; }
+.title-button { display:grid; place-items:center; width:28px; height:26px; padding:0; border-radius:3px; color:var(--ink); }
+.title-menu { width:28px; }
+.title-menu svg { width:14px; }
+.quick-undo { display:flex; align-items:stretch; }
+.quick-undo > button:first-child { width:24px; }
+.quick-undo-dropdown { width:12px; }
+.quick-undo-dropdown .icon { width:7px; height:7px; }
 .save-icon { color: #a641a5; }
-.autosave { display: flex; align-items: center; gap: 4px; padding: 2px; white-space: nowrap; }
+.autosave { display:flex; align-items:center; gap:5px; height:26px; padding:2px; white-space:nowrap; }
 .autosave .switch { display: inline-flex; align-items: center; justify-content: flex-end; width: 42px; height: 19px; border: 1px solid #777; border-radius: 12px; padding: 0 4px; background: #fafafa; position: relative; font-size: 11px; }
 .switch::before { content: ''; position: absolute; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #616161; }
 .autosave[aria-pressed='true'] .switch { color: white; background: #185abd; border-color: #185abd; justify-content: flex-start; }
 .autosave[aria-pressed='true'] .switch::before { left: auto; right: 2px; background: #fff; }
-.doc-title { font: 13px 'Segoe UI', 'Microsoft YaHei UI', sans-serif; padding: 5px 6px; border-radius: 3px; max-width: 208px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.title-search { position: absolute; display: flex; gap: 8px; align-items: center; width: min(27%, 370px); height: 32px; left: 50.5%; transform: translateX(-50%); padding: 0 11px; border: 1px solid #d6d6d6; border-radius: 3px; box-shadow: 0 1px 2px #0001; background: var(--panel); color: var(--muted); }
+.doc-title {
+  display:flex; min-width:0; align-items:center; gap:6px; max-width:calc(min(320px,28vw));
+  font:13px 'Segoe UI','Microsoft YaHei UI',sans-serif; padding:4px 4px; border-radius:3px; white-space:nowrap;
+}
+.doc-title:disabled { opacity:1; }
+#doc-title-text { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#doc-title-state { flex:none; font-size:12px; color:var(--muted); }
+#doc-title-state::before { content:"•"; margin-inline-end:5px; }
+.title-search { position:absolute; display:flex; gap:10px; align-items:center; width:min(27%,368px); height:32px; left:50.5%; transform:translateX(-50%); padding:0 11px; border:1px solid #d1d0d0; border-radius:4px; box-shadow:0 1px 2px #0001; background:var(--panel); color:var(--muted); }
 .title-search input { border: 0; outline: 0; height: 100%; width: 100%; background: transparent; }
 .avatar { width: 26px; height: 26px; border-radius: 50%; background: #f4f6f9; color: #576477; padding: 3px; }
 .avatar svg { width: 20px; height: 20px; }
+.titlebar-end .avatar { width:24px; height:24px; }
 .startup .doc-title { margin-left: -2px; pointer-events: none; }
 .startup .titlebar-end { flex-direction: row-reverse; }
 
@@ -95,12 +113,7 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .blue { color: #1866a8; } .orange { color: #a55b15; } .purple { color: #8150a3; }
 .green { color: #257858; } .yellow { color: #9a7d00; } .red { color: #b51e37; }
 .r-select { background: var(--ribbon); border: 1px solid var(--border); border-radius: 3px; height: 24px; padding: 1px 2px; }
-.r-select.font-family { width: 179px; } .r-select.font-size { width: 50px; }
 .r-clipboard { padding-right: 9px; }
-.r-font .group-content { padding: 0 2px; }
-.r-font .r-row:nth-child(2) .r-tool { min-width: 26px; }
-.r-paragraph .r-tool { min-width: 24px; }
-.r-paragraph { min-width: 195px; }
 .ribbon-collapse { position: absolute; right: 2px; bottom: 3px; width: 21px; height: 20px; padding: 0; border-radius: 3px; }
 .ribbon-collapse svg { width: 13px; height: 13px; }
 .ribbon-collapsed .ribbon { display: none; }
@@ -157,6 +170,8 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .crop-mark { position: absolute; top: calc(var(--margin-top, 25.4mm) - 24px); width: 24px; height: 24px; border-bottom: 1px solid #bbb; pointer-events: none; }
 .crop-mark.top-left { left: calc(var(--margin-left, 31.8mm) - 24px); border-right: 1px solid #bbb; }
 .crop-mark.top-right { right: calc(var(--margin-right, 31.8mm) - 24px); border-left: 1px solid #bbb; }
+/** @brief 编辑器使用独立显示开关，打印使用打印选项。 */
+body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-object-frame { visibility:hidden; }
 .watermark { color: #0002; font: bold 64px 'Microsoft YaHei UI', sans-serif; position: absolute; pointer-events: none; z-index: -1; top: 44%; left: 50%; transform: translate(-50%, -50%) rotate(-36deg); max-width: 95%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ruler { position: relative; z-index: 2; margin: -9px 0 8px; height: 17px; display: flex; justify-content: space-between; padding-inline: var(--margin-left) var(--margin-right); border: 1px solid #b5b5b5; background: #fff repeating-linear-gradient(90deg, #a0a0a0 0 1px, transparent 1px 9.45px) bottom 0 left 0 / 100% 3px no-repeat; color: #555; font: 9px 'Segoe UI', sans-serif; }
 .page-header, .page-footer { position: absolute; left: var(--margin-left); right: var(--margin-right); white-space: pre-wrap; text-align: left; color: #606060; font: 10pt DengXian, 'Microsoft YaHei', sans-serif; padding: 2px 0; }
@@ -169,14 +184,48 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .canvas.draft-mode .crop-mark, .canvas.draft-mode .page-header, .canvas.draft-mode .page-footer { display: none; }
 .canvas.grid .page { background-image: linear-gradient(#a5b4bf28 1px, transparent 1px), linear-gradient(90deg, #a5b4bf28 1px, transparent 1px); background-size: 22px 22px; background-clip: content-box; }
 .canvas.page-flow .document { display: flex; flex-direction: column; }
-.canvas.page-segmented .page { background-image: repeating-linear-gradient(to bottom, var(--page-color) 0 calc(var(--paper-height) - 1px), #c8c8c8 calc(var(--paper-height) - 1px) var(--paper-height), var(--chrome) var(--paper-height) calc(var(--paper-height) + 15px), #c8c8c8 calc(var(--paper-height) + 15px) calc(var(--paper-height) + 16px)); background-size: auto; background-clip: border-box; }
+/* @brief 以显示中的纸高及页隙排列文档页面。 */
+.canvas.page-segmented .page {
+  --visible-paper:var(--visual-page-height,var(--paper-height));
+  --visible-gap:16px;
+  background-image:repeating-linear-gradient(to bottom,var(--page-color) 0 calc(var(--visible-paper) - 1px),#c8c8c8 calc(var(--visible-paper) - 1px) var(--visible-paper),
+    var(--chrome) var(--visible-paper) calc(var(--visible-paper) + var(--visible-gap) - 1px),#c8c8c8 calc(var(--visible-paper) + var(--visible-gap) - 1px) calc(var(--visible-paper) + var(--visible-gap)));
+  background-size:auto; background-clip:border-box;
+}
+.canvas.hide-page-space .page { --visible-gap:2px; min-height:var(--visual-page-height); padding-block:1.5mm; }
+.canvas.hide-page-space :is(.crop-mark,.page-header,.page-footer,.word-page-appearance) { visibility:hidden; }
+/* @brief 使用编辑器的连续正文布局处理横向分页，保留原有选择和编辑管线。 */
+.canvas.side-mode { overflow-x:auto; }
+.canvas.side-mode .sheet-wrap { margin-inline:0; }
+.canvas.side-mode .page { --side-gap:16px; background:transparent; border-color:transparent; }
+.canvas.side-mode .page::before {
+  content:""; position:absolute; z-index:-2; inset-block:0; left:-1px;
+  width:calc((var(--paper-width) + var(--side-gap)) * var(--side-page-count,1) - var(--side-gap)); pointer-events:none;
+  outline:1px solid #ccc; background:repeating-linear-gradient(90deg,var(--page-color) 0 calc(var(--paper-width) - 1px),
+    #c8c8c8 calc(var(--paper-width) - 1px) var(--paper-width),var(--chrome) var(--paper-width) calc(var(--paper-width) + 15px),
+    #c8c8c8 calc(var(--paper-width) + 15px) calc(var(--paper-width) + var(--side-gap)));
+}
+.canvas.side-mode .document {
+  column-count:1; column-fill:auto; column-gap:calc(var(--margin-left) + var(--margin-right) + var(--side-gap) + 2px);
+  height:calc(var(--paper-height) - var(--margin-top) - var(--margin-bottom) - 2px);
+}
+.canvas.side-mode .document [data-page-break]:not([data-page-break="continuousSection"]) { height:1px; margin:0; break-after:column; }
+.canvas.side-mode .document [data-page-break]::before { content:none; }
+.canvas.outline-mode .sheet-wrap { width:100%; }
+.canvas.outline-mode .page { width:100%; min-height:100%; padding:22px 34px; border:0; }
+.canvas.outline-mode :is(.crop-mark,.watermark,.page-header,.page-footer) { display:none; }
+.canvas.outline-mode .document h1 { margin-inline-start:0; }
+.canvas.outline-mode .document h2 { margin-inline-start:1.3em; }
+.canvas.outline-mode .document h3 { margin-inline-start:2.6em; }
+.canvas.outline-mode .document :is(h4,h5,h6,p) { margin-inline-start:3.9em; }
 .canvas.hyphens .document { hyphens: auto; }
 .focus-mode .titlebar, .focus-mode .tab-strip, .focus-mode .ribbon, .focus-mode .navigation, .focus-mode .side-pane { display: none !important; }
 .focus-mode #workspace { height: 100%; }
 
-.document { font: 10.5pt/1.15 DengXian, 'Microsoft YaHei', sans-serif; min-height: 1.4em; outline: none; user-select: text; text-align: justify; overflow-wrap: break-word; white-space: pre-wrap; tab-size: 4; column-count: var(--columns, 1); column-gap: 24px; }
+/** @brief 为新文档正文设置与当前 Word 一致的默认字号和排版。 */
+.document { font: 11pt/1.16 DengXian, 'Microsoft YaHei', sans-serif; min-height: 1.4em; outline: none; user-select: text; text-align: left; overflow-wrap: break-word; white-space: pre-wrap; tab-size: 4; column-count: var(--columns, 1); column-gap: 24px; }
 .document:focus-visible { outline: none; }
-.document p { margin: 0 0 6pt; min-height: 1.15em; }
+.document p { margin: 0 0 8pt; min-height: 1.16em; }
 .document h1, .document h2, .document h3, .document h4, .document h5, .document h6 { margin: 12pt 0 5pt; line-height: 1.2; color: var(--heading-color, #2f5496); }
 .document h1 { font-size: 20pt; } .document h2 { font-size: 16pt; } .document h3 { font-size: 14pt; }
 .document h4 { font-size: 12pt; } .document h5 { font-size: 11pt; } .document h6 { font-size: 10.5pt; }
@@ -188,6 +237,44 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .document ul, .document ol { padding-left: 2em; margin: 4pt 0 6pt; }
 .document ul ul, .document ol ol { margin-top: 0; }
 .document li > p { margin-bottom: 3pt; }
+/** @brief 保留 Word 项目符号自身的字体，不改变列表正文的字体。 */
+.document ul[data-bullet-font] > li::marker { font-family:var(--word-bullet-font); }
+/** @brief 按编号图库保留中文编号及右括号格式。 */
+.document ol[data-number-style='1-paren'] > li::marker { content:counter(list-item, decimal) ') '; }
+.document ol[data-number-style='a-paren'] > li::marker { content:counter(list-item, lower-alpha) ') '; }
+.document ol[data-number-style='chinese'] > li::marker { content:counter(list-item, cjk-ideographic) '、 '; }
+.document ol[data-number-style='chinese-paren'] > li::marker { content:'(' counter(list-item, cjk-ideographic) ') '; }
+/** @brief 展示多级编号的层次，嵌套列表沿用根列表的预设。 */
+.document ol[data-multilevel-style], .document ol[data-multilevel-style] ol { counter-reset:word-multilevel; list-style-type:none; }
+.document ol[data-multilevel-style] li { counter-increment:word-multilevel; }
+.document ol[data-multilevel-style='decimal'] li::marker { content:counters(word-multilevel, '.') ' '; }
+.document ol[data-multilevel-style='dotted'] li::marker { content:counters(word-multilevel, '.') '. '; }
+.document ol[data-multilevel-style='outline'] > li::marker { content:counter(word-multilevel, upper-roman) '. '; }
+.document ol[data-multilevel-style='outline'] ol > li::marker { content:counter(word-multilevel, upper-alpha) '. '; }
+.document ol[data-multilevel-style='outline'] ol ol > li::marker { content:counter(word-multilevel, decimal) '. '; }
+.document ol[data-multilevel-style='outline'] ol ol ol > li::marker { content:counter(word-multilevel, lower-alpha) '. '; }
+.document ol[data-multilevel-style='article'] > li::marker { content:'第 ' counter(word-multilevel, upper-roman) ' 条 '; }
+.document ol[data-multilevel-style='article'] { counter-reset:word-multilevel article-first; }
+.document ol[data-multilevel-style='article'] > li { counter-increment:word-multilevel article-first; }
+.document ol[data-multilevel-style='article'] ol { counter-reset:word-multilevel article-second; }
+.document ol[data-multilevel-style='article'] ol > li { counter-increment:word-multilevel article-second; }
+.document ol[data-multilevel-style='article'] ol > li::marker { content:'节 ' counter(article-first, upper-roman) '.' counter(article-second, decimal-leading-zero) ' '; }
+.document ol[data-multilevel-style='article'] ol ol > li::marker { content:counter(word-multilevel, lower-alpha) ') '; }
+/** @brief 在双行合一文字两侧显示选定的括号。 */
+.document [data-east-asian-brackets]:not([data-east-asian-brackets='none'])::before,
+.document [data-east-asian-brackets]:not([data-east-asian-brackets='none'])::after { position:absolute; top:0; font-size:1.8em; line-height:1; }
+.document [data-east-asian-brackets]::before { left:-0.5em; }
+.document [data-east-asian-brackets]::after { right:-0.5em; }
+.document [data-east-asian-brackets='round']::before { content:'('; }
+.document [data-east-asian-brackets='round']::after { content:')'; }
+.document [data-east-asian-brackets='square']::before { content:'['; }
+.document [data-east-asian-brackets='square']::after { content:']'; }
+.document [data-east-asian-brackets='angle']::before { content:'〈'; }
+.document [data-east-asian-brackets='angle']::after { content:'〉'; }
+.document [data-east-asian-brackets='curly']::before { content:'{'; }
+.document [data-east-asian-brackets='curly']::after { content:'}'; }
+/** @brief 将合并字符域预览为一个字号高度的双行文字。 */
+.document .word-merged-characters { display:inline-grid; grid-template-rows:1fr 1fr; align-content:center; vertical-align:middle; font-size:.55em; line-height:1; text-align:center; }
 .document a { color: #0563c1; text-decoration: underline; cursor: text; }
 .document img { display: inline-block; max-width: 100%; object-fit: contain; vertical-align: middle; }
 .document hr { border: 0; border-top: 1px solid #828282; margin: 10pt 0; }
@@ -205,9 +292,17 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .document .paginated-break { margin: 0; border: 0; background: transparent; }
 .show-marks .document .page-break::after { content: '················ 分页符 ················'; font-size: 10px; }
 .show-marks .document [data-page-break='column']::after { content: '················ 分栏符 ················'; }
-.show-marks .document p::after, .show-marks .document h1::after, .show-marks .document h2::after, .show-marks .document h3::after { content: ' ↵'; font: 9pt 'Segoe UI', sans-serif; color: #8b8b8b; position: absolute; pointer-events: none; }
-.show-marks .document p:has(> .ProseMirror-trailingBreak:only-child) { position: relative; }
-.show-marks .document p:has(> .ProseMirror-trailingBreak:only-child)::after { left: 0; top: 1px; }
+/** @brief 按单项设置显示段落标记，并保持标记不影响文字编辑。 */
+:is(.show-marks, .show-paragraph-marks) .document :is(p,h1,h2,h3,h4,h5,h6)::after { content: ' ↵'; font: 9pt 'Segoe UI', sans-serif; color: #8b8b8b; position: absolute; pointer-events: none; }
+:is(.show-marks, .show-paragraph-marks) .document p:has(> .ProseMirror-trailingBreak:only-child) { position: relative; }
+:is(.show-marks, .show-paragraph-marks) .document p:has(> .ProseMirror-trailingBreak:only-child)::after { left: 0; top: 1px; }
+/** @brief 在原有空格和制表符上绘制辅助标记，保留原文和选择范围。 */
+.document :is(.word-space-mark, .word-tab-mark) { position: relative; }
+.document :is(.word-space-mark, .word-tab-mark)::after { position: absolute; left: 50%; top: 0; transform: translateX(-50%); color: #8b8b8b; pointer-events: none; }
+.document .word-space-mark::after { content: '·'; }
+.document .word-tab-mark::after { content: '→'; }
+/** @brief 根据显示选项控制文字突出显示颜色。 */
+.hide-highlights .document mark { background-color: transparent !important; }
 .document .word-toc { padding: 8pt 13pt; margin: 8pt 0; border: 1px solid #d5d5d5; background: #f9fafb; }
 .word-toc button { display: block; text-align: left; width: 100%; font: inherit; padding: 3px 0; color: #205c9c; }
 .document [data-comment-id] { background: #e2eaff; border-bottom: 1px solid #7ea1dd; }
@@ -216,6 +311,9 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .document [data-kind='delete'] { color: #bd223c; text-decoration: line-through; }
 .review-final .document [data-kind='delete'], .review-original .document [data-kind='insert'] { display: none; }
 .review-final .document [data-kind='insert'], .review-original .document [data-kind='delete'] { color: inherit; text-decoration: none; }
+.review-simple .document :is(p,li,td,h1,h2,h3,h4):has([data-revision]) { box-shadow:-3px 0 0 #af262b; }
+.work-area.horizontal-review-pane { flex-wrap:wrap; }
+.work-area.horizontal-review-pane .side-pane { flex:1 1 100%; max-height:27%; min-height:112px; border-top:1px solid var(--line); }
 .document [data-footnote] { color: #1464b0; cursor: pointer; }
 .highlight-merge .document [data-merge-field] { background: #dedede; }
 .document .search-hit { background: #ffed70; }
@@ -311,9 +409,6 @@ svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
 .color-grid { display: grid; grid-template-columns: repeat(10, 19px); gap: 3px; padding: 6px; }
 .color-cell { width: 19px; height: 19px; border: 1px solid #0003; background: var(--swatch); padding: 0; }
 .color-cell:hover:not(:disabled) { background: var(--swatch); outline: 2px solid var(--accent); }
-.table-grid { display: grid; grid-template-columns: repeat(10, 19px); gap: 3px; padding: 7px; }
-.table-grid button { width: 19px; height: 19px; padding: 0; border: 1px solid #858585; }
-.table-grid button.grid-selected { background: #dae9fa; border-color: #185abd; }
 .symbol-grid { display: grid; grid-template-columns: repeat(7, 30px); gap: 2px; padding: 5px; }
 .symbol-grid button { border: 1px solid var(--line); height: 29px; font: 17px 'Segoe UI Symbol', serif; }
 
@@ -358,15 +453,14 @@ body.dark .template-card:first-child, body.dark .status-bar button.selected { ba
 body.dark .recent-tabs button:not(.current), body.dark .recent-search { background: var(--ribbon); }
 
 @media (max-width: 1350px) {
-  .style-gallery .style-card:nth-child(5) { display: none; }
+  .style-gallery { display: none; }
+  .style-collapsed { display: flex; }
   .edit-full { display: none; }
   .edit-collapsed { display: flex; }
   .expanded-stack { display: none; }
   .compact-stack { display: flex; }
 }
 @media (max-width: 1160px) {
-  .style-gallery { display: none; }
-  .style-collapsed { display: flex; }
   .title-search { left: 50.7%; }
 }
 @media (max-width: 1020px) {

@@ -1,5 +1,6 @@
 import { paragraph } from './model.js';
 import { attr, child, children, esc, float, nativeElement, nativeXml, val, w } from './word-xml.js';
+import { bulletPresets, findNumberingPreset, multilevelPresets, numberingPresets } from './list-presets.js';
 
 const listType = { upperRoman: 'I', lowerRoman: 'i', upperLetter: 'A', lowerLetter: 'a' };
 const abstractTypes = new Set(['singleLevel', 'multilevel', 'hybridMultilevel']);
@@ -14,11 +15,10 @@ function levelSnapshot(node, level) {
   const snapshot = nativeElement(node);
   if (!snapshot) return null;
   snapshot.attributes.ilvl = level;
-  snapshot.children = snapshot.children.filter(item => item.name !== 'lvlPicBulletId');
   return snapshot;
 }
 
-export function readNumbering(root, styles, warnings) {
+export function readNumbering(root, styles, warnings, pictureBullets = new Map()) {
   const abstract = new Map(children(root, 'abstractNum').map(item => [attr(item, 'abstractNumId'), {
     type: val(item, 'multiLevelType'),
     name: val(item, 'name'),
@@ -50,7 +50,15 @@ export function readNumbering(root, styles, warnings) {
       const definition = child(override, 'lvl');
       if (definition) levels.set(level, definition);
     }
-    for (const level of levels.values()) if (child(level, 'lvlPicBulletId')) warnings.add('图片项目符号显示为普通项目符号');
+    /// 将各级图片项目符号与编号模板一起保留，缺失图片时提示用户。
+    const pictures={};
+    for (const [index,level] of levels) {
+      const pictureId=val(level,'lvlPicBulletId');
+      if (pictureId==null) continue;
+      const image=pictureBullets.get(pictureId);
+      if (image) pictures[index]=image;
+      else warnings.add('部分图片项目符号无法读取');
+    }
     const overridesStart = Object.fromEntries([...overrides].map(([level, override]) => [level, float(val(override, 'startOverride'))]).filter(([, value]) => value != null));
     const template = {
       sourceId: String(id),
@@ -59,6 +67,7 @@ export function readNumbering(root, styles, warnings) {
       restartAfterBreak: source?.restartAfterBreak || false,
       levels: [...levels].map(([level, definition]) => levelSnapshot(definition, level)).filter(Boolean),
       overrides: overridesStart,
+      pictures,
     };
     const result = { template, levels };
     templates.set(id, result);
@@ -81,7 +90,19 @@ export function readNumbering(root, styles, warnings) {
       const restart = float(val(levels.get(deeper), 'lvlRestart')) ?? deeper;
       if (restart > 0 && level < restart) values.delete(deeper);
     }
-    return { id, level, kind, start, htmlType: listType[format] || null, wordNumbering: { ...template, level, format, firstVisible: start } };
+    /// 将常见项目符号映射到网页列表外观，并保留原始编号定义。
+    const symbol = val(definition, 'lvlText');
+    const knownBullet = Object.entries(bulletPresets).find(([key,preset])=>key!=='picture' && preset.symbol===symbol)?.[0];
+    const legacyBullet={ '\uf06c':'disc','\uf06e':'square','\uf075':'diamond','\uf0fc':'check','\uf0d8':'arrow' }[symbol];
+    const bulletStyle = template.pictures[level] ? 'picture' : knownBullet || legacyBullet || (['○','o'].includes(symbol) ? 'circle' : ['▪','□'].includes(symbol) ? 'square' : symbol && [...symbol].length<=4 ? 'custom' : 'disc');
+    const bulletFont=attr(child(child(definition,'rPr'),'rFonts'),'ascii');
+    const numberStyle = findNumberingPreset(format,symbol,level);
+    /// 识别由本项目创建的多级模板，其他文档继续保留原始编号定义。
+    const multiName=template.name?.match(/^word-electron-multilevel-(.+)$/)?.[1];
+    return { id, level, kind, start, htmlType: listType[format] || null, bulletStyle, bulletSymbol:bulletStyle==='custom'||legacyBullet?symbol:null,
+      bulletFont:kind==='bulletList' && !template.pictures[level]?bulletFont:null,bulletImage:template.pictures[level]||null,
+      numberStyle,listAlign:val(definition,'lvlJc') || 'left',multilevelStyle:multilevelPresets[multiName]?multiName:null,
+      wordNumbering: { ...template, level, format, firstVisible: start } };
   }
 
   getNumbering.nextSection = () => {
@@ -107,10 +128,14 @@ export function packLists(entries) {
     }
     if (current?.level !== list.level) {
       const parent = current?.node.content.at(-1)?.content || result;
-      const attrs = { wordNumbering: list.wordNumbering };
+      const attrs = { wordNumbering: list.wordNumbering,listAlign:list.listAlign };
+      /// 保留项目符号的预览外观，原始 Word 定义仍用于写回文档。
+      if (list.kind === 'bulletList') { attrs.bulletStyle = list.bulletStyle; attrs.bulletSymbol = list.bulletSymbol; attrs.bulletImage=list.bulletImage; attrs.bulletFont=list.bulletFont; }
       if (list.kind === 'orderedList') {
         attrs.start = list.start;
         attrs.type = list.htmlType;
+        attrs.numberStyle = list.numberStyle;
+        if (list.multilevelStyle && list.level===0) { attrs.multilevelStyle=list.multilevelStyle; attrs.multilevelId=`imported-${list.id}`; }
       }
       current = { id: list.id, level: list.level, node: { type: list.kind, attrs, content: [] } };
       stack.push(current);
@@ -121,27 +146,91 @@ export function packLists(entries) {
   return result;
 }
 
-function defaultLevel(level, kind, start = 1, format = kind === 'bulletList' ? 'bullet' : 'decimal') {
-  const marker = format === 'bullet' ? ['•', '◦', '▪'][level % 3] : `%${level + 1}.`;
-  return `<w:lvl w:ilvl="${level}">${w('start', start)}${w('numFmt', format)}${w('lvlText', marker)}${w('lvlJc', 'left')}<w:pPr><w:ind w:left="${720 + 360 * level}" w:hanging="360"/></w:pPr></w:lvl>`;
+/**
+ * @brief 生成缺省的 Word 列表级别定义。
+ * @param {number} level 列表级别。
+ * @param {string} kind 列表节点类型。
+ * @param {number} start 起始编号。
+ * @param {string} format Word 编号格式。
+ * @param {string|null} bulletStyle 用户选择的项目符号外观。
+ * @param {string|null} bulletSymbol 用户自定义的项目符号。
+ * @param {string|null} numberStyle 用户选择的编号格式。
+ * @param {string|null} listAlign 列表标记的对齐方式。
+ * @param {number|null} pictureId 图片项目符号在编号部件中的标识。
+ * @param {string|null} bulletFont 项目符号使用的字体。
+ * @returns {string} Word 编号级别 XML。
+ */
+function defaultLevel(level, kind, start = 1, format = kind === 'bulletList' ? 'bullet' : 'decimal', bulletStyle = null, bulletSymbol = null, numberStyle = null,listAlign = null,pictureId = null,bulletFont = null) {
+  /// 将图库预设映射为 Word 编号类型和对应级别的占位符。
+  const preset=numberingPresets[numberStyle];
+  const actualFormat=kind==='bulletList' ? 'bullet' : preset?.format || format;
+  const customBullet=bulletStyle==='custom' && typeof bulletSymbol==='string' && [...bulletSymbol].length<=4 ? bulletSymbol : null;
+  const marker = actualFormat === 'bullet' ? customBullet || bulletPresets[bulletStyle]?.symbol || ['•', '◦', '▪'][level % 3] :
+    preset ? preset.pattern.replace('%1',`%${level+1}`) : `%${level + 1}.`;
+  const font=typeof bulletFont==='string' && bulletFont.length<=100 ? `<w:rPr><w:rFonts w:ascii="${esc(bulletFont)}" w:hAnsi="${esc(bulletFont)}"/></w:rPr>` : '';
+  return `<w:lvl w:ilvl="${level}">${w('start', start)}${w('numFmt', actualFormat)}${w('lvlText', marker)}${w('lvlPicBulletId',pictureId)}${w('lvlJc', ['left','right','center'].includes(listAlign)?listAlign:'left')}<w:pPr><w:ind w:left="${720 + 360 * level}" w:hanging="360"/></w:pPr>${font}</w:lvl>`;
 }
 
 const formatsByHtmlType = Object.fromEntries(Object.entries(listType).map(([key, value]) => [value, key]));
 
+/**
+ * @brief 生成多级模板的某一级编号定义。
+ * @param {number} level 从零开始的列表级别。
+ * @param {string} style 多级编号模板名称。
+ * @returns {string} Word 编号级别 XML。
+ */
+function multilevelDefinition(level,style) {
+  /// 常规数字层级包含上级编号，提纲和条款模板使用对应的编号类型。
+  const formats=['upperRoman','upperLetter','decimal','lowerLetter','lowerRoman'];
+  let format='decimal';
+  let marker=Array.from({length:level+1},(_,index)=>`%${index+1}`).join('.');
+  if (style==='dotted') marker+='.';
+  if (style==='outline') { format=formats[level%formats.length]; marker=`%${level+1}.`; }
+  if (style==='article') {
+    format=level===0?'upperRoman':level===1?'decimalZero':'lowerLetter';
+    marker=level===0?'第 %1 条':level===1?'节 %1.%2':`%${level+1})`;
+  }
+  return `<w:lvl w:ilvl="${level}">${w('start',1)}${w('numFmt',format)}${w('lvlText',marker)}${w('lvlJc','left')}<w:pPr><w:ind w:left="${720+360*level}" w:hanging="360"/></w:pPr></w:lvl>`;
+}
+
 export function makeNumberingWriter() {
   const items = [];
   const shared = new Map();
-  function register(node, depth) {
+  /** @brief 已收集的图片项目符号及其编号部件关系。 */
+  const pictures = new Map();
+  /**
+   * @brief 注册有效的图片项目符号并返回其唯一编号。
+   * @param {string|null} source 图片的数据地址。
+   * @returns {number|null} 图片编号，地址无效时返回空值。
+   */
+  function registerPicture(source) {
+    /// 图片使用受限的数据地址，避免将外部链接写入文档包。
+    if (!/^data:image\/(png|jpeg|gif|bmp);base64,[a-z\d+/=]+$/i.test(source || '')) return null;
+    if (!pictures.has(source)) pictures.set(source,pictures.size);
+    return pictures.get(source);
+  }
+  function register(node, depth, multilevel = null) {
+    /// 多级模板的所有嵌套层共享同一个 Word 编号定义。
+    if (multilevel && multilevelPresets[multilevel.style]) {
+      const level=boundedLevel(depth-multilevel.baseDepth);
+      const key=`multilevel:${multilevel.id}`;
+      if (shared.has(key)) return {id:shared.get(key),level};
+      const id=items.length+1;
+      items.push({id,kind:'orderedList',level:0,multilevel:multilevel.style,overrides:{0:startAt(node.attrs?.start)}});
+      shared.set(key,id);
+      return {id,level};
+    }
     const native = node.attrs?.wordNumbering;
     const level = boundedLevel(native?.level ?? depth);
     const start = startAt(node.attrs?.start);
     const changedStart = node.type === 'orderedList' && native?.firstVisible != null && start !== native.firstVisible;
-    const key = native?.sourceId != null && !changedStart ? JSON.stringify([native.sourceId, native.levels, native.overrides]) : null;
+    const key = native?.sourceId != null && !changedStart ? JSON.stringify([native.sourceId, native.levels, native.overrides,native.pictures]) : null;
     if (key && shared.has(key)) return { id: shared.get(key), level };
     const id = items.length + 1;
     const overrides = { ...native?.overrides };
     if (changedStart || !native) overrides[level] = start;
-    items.push({ id, kind: node.type, level, native, overrides, htmlType: node.attrs?.type });
+    items.push({ id, kind: node.type, level, native, overrides, htmlType: node.attrs?.type, bulletStyle: node.attrs?.bulletStyle,
+      bulletSymbol:node.attrs?.bulletSymbol,bulletImage:node.attrs?.bulletImage,bulletFont:node.attrs?.bulletFont,numberStyle:node.attrs?.numberStyle,listAlign:node.attrs?.listAlign });
     if (key) shared.set(key, id);
     return { id, level };
   }
@@ -149,13 +238,33 @@ export function makeNumberingWriter() {
   function encode(namespace) {
     if (!items.length) return '';
     const abstracts = items.map(item => {
+      /// 为项目创建的多级模板写入九级共享定义。
+      if (item.multilevel) {
+        const levels=Array.from({length:9},(_,level)=>multilevelDefinition(level,item.multilevel)).join('');
+        return `<w:abstractNum w:abstractNumId="${item.id-1}">${w('multiLevelType','multilevel')}${w('name',`word-electron-multilevel-${item.multilevel}`)}${levels}</w:abstractNum>`;
+      }
       const native = item.native;
       const snapshots = new Map((Array.isArray(native?.levels) ? native.levels : []).filter(level => level.name === 'lvl')
         .map(level => [boundedLevel(level.attributes?.ilvl), level]));
       if (!snapshots.size) {
         for (let level = 0; level < 9; level++) snapshots.set(level, null);
       } else if (!snapshots.has(item.level)) snapshots.set(item.level, null);
-      const levels = [...snapshots].sort(([a], [b]) => a - b).map(([level, snapshot]) => nativeXml(snapshot) || defaultLevel(level, item.kind, 1, formatsByHtmlType[item.htmlType])).join('');
+      const levels = [...snapshots].sort(([a], [b]) => a - b).map(([level, snapshot]) => {
+        /// 为导入或新建的图片项目符号分配当前文档中的图片编号。
+        const image=level===item.level && item.bulletStyle==='picture' ? item.bulletImage : native?.pictures?.[level];
+        const pictureId=registerPicture(image);
+        if (snapshot) {
+          const children=(snapshot.children||[]).filter(child=>child.name!=='lvlPicBulletId');
+          if (pictureId!=null) {
+            const before=children.findIndex(child=>child.name==='lvlJc');
+            children.splice(before<0?children.length:before,0,{name:'lvlPicBulletId',attributes:{val:pictureId},children:[]});
+          }
+          return nativeXml({...snapshot,children});
+        }
+        return defaultLevel(level, item.kind, 1,formatsByHtmlType[item.htmlType],level === item.level ? item.bulletStyle : null,
+          level === item.level ? item.bulletSymbol : null,level === item.level ? item.numberStyle : null,
+          level === item.level ? item.listAlign : null,pictureId,level === item.level ? item.bulletFont : null);
+      }).join('');
       const restart = native?.restartAfterBreak ? ' w15:restartNumberingAfterBreak="1"' : '';
       const type = abstractTypes.has(native?.type) ? native.type : 'multilevel';
       return `<w:abstractNum w:abstractNumId="${item.id - 1}"${restart}>${w('multiLevelType', type)}${w('name', native?.name)}${levels}</w:abstractNum>`;
@@ -165,7 +274,11 @@ export function makeNumberingWriter() {
         .map(([level, value]) => `<w:lvlOverride w:ilvl="${esc(level)}">${w('startOverride', startAt(value))}</w:lvlOverride>`).join('');
       return `<w:num w:numId="${item.id}">${w('abstractNumId', item.id - 1)}${overrides}</w:num>`;
     }).join('');
-    return `<w:numbering ${namespace} xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w15">${abstracts}${numbers}</w:numbering>`;
+    /// 图片部件在编号关系中按相同顺序分配 rId，并由文档写入器打包。
+    const images=[...pictures.values()].map(id=>`<w:numPicBullet w:numPicBulletId="${id}"><w:pict><v:shape id="_x0000_i${1025+id}" type="#_x0000_t75" style="width:11.5pt;height:11.5pt" o:bullet="t"><v:imagedata r:id="rId${id+1}" o:title="msoC8C4"/></v:shape></w:pict></w:numPicBullet>`).join('');
+    const shape=pictures.size ? '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/><v:formulas><v:f eqn="if lineDrawn pixelLineWidth 0"/><v:f eqn="sum @0 1 0"/><v:f eqn="sum 0 0 @1"/><v:f eqn="prod @2 1 2"/><v:f eqn="prod @3 21600 pixelWidth"/><v:f eqn="prod @3 21600 pixelHeight"/><v:f eqn="sum @0 0 1"/><v:f eqn="prod @6 1 2"/><v:f eqn="prod @7 21600 pixelWidth"/><v:f eqn="sum @8 21600 0"/><v:f eqn="prod @7 21600 pixelHeight"/><v:f eqn="sum @10 21600 0"/></v:formulas><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>' : '';
+    const imageDefinitions=shape ? images.replace('<w:pict>','<w:pict>'+shape) : images;
+    return `<w:numbering ${namespace} xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w15">${imageDefinitions}${abstracts}${numbers}</w:numbering>`;
   }
-  return { register, encode };
+  return { register, encode, pictureAssets:()=>[...pictures.keys()] };
 }

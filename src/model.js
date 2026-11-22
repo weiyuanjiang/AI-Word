@@ -1,17 +1,37 @@
+/** @brief 本机 Word 纸张菜单的默认打印规格，尺寸单位为毫米。 */
 export const paperSizes = {
-  A4: [210, 297], A3: [297, 420], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6], B5: [182, 257],
+  Letter:[215.9,279.4], Tabloid:[279.4,431.8], Legal:[215.9,355.6], Statement:[139.7,215.9], Executive:[184.2,266.7],
+  A3:[297,420], A4:[210,297], A5:[148,210], B4:[257,364], B5:[182,257],
+  '信封 #9':[98.4,225.4], '信封 #10':[104.8,241.3], 'C size sheet':[431.8,558.8],
+  '信封 DL':[110,220], '信封 C5':[162,229], '信封 C4':[229,324], '信封 B5':[176,250], '信封 Monarch':[98.4,190.5],
+  '日式明信片':[100,148], 'Super B':[305,487], A6:[105,148],
+  '日式信封 Kaku #2':[240,332], '日式信封 Chou #3':[120,235], '日式信封 Chou #4':[90,205], '日式信封 You #4':[105,235],
+  'Architecture ASheet':[228.6,304.8], 'Architecture BSheet':[304.8,457.2], 'Business Card 2x 3 5':[50.8,88.9],
+  'Business Card 55x 85mm':[55,85], 'Business Card 55x 91mm':[55,91], 'English 14x 17':[355.6,431.8],
+  'English Photo L':[88.9,127], 'Japan Chou 40 Envelope':[90,225], 'Metric Photo L':[89,119],
+  'North America 3x 5':[76.2,127], 'North America 5x 8':[127,203.2], 'Photo 10x 12':[254,304.8],
+  'Photo 4x 4':[101.6,101.6], 'Photo 5x 5':[127,127], 'Photo 89x 89mm':[89,89], 'Credit Card':[54,86],
+  'North America 4x 6':[101.6,152.4], 'North America 5x 7':[127,177.8], 'North America 8x 10':[203.2,254],
+  '16 开':[184,260], '32 开':[130,184], '大 32 开':[140,203],
 };
+/** @brief 在保留文件规格标识的同时显示本机 Word 中的中文纸张名称。 */
+export const paperNames = { Letter:'信纸',Legal:'法律专用纸',B4:'B4 (JIS)',B5:'B5 (JIS)',custom:'自定义大小' };
 
 export const marginPresets = {
   normal: { top: 25.4, right: 31.8, bottom: 25.4, left: 31.8 },
   narrow: { top: 12.7, right: 12.7, bottom: 12.7, left: 12.7 },
   moderate: { top: 25.4, right: 19.1, bottom: 25.4, left: 19.1 },
   wide: { top: 25.4, right: 50.8, bottom: 25.4, left: 50.8 },
+  mirror: { top:25.4,right:25.4,bottom:25.4,left:31.8 },
 };
+
+/** @brief 文档节在 OOXML 中保存的文字方向。 */
+export const sectionTextDirections = ['lrTb','tbRl','btLr','lrTbV','tbRlV','tbLrV'];
 
 export const defaultLayout = {
   size: 'A4', orientation: 'portrait', margins: marginPresets.normal, columns: 1, color: '#ffffff',
   header:'',footer:'',headerDistance:15,footerDistance:17.5,pageNumber:'',watermark:'',border:false,lineNumbers:false,theme:'office',
+  textDirection:'lrTb',hyphens:false,
 };
 
 export const multiplePageModes = [
@@ -25,7 +45,19 @@ export const pageBorderStyles = [
   ['dotDotDash','双点划线'], ['wave','波浪线'], ['doubleWave','双波浪线'],
 ];
 
-export const defaultPreferences = { navigation: true, ruler: false, grid: false, marks: true, zoom: 110, autosave: false, theme: 'system', language: 'zh-CN', pastePlain: false };
+/** @brief 定义新用户的界面、格式标记与文档保存默认设置。 */
+export const defaultPreferences = {
+  navigation: false, ruler: false, grid: false, zoom: 100,
+  marks: false, paragraphMarks: true, spaceMarks: false, tabMarks: false,
+  showHighlights: true, printBackground: false, repeatedWords: true,
+  showMiniToolbar:true, livePreview:true, collapseSearch:false, screenTips:'feature',
+  autosave: false, defaultSaveFormat: 'docx', theme: 'system', language: 'zh-CN', pastePlain: false,
+  pageWhiteSpace:true,printDrawings:true,autoRecover:true,autoRecoverMinutes:10,keepUnsaved:false,
+  defaultSaveDirectory:'',recentCount:50,allowTextDrag:true,protectedView:true,
+  /** @brief 本机高级编辑设置的初始状态。 */
+  typingReplacesSelection:true,selectWholeWord:false,linkCtrlClick:true,insertKeyOvertype:true,overtype:false,
+  showDrawingObjects:true,showCropMarks:true,doNotCompressImages:true,imageDpi:220,
+};
 export const fonts = ['等线 (中文正文)', '宋体', '微软雅黑', '黑体', '仿宋', '楷体', 'Aptos', 'Calibri', 'Arial', 'Times New Roman', 'Courier New'];
 export const sizes = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 export const languageLabels = { 'zh-CN': '简体中文(中国大陆)', 'en-US': '英语(美国)', 'zh-TW': '繁体中文(台湾)' };
@@ -38,22 +70,63 @@ export const textNode = (text, marks) => ({ type: 'text', text: String(text), ..
 export const paragraph = (text = '', attrs) => ({ type: 'paragraph', ...(attrs ? { attrs } : {}), ...(text ? { content: [textNode(text)] } : {}) });
 export const heading = (text, level = 1) => ({ type: 'heading', attrs: { level }, content: [textNode(text)] });
 
+/**
+ * @brief 校验从文件和本机设置读取的自定义颜色或字体方案。
+ * @param {object} scheme 方案名称及配色或字体映射。
+ * @param {string} kind 主题属性标识。
+ * @returns {object|null} 可用于编辑和保存的方案。
+ */
+export function normalizeWordThemeScheme(scheme,kind) {
+  /// 用户可重用同名方案；字段长度限制保障功能区标签与 Word 格式兼容。
+  const name=String(scheme?.name||'').trim().slice(0,80);
+  if (!name) return null;
+  if (kind==='themeColors') {
+    const colors=scheme?.colors;
+    return Array.isArray(colors)&&colors.length===12&&colors.every(colorIsValid)?{name,colors:colors.slice()}:null;
+  }
+  /// 两对字体分别对应标题和正文的西文、简体中文映射。
+  const fonts=scheme?.fonts;
+  if (!Array.isArray(fonts)||fonts.length!==2||fonts.some(pair=>!Array.isArray(pair)||pair.length!==2)) return null;
+  const families=fonts.map(pair=>pair.map(value=>String(value||'').trim().slice(0,80)));
+  return families.flat().every(value=>/^[\p{L}\p{N}\p{M} ._()@-]+$/u.test(value))?{name,fonts:families}:null;
+}
+
 export function makeDocument(title = '文档1', content = [paragraph()], layout = {}, notes = []) {
   return { title, path: null, source: null, layout: normalizeLayout(layout), content: { type: 'doc', content }, notes, dirty: false };
 }
 
 export function normalizeLayout(layout = {}) {
   const next = { ...defaultLayout, ...layout };
-  if (!(next.size in paperSizes)) next.size = 'A4';
+  /// 自定义纸张统一使用毫米，固定纸型继续按规格标识解析。
+  next.customPaper = next.size==='custom' && Array.isArray(next.customPaper) && next.customPaper.length===2 &&
+    next.customPaper.every(value=>Number(value)>=25.4 && Number(value)<=558.8) ? next.customPaper.map(Number) : null;
+  if (!Object.hasOwn(paperSizes,next.size) && !next.customPaper) next.size = 'A4';
   next.orientation = next.orientation === 'landscape' ? 'landscape' : 'portrait';
+  /// 用原生节属性表示文字方向，旧文档默认使用横排。
+  next.textDirection=sectionTextDirections.includes(next.textDirection)?next.textDirection:'lrTb';
+  /// 自定义段距的磅值和行距倍数与对话框可输入的范围一致。
+  if (next.customSpacing) next.customSpacing={
+    before:clamp(Number(next.customSpacing.before)||0,0,1584),
+    after:clamp(Number(next.customSpacing.after)||0,0,1584),
+    line:clamp(Number(next.customSpacing.line)||1,0.5,12),
+  };
+  /// 大写单词断字默认启用，连续次数为零表示没有限制。
+  next.hyphenateCaps=next.hyphenateCaps!==false;
+  next.hyphenLimit=boundedInteger(next.hyphenLimit,0,32767,0);
   next.multiplePages = multiplePageModes.some(([mode]) => mode === next.multiplePages) ? next.multiplePages : 'normal';
   if (next.bookFoldPages != null) next.bookFoldPages = boundedInteger(next.bookFoldPages,0,256,0);
   next.margins = { ...marginPresets.normal };
   const [width, height] = dimensions(next);
-  for (const [side, value] of Object.entries(layout.margins || {})) {
-    if (side in next.margins && Number.isFinite(Number(value))) next.margins[side] = clamp(Number(value), 4, (['left', 'right'].includes(side) ? width : height) / 2 - 12);
+  for (const side of pageSides) {
+    /// 小幅纸张也保留有效的正文区域，统一处理默认边距和文档边距。
+    const value=Number(layout.margins?.[side] ?? marginPresets.normal[side]);
+    const length=['left','right'].includes(side)?width:height;
+    next.margins[side]=clamp(Number.isFinite(value)?value:marginPresets.normal[side],0,Math.max(0,length/2-12));
   }
   next.color = colorIsValid(next.color) ? next.color : '#ffffff';
+  /// 自定义方案可从旧文档和本机偏好安全恢复。
+  next.wordThemeColors=normalizeWordThemeScheme(next.wordThemeColors,'themeColors');
+  next.wordThemeFonts=normalizeWordThemeScheme(next.wordThemeFonts,'themeFonts');
   next.columns = [1, 2, 3].includes(Number(next.columns)) ? Number(next.columns) : 1;
   if (next.lineNumbering != null) next.lineNumbering = lineNumberSettings(next);
   if (next.pageBorder != null) {
@@ -88,7 +161,8 @@ export function effectiveMargins(layout, page = 1) {
 }
 
 export function sheetDimensions(layout) {
-  const [width, height] = paperSizes[layout.size] || paperSizes.A4;
+  /// 宽高按横纵方向转换，自定义值保持以纵向尺寸记录。
+  const [width,height] = layout.size==='custom' && layout.customPaper || paperSizes[layout.size] || paperSizes.A4;
   return layout.orientation === 'landscape' ? [height, width] : [width, height];
 }
 

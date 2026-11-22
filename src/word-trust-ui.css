@@ -1,0 +1,86 @@
+/** @file word-trust-ui.css
+ *  @brief 实现信任中心及附属对话框的窗口、分类、表格和按钮样式。
+ */
+
+/** @brief 窗口尺寸按桌面 Word 的逻辑像素设置，小窗口内由正文滚动。 */
+.word-dialog.trust-dialog { width:min(480px,calc(100vw - 16px)); max-width:none; padding:0; background:var(--ribbon); }
+.word-dialog.trust-dialog-large { width:min(838px,calc(100vw - 16px)); height:min(679px,calc(100vh - 16px)); }
+.trust-dialog > form { display:grid; grid-template-rows:32px minmax(0,1fr) auto; height:100%; }
+.trust-title { display:flex; justify-content:space-between; align-items:center; padding-left:8px; color:var(--ink); font-size:12px; }
+.trust-title > div { display:flex; align-items:stretch; height:32px; }
+.trust-title-button { display:grid; width:43px; height:32px; padding:0; place-items:center; border:0; background:transparent; color:inherit; }
+.trust-title-button svg { width:16px; height:16px; }
+.trust-title-button:hover { background:var(--hover); }
+.trust-close:hover { color:#fff; background:#c42b1c; }
+.trust-dialog-body { min-height:0; overflow:auto; }
+.trust-dialog-large .trust-dialog-body { overflow:hidden; }
+.trust-dialog .trust-footer { display:flex; align-items:center; justify-content:flex-end; gap:8px; min-height:43px; padding:7px 8px; }
+.trust-dialog .trust-footer button { min-width:75px; flex-shrink:0; }
+.trust-error { margin-right:auto; color:#b32525; font-size:12px; overflow-wrap:anywhere; }
+[data-theme="dark"] .trust-error { color:#ffaaaa; }
+.word-trust-shield { display:block; flex:0 0 31px; width:31px; height:31px; }
+.trust-options-settings { display:flex; justify-content:flex-end; margin-top:12px; }
+.trust-options-link { color:var(--blue,#185abd); text-decoration:underline; background:none; border:0; padding:0; cursor:pointer; }
+
+/** @brief 左侧分类与可滚动的属性页保持桌面窗口的留白和文字尺寸。 */
+.trust-split { display:grid; grid-template-columns:134px minmax(0,1fr); gap:16px; height:100%; padding:5px 8px 0; }
+.trust-navigation { overflow:auto; padding:3px 2px; border:1px solid var(--line); border-radius:2px; background:var(--chrome); }
+.trust-navigation button { display:block; width:100%; min-height:27px; padding:4px 7px; color:var(--ink); background:none; border:1px solid transparent; border-radius:2px; text-align:left; }
+.trust-navigation button:hover { background:var(--hover); }
+.trust-navigation button.active { border-color:var(--ink); background:var(--ribbon); }
+.trust-page { overflow:auto; padding:13px 8px 8px 0; color:var(--ink); font-size:12px; }
+.trust-section { margin:0 0 22px; }
+.trust-section h3 { display:flex; align-items:center; gap:7px; margin:0 0 7px; font-size:12px; font-weight:600; }
+.trust-section h3::after { content:""; min-width:15px; height:1px; flex:1; background:var(--line); }
+.trust-section > div { padding-left:8px; }
+.trust-section p, .trust-inner p { margin:0 0 9px; }
+
+/** @brief 受信任位置和文件类型列表提供表头、选择、明细和滚动。 */
+.trust-table-wrap { overflow:auto; border:1px solid var(--line); background:var(--panel); }
+.trust-table-wrap table { width:100%; border-collapse:collapse; table-layout:fixed; }
+.trust-table-wrap thead { position:sticky; top:0; background:var(--panel); }
+.trust-table-wrap th { height:23px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); font-weight:400; text-align:left; }
+.trust-table-wrap :is(th,td) { padding:3px 6px; overflow-wrap:anywhere; }
+.trust-table-wrap th:last-child { border-right:0; }
+.trust-location-table { height:clamp(115px,34vh,248px); }
+.trust-location-table th:first-child:not(:only-child) { width:55%; }
+.trust-location-table th:last-child:not(:only-child) { width:19%; }
+.trust-table-group { color:#1363a0; border-bottom:1px solid var(--line); }
+.trust-table-group td { padding-top:9px; }
+.trust-location-table [data-location-index] { cursor:default; }
+.trust-location-table [data-location-index]:hover { background:var(--hover); }
+.trust-location-table [aria-selected="true"] { background:var(--selected,#cfe1fa); }
+.trust-location-details,.trust-inspection { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 8px; margin:8px 0; }
+.trust-location-details dd,.trust-inspection dd { margin:0; min-height:17px; overflow-wrap:anywhere; }
+.trust-tall-table { height:clamp(150px,45vh,333px); }
+.trust-file-table { height:clamp(145px,42vh,277px); }
+.trust-file-table :is(th,td):not(:first-child) { width:49px; text-align:center; }
+.trust-file-table td { height:23px; }
+
+/** @brief 保留 Windows 单选框、复选框和文字标签的自然键盘行为。 */
+.trust-check { min-height:26px; display:flex; align-items:center; gap:6px; cursor:default; }
+.trust-check input,.trust-file-table input { margin:0; width:13px; height:13px; flex:none; vertical-align:middle; accent-color:#1560ae; }
+.trust-check:has(input:disabled) { color:var(--muted); }
+.trust-bottom-checks { margin-top:9px; }
+.trust-inline-action { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; }
+.trust-row-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:9px; }
+.trust-align-start { justify-content:flex-start; }
+.trust-dialog :is(.trust-primary,[data-trust-action]),.options-dialog [data-trust-center] { min-height:23px; min-width:73px; padding:1px 10px; border:1px solid #9c9c9c; border-radius:2px; background:var(--button-bg,var(--ribbon)); color:var(--ink); font-size:12px; }
+.trust-dialog .trust-primary { border-color:#1767b7; box-shadow:inset 0 0 0 1px #9abce2; }
+.trust-dialog :is(.trust-primary,[data-trust-action]):hover:not(:disabled),.options-dialog [data-trust-center]:hover { background:var(--hover); }
+.trust-dialog [data-trust-action]:disabled { border-color:var(--line); color:var(--muted); }
+
+/** @brief 受信任位置和诊断子窗口使用紧凑的原生表单布局。 */
+.trust-inner { padding:12px 13px 5px; font-size:12px; }
+.trust-location-input { display:grid; grid-template-columns:max-content minmax(0,1fr) auto; align-items:center; gap:6px; margin-bottom:6px; }
+.trust-description { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:6px; margin:7px 0; }
+.trust-inner :is(input:not([type]),textarea) { min-width:0; padding:3px 5px; background:var(--panel); color:var(--ink); border:1px solid var(--line); font:inherit; }
+.trust-log-list { padding:0 0 0 22px; margin:0; max-height:300px; overflow:auto; }
+
+/** @brief 紧凑窗口中保留分类和主要操作的可见空间。 */
+@media (max-width:600px) {
+  .trust-split { grid-template-columns:116px minmax(0,1fr); gap:8px; }
+  .trust-navigation button { padding-inline:4px; }
+  .trust-page { padding-right:2px; }
+  .trust-section > div { padding-left:2px; }
+}

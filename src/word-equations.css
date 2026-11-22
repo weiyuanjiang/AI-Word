@@ -1,0 +1,26 @@
+/**
+ * @file word-equations.css
+ * @brief 原生公式的行内布局、选中状态和编辑区域。
+ */
+.word-equation {
+  display:inline-flex;
+  align-items:center;
+  max-width:100%;
+  vertical-align:middle;
+  font-family:"Cambria Math", Cambria, serif;
+  white-space:normal;
+}
+.word-equation-display { display:flex; justify-content:center; width:100%; }
+.word-equation.ProseMirror-selectednode { outline:1px solid #2771bf; background:#dce9f6; }
+.word-equation math { padding:1px 2px; }
+.word-equation-dialog { max-width:calc(100vw - 24px); }
+.word-equation-input { display:grid; gap:5px; margin-bottom:10px; }
+.word-equation-input textarea {
+  min-width:0;
+  min-height:64px;
+  resize:vertical;
+  padding:6px;
+  border:1px solid var(--line);
+  background:var(--paper);
+  font-family:"Cambria Math",Cambria,serif;
+}

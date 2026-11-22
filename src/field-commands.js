@@ -1,6 +1,7 @@
 import { TextSelection } from '@tiptap/pm/state';
 import { checkbox, dialog, field } from './dialogs.js';
 import { paragraph, textNode } from './model.js';
+import { evaluateWordTableFormula, isWordTableFormula, wordTableFormulaContext } from './word-table-formulas.js';
 
 const captionLabels = ['图','表','公式'];
 const styles = [['ARABIC','1, 2, 3, …'],['ROMAN','I, II, III, …'],['roman','i, ii, iii, …'],['ALPHABETIC','A, B, C, …'],['alphabetic','a, b, c, …']];
@@ -73,7 +74,9 @@ function refreshFields(editor,state,wholeDocument) {
   let found=0;
   transaction.doc.descendants((node,pos)=>{
     if (node.type.name!=='wordField') return;
-    const value=evaluated(node.attrs.instruction,state,sequences,date);
+    /// 表格计算域需要使用当次事务中的文档位置和引用关系。
+    const value=isWordTableFormula(node.attrs.instruction)?
+      evaluateWordTableFormula(transaction.doc,pos,node.attrs.instruction):evaluated(node.attrs.instruction,state,sequences,date);
     if (value===null) return;
     if (!wholeDocument && !empty && (pos>=to || pos+node.nodeSize<=from)) return;
     found++;
@@ -101,6 +104,46 @@ export function fieldActions(app) {
     editor.chain().focus().insertContent(fieldNode(instruction,initial)).run();
   };
   return {
+    /** @brief 用原生计算域将当前表格公式插入到单元格。 */
+    tableFormula: async () => {
+      const editor=app.editor;
+      if (!app.isEditable()) return;
+      const {from,node}=editor.state.selection;
+      const source=editor.state.doc;
+      const context=wordTableFormulaContext(source,from);
+      if (!context) return;
+      /// Word 的表格公式默认从上方或左方的记录汇总。
+      const existing=node?.type.name==='wordField'&&isWordTableFormula(node.attrs.instruction)?node.attrs.instruction:'';
+      const [expression,pattern]=existing.split(/\s+\\#\s+/);
+      const value=expression||'='+((context.top>0||context.left===0)?'SUM(ABOVE)':'SUM(LEFT)');
+      const result=await dialog('公式',field('公式(F)','expression',value,{required:true})+
+        field('数字格式(N)','numberFormat',pattern?.replace(/^"|"$/g,'')||'')+
+        field('粘贴函数(P)','calculation','',{options:[['',''],...['SUM','AVERAGE','COUNT','MIN','MAX','PRODUCT','ROUND','IF'].map(name=>[name,name])] }),
+        {className:'office-native-dialog word-table-formula-dialog',setup(form) {
+          /// 按选择插入函数模板并保持手动输入焦点。
+          const input=form.elements.expression;
+          form.elements.calculation.addEventListener('change',event=>{
+            if (!event.target.value) return;
+            input.value='='+event.target.value+'(ABOVE)';
+            input.setCustomValidity('');
+            input.focus();
+          });
+          input.addEventListener('input',()=>input.setCustomValidity(''));
+          form.elements.numberFormat.addEventListener('input',()=>input.setCustomValidity(''));
+          form.onsubmit=event=>{
+            const instruction=tableCode(input.value,form.elements.numberFormat.value);
+            if (evaluateWordTableFormula(source,from,instruction)!==null) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            input.setCustomValidity('请检查公式、引用范围和数字格式。');
+            input.reportValidity();
+          };
+        }});
+      if (!result || editor!==app.editor || source!==editor.state.doc || !app.isEditable()) return;
+      const instruction=tableCode(result.expression,result.numberFormat);
+      const calculated=evaluateWordTableFormula(source,from,instruction);
+      if (calculated!==null) editor.chain().focus().insertContent(fieldNode(instruction,calculated)).run();
+    },
     wordFieldDialog: async () => {
       if (!app.isEditable()) return;
       const editor=app.editor;
@@ -172,4 +215,17 @@ export function fieldActions(app) {
       refreshFields(editor,state,true);
     },
   };
+}
+
+/**
+ * @brief 构建 Word 表格计算域的表达式和数字格式开关。
+ * @param {string} expression 对话框中的公式。
+ * @param {string} format 对话框中的数字格式。
+ * @returns {string} 可以写回 DOCX 的域指令。
+ */
+function tableCode(expression,format) {
+  /// 将不带开头等号的输入补全，并对数字格式保留标准双引号。
+  const code=String(expression||'').trim();
+  const numberFormat=String(format||'').trim().replace(/["\\]/g,'');
+  return (isWordTableFormula(code)?code:'='+code)+(numberFormat?' \\# "'+numberFormat+'"':'');
 }

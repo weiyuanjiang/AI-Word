@@ -10,6 +10,45 @@ export const lineGrid = layout => ['lines','linesAndChars','snapToChars'].includ
 export const characterGrid = layout => ['linesAndChars','snapToChars'].includes(layout.documentGrid);
 export const asianGridRuns = text => String(text).matchAll(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uff60\uffe0-\uffe6]+/gu);
 
+/**
+ * @brief 返回原生节方向对应的 CSS 排版轴和字形方向。
+ * @param {object} layout 当前节的版式。
+ * @returns {object|null} 显式纵向排版或文档默认横排。
+ */
+export function wordSectionFlow(layout) {
+  /// 竖排混合直立东亚字形和侧向西文字形，也保留导入文件的旋转方向。
+  const modes={tbRl:['vertical-rl','mixed'],tbRlV:['vertical-rl','sideways'],
+    btLr:['sideways-lr','sideways'],tbLrV:['vertical-lr','mixed']};
+  const mode=modes[layout.textDirection];
+  return mode?{writingMode:mode[0],textOrientation:mode[1]}:null;
+}
+
+/**
+ * @brief 生成单字旋转和连续大写单词的显示区间。
+ * @param {string} text 节内的正文文字。
+ * @param {object} layout 当前节的文字方向与断字选项。
+ * @returns {Array} 互不重叠的排版装饰区间。
+ */
+export function wordInlineLayoutRuns(text,layout) {
+  /// 中文字符在横排旋转模式下保持逐字定位；大写单词整词应用断字规则。
+  const runs=[];
+  if (layout.textDirection==='lrTbV') {
+    for (const run of asianGridRuns(text)) {
+      let offset=run.index;
+      for (const glyph of run[0]) {
+        runs.push([offset,offset+glyph.length,'word-cjk-rotated']);
+        offset+=glyph.length;
+      }
+    }
+  }
+  if (layout.hyphens&&!layout.hyphenateCaps) {
+    for (const match of text.matchAll(/(?<!\p{L})\p{Lu}{2,}(?!\p{L})/gu)) {
+      runs.push([match.index,match.index+match[0].length,'word-hyphenate-manual']);
+    }
+  }
+  return runs;
+}
+
 const borderStroke = {
   single:'solid', thick:'solid', double:'double', triple:'double',
   dotted:'dotted', dashed:'dashed', dashSmallGap:'dashed', dotDash:'dashed', dotDotDash:'dashed',

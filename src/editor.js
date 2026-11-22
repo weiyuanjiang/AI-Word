@@ -15,10 +15,21 @@ import { DOMSerializer } from '@tiptap/pm/model';
 import { TableFormatting, WordTableView } from './table-formatting.js';
 import { normalizeCrop } from './graphics.js';
 import { WordGroup, WordObjectLayout, WordTextBox, objectAttributes, objectsWithIds, renderObject } from './object-layout.js';
-import { WordOle, WordSmartArt } from './word-native-display.js';
-import { asianGridRuns } from './page-appearance.js';
+import { WordChart, WordInk, WordModel3D, WordOle, WordSmartArt } from './word-native-display.js';
+import { asianGridRuns, wordInlineLayoutRuns, wordSectionFlow } from './page-appearance.js';
 import { WordColumns } from './column-layout.js';
 import { wordFontCss, wordParagraphFontCss } from './word-typography.js';
+import { FormattingMarks } from './formatting-marks.js';
+import { WordUnderline } from './word-underline.js';
+import { WordTextEffects } from './word-text-effects.js';
+import { RibbonPreview } from './ribbon-preview.js';
+import { bulletPresets, multilevelPresets, numberingPresets } from './list-presets.js';
+import { paragraphBorderCss } from './paragraph-borders.js';
+import { fieldName, isWordReferenceMark, mergedCharacterText } from './word-fields.js';
+import { blockRevisionHTML, comparisonBlockTypes, wordBlockRevision } from './word-comparison-state.js';
+import { applyWordStoryVersion, wordReferenceChanges } from './word-reference-comparison.js';
+import { WordEquation } from './word-equation-tools.js';
+import { WordContentControl } from './word-content-control-tools.js';
 
 const numberAttribute = (name, cssProperty, unit, min, max) => ({
   default: null,
@@ -50,6 +61,21 @@ const WordParagraph = Extension.create({
   name: 'wordParagraph',
   addGlobalAttributes() {
     return [{
+      types:['hardBreak'],
+      attributes:{
+        /** @brief 保留 Word 的自动换行符及清除浮动对象的方向。 */
+        wordBreakClear:{
+          default:null,
+          parseHTML:element=>element.dataset.wordBreakClear||null,
+          renderHTML:attrs=>{
+            /// CSS 的 both 对应 OOXML 的 all，普通换行符沿用浏览器默认布局。
+            const clear=attrs.wordBreakClear;
+            return ['all','left','right'].includes(clear)?
+              {'data-word-break-clear':clear,style:'clear:'+(clear==='all'?'both':clear)}:{};
+          },
+        },
+      },
+    },{
       types: ['paragraph', 'heading'],
       attributes: {
         indentLeft: numberAttribute('indentLeft', 'marginLeft', 'pt', -1584, 1584),
@@ -125,6 +151,8 @@ const WordParagraph = Extension.create({
         pageBreakBefore: paragraphFlag('pageBreakBefore','break-before:page'),
         widowControl: paragraphFlag('widowControl','orphans:2;widows:2','orphans:1;widows:1'),
         suppressLineNumbers: paragraphFlag('suppressLineNumbers',''),
+        /** @brief 分散对齐保留 Word 的独立对齐类型，并拉伸最后一行。 */
+        wordDistributed: paragraphFlag('wordDistributed','text-align-last:justify'),
         paragraphStyle: {
           default: null,
           parseHTML: element => element.dataset.paragraphStyle || null,
@@ -139,6 +167,20 @@ const WordParagraph = Extension.create({
           default: null,
           parseHTML: element => element.style.backgroundColor || null,
           renderHTML: attrs => attrs.shade ? { style: `background-color: ${attrs.shade}` } : {},
+        },
+        /** @brief 在段落上显示和保存与 Word 兼容的边框定义。 */
+        paragraphBorders: {
+          default:null,
+          parseHTML:element=>{
+            /// 复制粘贴时从段落自身的数据属性恢复边框。
+            try { return JSON.parse(element.dataset.paragraphBorders || 'null'); } catch { return null; }
+          },
+          renderHTML:attrs=>{
+            /// 无边框时不添加额外的样式或数据属性。
+            if (!attrs.paragraphBorders) return {};
+            const style=paragraphBorderCss(attrs.paragraphBorders);
+            return { 'data-paragraph-borders':JSON.stringify(attrs.paragraphBorders),...(style?{style}: {}) };
+          },
         },
       },
     }];
@@ -164,7 +206,59 @@ const WordRunFont = FontFamily.extend({
 const WordCharacterSpacing = Extension.create({
   name: 'wordCharacterSpacing',
   addGlobalAttributes() {
-    return [{ types:['textStyle'],attributes:{ letterSpacing:numberAttribute('letterSpacing','letterSpacing','pt',-100,100) } }];
+    return [{ types:['textStyle'],attributes:{ letterSpacing:numberAttribute('letterSpacing','letterSpacing','pt',-100,100),
+      /** @brief 将字符样式的原生标识随一般文字格式保留。 */
+      wordRunStyleId:{
+        default:null,
+        parseHTML:element=>element.getAttribute('data-word-run-style'),
+        renderHTML:attrs=>attrs.wordRunStyleId?{'data-word-run-style':attrs.wordRunStyleId}:{},
+      },
+      /** @brief 保留 Word 字符缩放百分比并应用到文字预览。 */
+      textScale:numberAttribute('textScale','fontStretch','%',1,600),
+      /** @brief 用紧凑的两行预览展示 Word 双行合一文字。 */
+      eastAsianCombine:{
+        default:null,
+        parseHTML:element=>{
+          /// 从复制的文本中恢复双行合一的设置。
+          try { return JSON.parse(element.dataset.eastAsianCombine || 'null'); } catch { return null; }
+        },
+        renderHTML:attrs=>{
+          /// 按文字长度分配两行宽度，文档中仍保留完整原文。
+          const layout=attrs.eastAsianCombine;
+          if (!layout || typeof layout!=='object') return {};
+          const width=Math.max(1,Math.min(24,Math.ceil((Number(layout.count)||2)/2)*0.55));
+          return {'data-east-asian-combine':JSON.stringify(layout),'data-east-asian-brackets':layout.brackets || 'none',
+            style:`position:relative;display:inline-block;vertical-align:middle;font-size:0.55em;line-height:1;white-space:normal;word-break:break-all;width:${width}em`};
+        },
+      },
+      /** @brief 在横排文档中预览 Word 的纵横混排文字。 */
+      eastAsianVertical:{
+        default:null,
+        parseHTML:element=>{
+          /// 复制时恢复方向和适应行宽选项。
+          try { return JSON.parse(element.dataset.eastAsianVertical || 'null'); } catch { return null; }
+        },
+        renderHTML:attrs=>attrs.eastAsianVertical ? {'data-east-asian-vertical':JSON.stringify(attrs.eastAsianVertical),
+          style:'display:inline-block;writing-mode:vertical-rl;text-orientation:sideways;vertical-align:middle'} : {},
+      },
+      /** @brief 以固定宽度显示经过“调整宽度”的文字。 */
+      wordFitText:{
+        default:null,
+        parseHTML:element=>{
+          /// 复制时恢复文字宽度和 Word 标识。
+          try { return JSON.parse(element.dataset.wordFitText || 'null'); } catch { return null; }
+        },
+        renderHTML:attrs=>{
+          /// 限定宽度范围，并让文字分散填充指定宽度。
+          const fit=attrs.wordFitText;
+          const width=Number(fit?.width);
+          if (!(width>0 && width<=1584)) return {};
+          /// 原生 Word 的多个连续文字段已包含各自字符间距，避免重复应用完整宽度。
+          if (fit.imported) return {'data-word-fit-text':JSON.stringify(fit)};
+          return {'data-word-fit-text':JSON.stringify(fit),style:`display:inline-block;width:${width}pt;text-align:justify;text-align-last:justify`};
+        },
+      },
+    } }];
   },
 });
 
@@ -244,7 +338,8 @@ const PageBreak = Node.create({
     };
   },
   parseHTML: () => [{ tag: 'div[data-page-break]' }],
-  renderHTML: ({ node }) => ['div', { 'data-page-break': breakKind(node.attrs.kind), class: 'page-break' }],
+  /// 分页与分节在原始及修订视图中参与同样的区块筛选。
+  renderHTML: ({ node,HTMLAttributes }) => ['div', { ...HTMLAttributes,'data-page-break': breakKind(node.attrs.kind), class: 'page-break' }],
   addKeyboardShortcuts() {
     const insertBreak=kind=>this.editor.commands.insertContent([{type:'pageBreak',attrs:{kind}}, {type:'paragraph'}]);
     return { 'Mod-Enter':()=>insertBreak('page'), 'Mod-Shift-Enter':()=>insertBreak('column') };
@@ -253,10 +348,45 @@ const PageBreak = Node.create({
 
 const breakKind = kind => ['section', 'continuousSection', 'column'].includes(kind) ? kind : 'page';
 
+/** @brief 为列表保留 Word 编号定义和常用项目符号外观。 */
 const WordNumbering = Extension.create({
   name: 'wordNumbering',
+  /** @brief 在列表节点上声明编号及项目符号属性。 */
   addGlobalAttributes() {
-    return [{ types: ['bulletList', 'orderedList'], attributes: { wordNumbering: { default: null, rendered: false } } }];
+    /// 原生编号定义和项目符号外观分别保存在列表节点上。
+    return [
+      { types: ['bulletList', 'orderedList'], attributes: { wordNumbering: { default: null, rendered: false },listAlign:{
+        default:null,parseHTML:element=>element.dataset.listAlign || null,
+        renderHTML:attrs=>['left','center','right'].includes(attrs.listAlign)?{'data-list-align':attrs.listAlign}:{},
+      } } },
+      { types: ['bulletList'], attributes: { bulletSymbol: { default:null, rendered:false,parseHTML:element=>element.dataset.bulletSymbol || null },
+        bulletImage:{default:null,rendered:false,parseHTML:element=>element.dataset.bulletImage || null},
+        bulletFont:{default:null,rendered:false,parseHTML:element=>element.dataset.bulletFont || null},bulletStyle: {
+        default: null,
+        parseHTML: element => element.dataset.bulletStyle || null,
+        renderHTML: attrs => {
+          /// 仅渲染已知符号或经过限制的自定义符号，保留原始列表内容。
+          const symbol=attrs.bulletSymbol || bulletPresets[attrs.bulletStyle]?.symbol || '';
+          if (!symbol || [...symbol].length>4 || /[\r\n\\]/.test(symbol)) return {};
+          /// 图片项目符号使用安全的数据图片地址，并在复制粘贴时保留。
+          if (attrs.bulletStyle==='picture' && /^data:image\/(png|jpeg|gif|bmp);base64,[a-z\d+/=]+$/i.test(attrs.bulletImage||'')) {
+            return {'data-bullet-style':'picture','data-bullet-image':attrs.bulletImage,style:`list-style-image:url("${attrs.bulletImage}")`};
+          }
+          const font=typeof attrs.bulletFont==='string' && attrs.bulletFont.length<=100 && !/[\r\n\\]/.test(attrs.bulletFont)?attrs.bulletFont:null;
+          return { 'data-bullet-style':attrs.bulletStyle,'data-bullet-symbol':symbol,...(font?{'data-bullet-font':font}:{}),
+            style:`list-style-type:${JSON.stringify(symbol+' ')}${font?`;--word-bullet-font:${JSON.stringify(font)}`:''}` };
+        },
+      } } },
+      { types:['orderedList'], attributes:{ multilevelId:{default:null,rendered:false},multilevelStyle:{
+        default:null,
+        parseHTML:element=>multilevelPresets[element.dataset.multilevelStyle] ? element.dataset.multilevelStyle : null,
+        renderHTML:attrs=>multilevelPresets[attrs.multilevelStyle] ? { 'data-multilevel-style':attrs.multilevelStyle } : {},
+      }, numberStyle:{
+        default:null,
+        parseHTML:element=>numberingPresets[element.dataset.numberStyle] ? element.dataset.numberStyle : null,
+        renderHTML:attrs=>numberingPresets[attrs.numberStyle] ? { 'data-number-style':attrs.numberStyle,style:`list-style-type:${numberingPresets[attrs.numberStyle].css}` } : {},
+      } } },
+    ];
   },
 });
 
@@ -267,6 +397,22 @@ const CommentAnchor = Mark.create({
   renderHTML: ({ HTMLAttributes }) => ['span', HTMLAttributes, 0],
 });
 
+/** @brief 为整段和整张表格保留与行内修订一致的接受、拒绝和显示方式。 */
+const WordBlockRevisions = Extension.create({
+  name:'wordBlockRevisions',
+  addGlobalAttributes() {
+    /// 数据属性复用修订显示，解析粘贴内容时验证字段和类型。
+    return [{types:['doc'],attributes:{wordReferenceChanges:{default:null,rendered:false}}},
+      {types:comparisonBlockTypes,attributes:{wordBlockRevision:{default:null,
+      parseHTML:element=>{
+        try { return wordBlockRevision(JSON.parse(element.dataset.wordBlockRevision||'null')); }
+        catch { return null; }
+      },
+      renderHTML:attrs=>blockRevisionHTML(attrs.wordBlockRevision),
+    }}}];
+  },
+});
+
 const Revision = Mark.create({
   name: 'revision', inclusive: false,
   addAttributes: () => ({
@@ -274,6 +420,9 @@ const Revision = Mark.create({
     kind: { default: 'insert', parseHTML: element => element.dataset.kind, renderHTML: attrs => ({ 'data-kind': attrs.kind }) },
     author: { default: null, parseHTML: element => element.dataset.revisionAuthor || null, renderHTML: attrs => attrs.author ? { 'data-revision-author':attrs.author } : {} },
     date: { default: null, parseHTML: element => element.dataset.revisionDate || null, renderHTML: attrs => attrs.date ? { 'data-revision-date':attrs.date } : {} },
+    /// 图片和格式修订保留真实类别以及比较时生成的摘要。
+    category: { default:null,parseHTML:element=>element.dataset.revisionCategory||null,renderHTML:attrs=>attrs.category?{'data-revision-category':attrs.category}:{} },
+    label: { default:null,parseHTML:element=>element.dataset.revisionLabel||null,renderHTML:attrs=>attrs.label?{'data-revision-label':attrs.label}:{} },
   }),
   parseHTML: () => [{ tag: 'span[data-revision]' }],
   renderHTML: ({ HTMLAttributes }) => ['span', HTMLAttributes, 0],
@@ -304,9 +453,25 @@ const WordField = Node.create({
   addAttributes: () => ({
     instruction: { default: '', parseHTML: element => element.dataset.wordField, renderHTML: attrs => ({ 'data-word-field': attrs.instruction }) },
     value: { default: '', parseHTML: element => element.textContent, rendered: false },
+    /** @brief 保存合并字符的字体及字号。 */
+    mergedFont: { default:null,parseHTML:element=>element.dataset.mergedFont || null,renderHTML:attrs=>attrs.mergedFont?{'data-merged-font':attrs.mergedFont}:{} },
+    mergedSize: { default:null,parseHTML:element=>Number(element.dataset.mergedSize) || null,renderHTML:attrs=>attrs.mergedSize?{'data-merged-size':attrs.mergedSize}:{} },
   }),
   parseHTML: () => [{ tag: 'span[data-word-field]' }],
-  renderHTML: ({ node, HTMLAttributes }) => ['span', HTMLAttributes, node.attrs.value],
+  renderHTML: ({ node, HTMLAttributes }) => {
+    /// 隐藏参考条目标记，仅在打开编辑标记时显示；目录输出保留制表符和换行。
+    if (isWordReferenceMark(node.attrs.instruction)) return ['span',mergeAttributes(HTMLAttributes,{'data-word-reference-mark':'true'})];
+    if (['INDEX','TOA'].includes(fieldName(node.attrs.instruction))) {
+      return ['span',mergeAttributes(HTMLAttributes,{class:'word-reference-result',style:'white-space:pre-wrap;tab-size:5'}),node.attrs.value];
+    }
+    /// 合并字符采用两行原子节点显示，普通 Word 域保持原有展示方式。
+    const merged=mergedCharacterText(node.attrs.instruction);
+    if (!merged) return ['span',HTMLAttributes,node.attrs.value];
+    const font=typeof node.attrs.mergedFont==='string' && node.attrs.mergedFont.length<=100 && !/[\r\n\\]/.test(node.attrs.mergedFont)?node.attrs.mergedFont:null;
+    const size=Number(node.attrs.mergedSize);
+    const style=[font?`font-family:${JSON.stringify(font)}`:'',size>0 && size<=300?`font-size:${size}pt`:''].filter(Boolean).join(';');
+    return ['span',mergeAttributes(HTMLAttributes,{class:'word-merged-characters',...(style?{style}:{})}),['span',{},merged.upper],['span',{},merged.lower]];
+  },
   renderText: ({ node }) => node.attrs.value,
 });
 
@@ -464,6 +629,11 @@ const PageSpacers = Extension.create({
           });
           for (const [from,to] of layout.flipped) decorations.push(Decoration.node(from,to,{class:'word-even-page'}));
           for (const [from,to] of layout.gridRuns) decorations.push(Decoration.inline(from,to,{class:'word-grid-cjk'}));
+          /// 将文字方向和排版选项作为呈现层装饰，保留文档原始内容和编辑历史。
+          for (const [from,to,writingMode,textOrientation] of layout.flowNodes) {
+            decorations.push(Decoration.node(from,to,{'data-word-section-flow':'vertical',style:`writing-mode:${writingMode};text-orientation:${textOrientation}`}));
+          }
+          for (const [from,to,style] of layout.inlineRuns) decorations.push(Decoration.inline(from,to,{class:style}));
           return { key:layout.key,decorations:DecorationSet.create(transaction.doc,decorations) };
         },
       },
@@ -516,10 +686,12 @@ function measuredTableRows(view, table, position, wrapper, zoom) {
   return { groups, headers:firstBodyGroup>0?headers:[], firstBodyGroup };
 }
 
-export function paginateEditor(editor, metrics, snapCharacters = false) {
+export function paginateEditor(editor, metrics, snapCharacters = false, sectionDisplay) {
   const gaps = [];
   const flipped = [];
   const gridRuns = [];
+  const flowNodes=[];
+  const inlineRuns=[];
   let pages = 1;
   let continuous = !metrics;
   if (metrics) {
@@ -584,8 +756,24 @@ export function paginateEditor(editor, metrics, snapCharacters = false) {
     if (!node.isText) return;
     for (const run of asianGridRuns(node.text)) gridRuns.push([pos+run.index,pos+run.index+run[0].length]);
   });
-  const key = JSON.stringify([gaps.map(({headers,...gap})=>[gap,headers.map(header=>header.id)]),flipped,gridRuns]);
-  if (pageKey.getState(editor.state).key !== key) editor.view.dispatch(editor.state.tr.setMeta(pageKey,{key,gaps,flipped,gridRuns}).setMeta('addToHistory',false));
+  /// 按分节边界为正文计算文字旋转及大写断字的装饰。
+  if (sectionDisplay) {
+    const {sections,mixed}=sectionDisplay;
+    if (mixed) editor.state.doc.forEach((node,from)=>{
+      if (node.type.name==='pageBreak') return;
+      const flow=wordSectionFlow(sections.find(section=>section.pos>=from).layout);
+      if (flow) flowNodes.push([from,from+node.nodeSize,flow.writingMode,flow.textOrientation]);
+    });
+    if (sections.some(({layout})=>layout.textDirection==='lrTbV'||layout.hyphens&&!layout.hyphenateCaps)) {
+      editor.state.doc.descendants((node,pos)=>{
+        if (!node.isText) return;
+        const {layout}=sections.find(section=>section.pos>=pos);
+        for (const [from,to,style] of wordInlineLayoutRuns(node.text,layout)) inlineRuns.push([pos+from,pos+to,style]);
+      });
+    }
+  }
+  const key=JSON.stringify([gaps.map(({headers,...gap})=>[gap,headers.map(header=>header.id)]),flipped,gridRuns,flowNodes,inlineRuns]);
+  if (pageKey.getState(editor.state).key!==key) editor.view.dispatch(editor.state.tr.setMeta(pageKey,{key,gaps,flipped,gridRuns,flowNodes,inlineRuns}).setMeta('addToHistory',false));
   return continuous ? null : pages;
 }
 
@@ -679,38 +867,130 @@ const TrackTyping = Extension.create({
 export function applyRevisions(editor, keep, onlyId) {
   const changes = [];
   editor.state.doc.descendants((node, pos) => {
+    /// 区块修订涵盖其后代，单个操作处理整张原始或新表格。
+    const block=node.attrs.wordBlockRevision;
+    if (block) {
+      if (!onlyId||block.id===onlyId) changes.push({node,revision:block,from:pos,to:pos+node.nodeSize});
+      return false;
+    }
     const mark = node.marks.find(value => value.type.name === 'revision');
-    if (mark && (!onlyId || mark.attrs.id === onlyId)) changes.push({ mark, from: pos, to: pos + node.nodeSize });
+    if (mark && (!onlyId || mark.attrs.id === onlyId)) changes.push({ mark,revision:mark.attrs,from:pos,to:pos+node.nodeSize });
   });
   const transaction = editor.state.tr.setMeta('skipRevision', true);
-  for (const { mark, from, to } of changes.reverse()) {
-    if ((mark.attrs.kind === 'insert') === keep) transaction.removeMark(from, to, mark);
-    else transaction.delete(from, to);
+  for (const {node,mark,revision,from,to} of changes.reverse()) {
+    /// 从后往前移除未选版本，保留侧只移除修订元数据。
+    if ((revision.kind==='insert')!==keep) transaction.delete(from,to);
+    else if (node) transaction.setNodeMarkup(from,undefined,{...node.attrs,wordBlockRevision:null});
+    else transaction.removeMark(from,to,mark);
+  }
+  /// 引用修订和正文共享同一个历史事务，撤消时一起恢复。
+  const references=wordReferenceChanges(editor.state.doc.attrs.wordReferenceChanges);
+  const selected=references.filter(item=>!item.status&&(!onlyId||item.id===onlyId));
+  if (selected.length) {
+    const status=keep?'after':'before';
+    const ids=new Set(selected.map(item=>item.id));
+    const removeNotes=new Set();
+    const stories=new Map();
+    for (const item of selected) {
+      const version=item[status];
+      if (item.sectionId&&item.sectionId!=='last') {
+        const items=stories.get(item.sectionId)||[];
+        items.push(item);
+        stories.set(item.sectionId,items);
+      } else if (!item.sectionId) {
+        const discarded=item[keep?'before':'after']?.id;
+        if (discarded&&discarded!==version?.id) removeNotes.add(discarded);
+      }
+    }
+    const removeReferences=[];
+    transaction.doc.descendants((node,pos)=>{
+      /// 保留对其他批注的嵌套锚点，脚注引用随选定版本一并移除。
+      for (const mark of node.marks) if (mark.type.name==='commentAnchor'&&removeNotes.has(mark.attrs.id)) transaction.removeMark(pos,pos+node.nodeSize,mark);
+      if (node.type.name==='footnote'&&removeNotes.has(node.attrs.id)) removeReferences.push({pos,size:node.nodeSize});
+      const items=stories.get(node.attrs.section?.wordComparisonSection);
+      if (items?.length) {
+        const section=items.reduce((layout,item)=>applyWordStoryVersion(layout,item,item[status]),node.attrs.section);
+        transaction.setNodeMarkup(pos,undefined,{...node.attrs,section});
+      }
+    });
+    for (const {pos,size} of removeReferences.reverse()) transaction.delete(pos,pos+size);
+    transaction.setDocAttribute('wordReferenceChanges',references.map(item=>ids.has(item.id)?{...item,status}:item));
   }
   if (transaction.docChanged) editor.view.dispatch(transaction);
-  return changes.length;
+  return changes.length+selected.length;
 }
 
 export function createEditor(element, content, callbacks) {
   return new Editor({
     element, content:objectsWithIds(content), enableContentCheck: true,
-    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
+    extensions: [StarterKit.configure({ underline: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
       TextStyleKit.configure({ lineHeight: false, fontFamily: false }), WordRunFont, TextAlign.configure({ types: ['heading', 'paragraph'] }), Highlight.configure({ multicolor: true }),
-      WordImage.configure({ inline: true, allowBase64: true }), WordTextBox, WordGroup, WordSmartArt, WordOle, TableKit.configure({ table: { resizable: true, View: WordTableView } }),
-      Subscript, Superscript, WordParagraph, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, Bookmark, Footnote, MergeField, WordField, TableOfContents, WordTocTab, SearchDecoration, PageSpacers, WordColumns,
+      WordImage.configure({ inline: true, allowBase64: true }), WordTextBox, WordGroup, WordSmartArt, WordOle, WordChart, WordModel3D, WordInk, TableKit.configure({ table: { resizable: true, View: WordTableView } }),
+      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, WordBlockRevisions, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents, WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
       TrackTyping.configure({ enabled:callbacks.trackTyping, author:callbacks.revisionAuthor || (()=>'作者') }), WordObjectLayout],
     editorProps: {
       attributes: { class: 'document', 'aria-label': '文档正文', spellcheck: 'true' },
       transformPastedHTML(html) { return DOMPurify.sanitize(html); },
+      /** @brief 实施高级设置中的文字替换和改写模式。 */
+      handleTextInput(view,from,to,text) {
+        const prefs=callbacks.editPreferences?.();
+        if (!prefs||view.composing) return false;
+        if (from!==to&&prefs.typingReplacesSelection===false) {
+          /// 从选区末端继续输入，原选区文字仍保留。
+          view.dispatch(view.state.tr.insertText(text,to,to));
+          return true;
+        }
+        if (from!==to||!prefs.overtype) return false;
+        const next=view.state.doc.resolve(to).nodeAfter;
+        if (!next?.isText) return false;
+        /// 改写只覆盖当前文字节点中的字符，遇到公式或绘图时停止。
+        const length=[...next.text].slice(0,[...text].length).join('').length;
+        if (!length) return false;
+        view.dispatch(view.state.tr.insertText(text,from,to+length));
+        return true;
+      },
+      handleDOMEvents:{
+        /** @brief 鼠标选择完成后按本地词边界扩展正文选择。 */
+        mouseup(view,event) {
+          if(event.button!==0||!callbacks.editPreferences?.().selectWholeWord) return false;
+          /// 先让浏览器提交选择，再调整两端的词边界。
+          requestAnimationFrame(()=>{
+            if (view.isDestroyed) return;
+            const {selection}=view.state;
+            const {$from,$to}=selection;
+            if (!(selection instanceof TextSelection)||selection.empty||$from.parent!==$to.parent) return;
+            const segmenter=new Intl.Segmenter(callbacks.editPreferences().language||'zh-CN',{granularity:'word'});
+            const words=segmenter.segment($from.parent.textBetween(0,$from.parent.content.size,'\n','\ufffc'));
+            const left=words.containing($from.parentOffset);
+            const right=words.containing(Math.max(0,$to.parentOffset-1));
+            const from=left?.isWordLike?$from.start()+left.index:selection.from;
+            const to=right?.isWordLike?$to.start()+right.index+right.segment.length:selection.to;
+            if (from===selection.from&&to===selection.to) return;
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,
+              selection.anchor>selection.head?to:from,selection.anchor>selection.head?from:to)));
+          });
+          return false;
+        },
+      },
+      /** @brief 按高级编辑设置控制文档内拖放文字。 */
+      handleDrop(_view,event,_slice,moved) {
+        /// 保留外部文件打开逻辑，只拦截编辑器内部移动。
+        if (!moved||callbacks.allowTextDrag?.()!==false) return false;
+        event.preventDefault();
+        return true;
+      },
+      /** @brief 双击行内对象，打开对应的本地编辑器。 */
       handleDoubleClickOn(view,_pos,node,nodePos,_event,direct) {
-        if (!direct||node.type.name!=='wordTextBox'||!callbacks.editable()||!callbacks.editTextBox) return false;
+        /// 只有对象本身可用时才从普通选择切换到专用编辑操作。
+        const edit = {wordTextBox:callbacks.editTextBox,wordEquation:callbacks.editEquation}[node.type.name];
+        if (!direct||!edit||!callbacks.editable()) return false;
         view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc,nodePos)));
-        callbacks.editTextBox();
+        edit();
         return true;
       },
       handleClick(_view, _pos, event) {
         const link = event.target.closest('a[href]');
-        if (link && (event.ctrlKey || event.metaKey || !callbacks.editable())) {
+        if (link && (event.ctrlKey || event.metaKey || !callbacks.editable() || callbacks.editPreferences?.().linkCtrlClick===false)) {
           const target = link.getAttribute('href');
           if (target.startsWith('#')) document.getElementById(target.slice(1))?.scrollIntoView({ block: 'center' });
           else callbacks.openLink(target);

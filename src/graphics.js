@@ -22,7 +22,13 @@ function dataUri(blob) {
   });
 }
 
-export async function decodeImage({ bytes,name }) {
+/**
+ * @brief 读取本地图片，并按 Word 图像质量设置保存嵌入数据。
+ * @param {object} file 文件名和原始字节。
+ * @param {object} [quality] 当前选项中的压缩与分辨率配置。
+ * @returns {Promise<object>} 可插入的对象尺寸、替换文字及图片。
+ */
+export async function decodeImage({ bytes,name },quality) {
   const type = imageTypes[name.split('.').at(-1).toLowerCase()];
   const blob = new Blob([bytes],type ? {type:`image/${type}`} : {});
   const source = await createImageBitmap(blob);
@@ -30,10 +36,14 @@ export async function decodeImage({ bytes,name }) {
     const scale = Math.min(1,500/source.width,650/source.height);
     const width = Math.max(12,Math.round(source.width*scale));
     const height = Math.max(12,Math.round(source.height*scale));
-    if (type) return { src:await dataUri(blob),alt:name,width,height };
-    const rasterScale = Math.min(1,4096/Math.max(source.width,source.height));
+    /// 按实际显示尺寸换算分辨率，保留收缩后的版面大小和透明通道。
+    const dpi=quality?.doNotCompressImages===false?clamp(Number(quality.imageDpi)||220,96,330):null;
+    const relative=dpi?Math.min(1,width*dpi/96/source.width,height*dpi/96/source.height):1;
+    if (type && relative>=1) return { src:await dataUri(blob),alt:name,width,height };
+    const rasterScale = Math.min(relative,4096/Math.max(source.width,source.height));
     const { bitmap,pen } = surface(Math.max(1,Math.round(source.width*rasterScale)),Math.max(1,Math.round(source.height*rasterScale)));
     pen.drawImage(source,0,0,bitmap.width,bitmap.height);
+    if(type==='jpeg') return {src:bitmap.toDataURL('image/jpeg',.92),alt:name,width,height};
     return record(bitmap,name,width,height);
   } finally { source.close(); }
 }
@@ -103,25 +113,6 @@ export function shape(index) {
   if (index!==4) pen.fill();
   pen.stroke();
   return record(bitmap,labels[index] || '形状',156,88);
-}
-
-export function blockChart(title, rows) {
-  const { bitmap,pen } = surface(710,360);
-  const values = rows.map(([,value])=>value);
-  const high = Math.max(1,...values), low=Math.min(0,...values);
-  const y = value => 288 - (value-low)/(high-low)*228;
-  pen.fillStyle = '#fff'; pen.fillRect(0,0,bitmap.width,bitmap.height);
-  pen.font = 'bold 24px "Microsoft YaHei", sans-serif'; pen.fillStyle = '#2d3748'; pen.textAlign = 'center';
-  pen.fillText(title,355,37,650);
-  const barSpace = 624/rows.length;
-  pen.strokeStyle = '#8e9ba7'; pen.beginPath(); pen.moveTo(50,60); pen.lineTo(50,288); pen.lineTo(678,288); pen.stroke();
-  rows.forEach(([name,value],index) => {
-    const x=52+barSpace*(index+.5), base=y(0), target=y(value), barWidth=clamp(barSpace*.54,8,88);
-    pen.fillStyle='#4472c4'; pen.fillRect(x-barWidth/2,Math.min(base,target),barWidth,Math.abs(base-target));
-    pen.fillStyle='#343a40'; pen.font='14px "Microsoft YaHei", sans-serif';
-    pen.fillText(name,x,319,barSpace-3); pen.fillText(String(value),x,target+(value<0?16:-6),barSpace);
-  });
-  return record(bitmap,title,490,248);
 }
 
 export function flowChart(labels) {
