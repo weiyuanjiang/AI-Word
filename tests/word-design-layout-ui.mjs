@@ -162,6 +162,17 @@ try {
 
   /// 主题文件和样式模板由应用写出，读取原生部件并检查格式。
   await openMenu('themes');
+  /// 纵向滚动时四列继续贴合可见宽度，保持主题图库的布局。
+  const gallery=await popup.locator('.word-theme-menu-scroll').evaluate(element=>{
+    /// 比较最后一列和可见区域，分组标题的边框可以贴齐滚动区外框。
+    const tiles=element.querySelector('.word-theme-menu');
+    const last=tiles.querySelector('button:nth-child(4)').getBoundingClientRect();
+    return {visible:element.getBoundingClientRect().left+element.clientWidth,right:last.right,
+      spill:getComputedStyle(element).overflowX,columns:getComputedStyle(tiles).gridTemplateColumns.split(' ').length};
+  });
+  assert.equal(gallery.columns,4);
+  assert.equal(gallery.spill,'hidden');
+  assert.ok(gallery.right<=gallery.visible+0.5);
   await pick('saveTheme');
   const theme=await readOfficePackage(paths.theme);
   const themeXml=strFromU8(theme['theme/theme/theme1.xml']);

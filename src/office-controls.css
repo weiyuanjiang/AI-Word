@@ -465,12 +465,13 @@ button:disabled > .office-vector { filter: grayscale(1); }
 .word-design-menu-commands { border-top:1px solid var(--line); padding:2px 0 5px; }
 .word-design-menu-commands .menu-item { border-radius:0; min-height:28px; padding-left:10px; }
 .popup[data-popup="themes"] { width:308px; max-width:calc(100vw - 12px); }
-.word-theme-menu-scroll { max-height:min(396px,calc(85vh - 102px)); overflow:auto; }
-.word-theme-menu { display:grid; grid-template-columns:repeat(4,72px); padding:1px 1px 4px; }
+.word-theme-menu-scroll { max-height:min(396px,calc(85vh - 102px)); overflow:hidden auto; }
+/** @brief 四列共享竖向滚动条占位，在高缩放比例下始终保留完整的最后一列。 */
+.word-theme-menu { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:1px 1px 4px; }
 .word-theme-menu button { display:grid; gap:1px; height:72px; border:1px solid transparent; border-radius:0; padding:3px 2px; text-align:center; overflow:hidden; }
 .word-theme-menu button > span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .word-theme-sample {
-  display:flex; align-items:end; gap:1px; width:64px; height:48px; padding:0 0 11px 5px;
+  display:flex; align-items:end; gap:1px; width:64px; max-width:100%; height:48px; padding:0 0 11px 5px;
   background:url('../public/word-theme-gallery.png') no-repeat;
   background-size:512px 144px; background-position:calc(-64px * var(--word-theme-x)) calc(-48px * var(--word-theme-y));
   color:var(--word-theme-text); font-size:13px; line-height:1;
