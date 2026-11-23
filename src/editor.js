@@ -83,6 +83,9 @@ const WordParagraph = Extension.create({
         firstLine: numberAttribute('firstLine', 'textIndent', 'pt', -1584, 1584),
         spaceBefore: numberAttribute('spaceBefore', 'marginTop', 'pt', 0, 1584),
         spaceAfter: numberAttribute('spaceAfter', 'marginBottom', 'pt', 0, 1584),
+        /** @brief 用当前排版后的行高计算段落前后的行单位间距。 */
+        spaceBeforeLines: numberAttribute('spaceBeforeLines', 'marginTop', 'lh', 0, 300),
+        spaceAfterLines: numberAttribute('spaceAfterLines', 'marginBottom', 'lh', 0, 300),
         lineHeight: numberAttribute('lineHeight', 'lineHeight', '', 0.8, 5),
         lineSpacingPoints: {
           default: null,
@@ -395,6 +398,15 @@ const CommentAnchor = Mark.create({
   addAttributes: () => ({ id: { default: '', parseHTML: element => element.dataset.commentId, renderHTML: attrs => ({ 'data-comment-id': attrs.id }) } }),
   parseHTML: () => [{ tag: 'span[data-comment-id]' }],
   renderHTML: ({ HTMLAttributes }) => ['span', HTMLAttributes, 0],
+});
+
+/** @brief 为编辑事务和撤消历史保留文末节的页面与设计设置。 */
+const WordSectionLayout = Extension.create({
+  name:'wordSectionLayout',
+  addGlobalAttributes() {
+    /// 布局通过文档模型保存，在编辑器中作为文档节点的数据属性。
+    return [{types:['doc'],attributes:{wordSectionLayout:{default:null,rendered:false}}}];
+  },
 });
 
 /** @brief 为整段和整张表格保留与行内修订一致的接受、拒绝和显示方式。 */
@@ -926,7 +938,7 @@ export function createEditor(element, content, callbacks) {
     extensions: [StarterKit.configure({ underline: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
       TextStyleKit.configure({ lineHeight: false, fontFamily: false }), WordRunFont, TextAlign.configure({ types: ['heading', 'paragraph'] }), Highlight.configure({ multicolor: true }),
       WordImage.configure({ inline: true, allowBase64: true }), WordTextBox, WordGroup, WordSmartArt, WordOle, WordChart, WordModel3D, WordInk, TableKit.configure({ table: { resizable: true, View: WordTableView } }),
-      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, WordBlockRevisions, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents, WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
+      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, WordBlockRevisions, WordSectionLayout, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents, WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
       TrackTyping.configure({ enabled:callbacks.trackTyping, author:callbacks.revisionAuthor || (()=>'作者') }), WordObjectLayout],
     editorProps: {
       attributes: { class: 'document', 'aria-label': '文档正文', spellcheck: 'true' },

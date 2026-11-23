@@ -2,7 +2,7 @@
  *  @brief 使用文档主题资源生成设计图库、编辑版式和 Word 文件部件。
  */
 import presets from './word-design-presets.json';
-import { escapeHtml as h, fontName, normalizeWordThemeScheme } from './model.js';
+import { defaultTextFormatSettings, escapeHtml as h, fontName, normalizeWordThemeScheme } from './model.js';
 import { icon, menuItems } from './ui.js';
 import { tableStyleTheme } from './word-table-styles.js';
 
@@ -167,7 +167,7 @@ export function wordDesignRules(layout,root) {
   const tableTheme=tableStyleTheme(headingColors);
   /// 在文档未应用内置主题时保留现有样式与字体。
   if (!layout.wordStyleSet&&!layout.themeFonts&&!layout.wordThemeFonts&&!layout.themeColors&&!layout.wordThemeColors&&
-      !presets.themes[layout.theme]&&!layout.customTheme&&!layout.paragraphSpacing) return `${root}{${tableTheme}}`;
+      !presets.themes[layout.theme]&&!layout.customTheme&&!layout.paragraphSpacing&&!layout.defaultTextFormat) return `${root}{${tableTheme}}`;
   const fonts=wordDesignFonts(layout);
   const styles=styleEntries(layout.wordStyleSet).map(style=>{
     const selector=styleSelectors[attr(style,'styleId')];
@@ -177,9 +177,19 @@ export function wordDesignRules(layout,root) {
   /// 先写主题字体和标题强调色，再由具体样式、段距选项和直接格式覆盖。
   const headings=['h1','h2','h3','h4','h5','h6'].map(tag=>`${root} ${tag}`).join(',');
   const spacing=wordDesignSpacing(layout);
+  /// 正文默认格式按普通段落选择器生成，局部编辑通过行内声明优先。
+  let defaults='';
+  if (layout.defaultTextFormat) {
+    const format=defaultTextFormatSettings(layout.defaultTextFormat);
+    const font=[format.latin,format.chinese].map(name=>name&&JSON.stringify(fontName(name))).filter(Boolean);
+    const families=font.length?`font-family:${[...font,fontRule(1),'sans-serif'].join(',')};`:'';
+    defaults=`${root} p:not([data-paragraph-style]):is(:not([data-word-style-id]),[data-word-style-id="Normal"]){${families}font-size:${format.size}pt;`+
+      `margin-inline-start:${format.left}pt;margin-inline-end:${format.right}pt;text-indent:${format.firstLine}pt;text-align:${format.align};`+
+      (format.color?`color:${format.color}`:'')+'}';
+  }
   /// 表格样式、标题和正文使用相同的主题配色。
   return `${root}{font-family:${fontRule(1)},sans-serif;${tableTheme}}${headings}{font-family:${fontRule(0)},sans-serif;color:${headingColors[4]}}`+
-    styles.join('')+(spacing?`${root} p{line-height:${spacing[2]};margin-bottom:${spacing[1]}pt${spacing[3]!=null?`;margin-top:${spacing[3]}pt`:''}}`:'');
+    styles.join('')+defaults+(spacing?`${root} p{line-height:${spacing[2]};margin-bottom:${spacing[1]}pt${spacing[3]!=null?`;margin-top:${spacing[3]}pt`:''}}`:'');
 }
 
 /**
@@ -249,7 +259,7 @@ export function applyWordDesignStyles(root,layout) {
   }
   const spacing=wordDesignSpacing(layout);
   const normal=Array.from(root.children).find(style=>attr(style,'styleId')==='Normal');
-  if (normal&&(spacing||layout.themeFonts||layout.wordThemeFonts||presets.themes[layout.theme]||layout.customTheme)) {
+  if (normal&&(spacing||layout.themeFonts||layout.wordThemeFonts||presets.themes[layout.theme]||layout.customTheme||layout.defaultTextFormat)) {
     /// 将主题正文字体和段距写入正文样式，以便其他 Word 客户端采用相同设置。
     const childOrAppend=(parent,name)=>{
       const created=item(parent,name)||root.ownerDocument.createElementNS(wordNamespace,`w:${name}`);
@@ -279,6 +289,26 @@ export function applyWordDesignStyles(root,layout) {
           const color=childOrAppend(childOrAppend(style,'rPr'),'color');
           color.setAttributeNS(wordNamespace,'w:val',palette[4].slice(1).toUpperCase());
         }
+      }
+    }
+    /// 将字号、字体、缩进和对齐写入标准正文样式，便于 Word 继续编辑。
+    if (layout.defaultTextFormat) {
+      const format=defaultTextFormatSettings(layout.defaultTextFormat);
+      const paragraph=childOrAppend(normal,'pPr');
+      const run=childOrAppend(normal,'rPr');
+      const indentation=childOrAppend(paragraph,'ind');
+      const fonts=childOrAppend(run,'rFonts');
+      const attribute=(node,name,value)=>node.setAttributeNS(wordNamespace,'w:'+name,String(value));
+      for (const name of ['left','right']) attribute(indentation,name,Math.round(format[name]*20));
+      indentation.removeAttributeNS(wordNamespace,format.firstLine<0?'firstLine':'hanging');
+      attribute(indentation,format.firstLine<0?'hanging':'firstLine',Math.round(Math.abs(format.firstLine)*20));
+      attribute(childOrAppend(paragraph,'jc'),'val',format.align==='justify'?'both':format.align);
+      attribute(childOrAppend(run,'sz'),'val',Math.round(format.size*2));
+      attribute(childOrAppend(run,'color'),'val',format.color?format.color.slice(1).toUpperCase():'auto');
+      for (const [key,name] of [['ascii',format.latin],['hAnsi',format.latin],['eastAsia',format.chinese]]) {
+        if (!name) continue;
+        fonts.removeAttributeNS(wordNamespace,key+'Theme');
+        attribute(fonts,key,fontName(name));
       }
     }
   }

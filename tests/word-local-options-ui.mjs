@@ -62,6 +62,8 @@ try {
   await application.evaluate(({dialog},paths)=>{
     /// 出现保存对话框时仍让主进程执行格式验证及原子写入。
     dialog.showSaveDialog=async(_window,options)=>({canceled:false,filePath:options.title==='导出功能区配置'?paths.preferences:paths.report});
+    /// 回归失败时关闭隔离文档窗口，保留已保存的测试输出。
+    dialog.showMessageBox=async()=>({response:1});
   },{preferences,report});
   await page.locator('[data-action="new"][data-arg="0"]').first().click();
   await options('高级');
@@ -110,6 +112,8 @@ try {
   await dialog.getByText('2 个类别，1 个系列').waitFor();
   await dialog.locator('button[type="submit"]').click();
   const chart=body.locator('[data-word-object="wordChart"]');
+  /// 等待确认事件将工作簿的新类别同步到实际图表对象。
+  await page.waitForFunction(()=>JSON.parse(document.querySelector('[data-word-object="wordChart"]')?.dataset.chartModel||'{}').categories?.[0]==='甲');
   const model=JSON.parse(await chart.getAttribute('data-chart-model'));
   assert.deepEqual(model.categories,['甲','乙']);
   assert.equal(model.series[0].values[0],78);

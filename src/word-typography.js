@@ -31,10 +31,14 @@ export function wordParagraphFontCss(fonts) {
 
 export function wordSelectionFont(editor) {
   const text = editor.getAttributes('textStyle');
-  const paragraph = editor.state.selection.$from.parent.attrs;
+  /// 普通段落从文档默认格式继承字体，已写入的段落和字符格式优先。
+  const parent=editor.state.selection.$from.parent;
+  const paragraph = parent.attrs;
+  const defaults=parent.type.name==='paragraph'&&!paragraph.paragraphStyle&&(!paragraph.wordStyleId||paragraph.wordStyleId==='Normal')
+    ?editor.state.doc.attrs.wordSectionLayout?.defaultTextFormat:null;
   return {
-    fontFamily: text.fontFamily || paragraph.wordParagraphFonts?.eastAsia || paragraph.wordParagraphFonts?.latin || null,
-    fontSize: text.fontSize || paragraph.wordParagraphFontSize || null,
+    fontFamily: text.fontFamily || paragraph.wordParagraphFonts?.eastAsia || paragraph.wordParagraphFonts?.latin || defaults?.chinese || defaults?.latin || null,
+    fontSize: text.fontSize || paragraph.wordParagraphFontSize || defaults?.size || null,
   };
 }
 

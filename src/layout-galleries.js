@@ -52,9 +52,10 @@ function marginsMenu(layout,lastMargins) {
   const custom=lastMargins?.margins;
   const currentCustom=custom&&Object.keys(marginPresets.normal).every(side=>Math.abs(custom[side]-layout.margins[side])<.2)&&
     lastMargins.multiplePages===layout.multiplePages&&Number(lastMargins.gutter||0)===Number(layout.gutter||0);
-  const customOption=`<button type="button" class="word-margin-option word-margin-custom" data-action="marginPreset" data-arg="custom"
-    aria-pressed="${Boolean(currentCustom)}" ${custom?'':'disabled'}>${paperIcon(42,31,custom||marginPresets.normal)}<strong>自定义边距</strong></button>`;
-  return cards.join('')+customOption+menuItems([{label:'自定义页边距(A)...',action:'pageSetup'}]);
+  /// 最近使用的自定义边距可直接应用，在常用预设上方展示。
+  const customOption=custom?`<button type="button" class="word-margin-option word-margin-custom" data-action="marginPreset" data-arg="custom"
+    aria-pressed="${Boolean(currentCustom)}">${paperIcon(42,31,custom)}<strong>上次的自定义设置</strong></button>`:'';
+  return customOption+cards.join('')+menuItems([{label:'自定义页边距(A)…',action:'pageSetup'}]);
 }
 
 /**

@@ -32,6 +32,8 @@ export const defaultLayout = {
   size: 'A4', orientation: 'portrait', margins: marginPresets.normal, columns: 1, color: '#ffffff',
   header:'',footer:'',headerDistance:15,footerDistance:17.5,pageNumber:'',watermark:'',border:false,lineNumbers:false,theme:'office',
   textDirection:'lrTb',hyphens:false,
+  /** @brief 新建简体中文文档以 15.6 磅的行网格排版。 */
+  documentGrid:'lines',gridLinePitch:15.6*25.4/72,
 };
 
 export const multiplePageModes = [
@@ -57,6 +59,13 @@ export const defaultPreferences = {
   /** @brief 本机高级编辑设置的初始状态。 */
   typingReplacesSelection:true,selectWholeWord:false,linkCtrlClick:true,insertKeyOvertype:true,overtype:false,
   showDrawingObjects:true,showCropMarks:true,doNotCompressImages:true,imageDpi:220,
+};
+
+/** @brief 绘图参考线、吸附和显示间隔的本机默认设置。 */
+export const defaultDrawingGrid = {
+  guides:true,pageGuides:true,marginGuides:true,paragraphGuides:true,objectSnap:true,
+  horizontal:.82,vertical:.5,marginOrigin:true,originX:3.17,originY:2.54,
+  displayVertical:false,verticalEvery:2,horizontalEvery:2,snapHidden:false,
 };
 export const fonts = ['等线 (中文正文)', '宋体', '微软雅黑', '黑体', '仿宋', '楷体', 'Aptos', 'Calibri', 'Arial', 'Times New Roman', 'Courier New'];
 export const sizes = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
@@ -142,8 +151,48 @@ export function normalizeLayout(layout = {}) {
   if (next.verticalAlign!=null && !['top','center','justify','bottom'].includes(next.verticalAlign)) next.verticalAlign='top';
   if (next.gridLinePitch!=null) next.gridLinePitch=clamp(Number(next.gridLinePitch)||5,2,25);
   if (next.gridCharacterSpace!=null) next.gridCharacterSpace=clamp(Number(next.gridCharacterSpace)||0,-10,100);
+  /// 恢复存档中的绘图网格配置，沿用默认选项补齐早期文件中的字段。
+  if (next.drawingGrid) next.drawingGrid=drawingGridSettings(next.drawingGrid);
+  /// 文档默认文字属性同时供编辑器与 DOCX 样式使用。
+  if (next.defaultTextFormat) next.defaultTextFormat=defaultTextFormatSettings(next.defaultTextFormat);
   for (const key of ['header', 'footer', 'watermark']) next[key] = String(next[key] || '').slice(0, 400);
   return next;
+}
+
+/**
+ * @brief 校验绘图参考线配置及网格尺寸。
+ * @param {object} [value] 文档或本机的已保存设置。
+ * @returns {object} 可供绘制和编辑使用的网格信息。
+ */
+export function drawingGridSettings(value) {
+  /// 按默认字段的类型筛选配置，分别约束间距、起点和显示频率。
+  const sizes={horizontal:[.05,50],vertical:[.05,50],originX:[0,55.88],originY:[0,55.88],verticalEvery:[1,32],horizontalEvery:[1,32]};
+  return Object.fromEntries(Object.entries(defaultDrawingGrid).map(([key,fallback])=>{
+    const selected=value?.[key];
+    if (typeof fallback==='boolean') return [key,typeof selected==='boolean'?selected:fallback];
+    const points=Number(selected);
+    return [key,selected!=null&&Number.isFinite(points)?clamp(points,...sizes[key]):fallback];
+  }));
+}
+
+/**
+ * @brief 将默认正文字体、颜色和缩进转换为可写入文档的格式。
+ * @param {object} value 当前文档或对话框提供的格式。
+ * @returns {object} 已校验的正文字体和段落字段。
+ */
+export function defaultTextFormatSettings(value) {
+  /// 空字体沿用当前主题，数字使用磅值并保留负缩进。
+  const font=key=>{
+    const name=String(value?.[key]||'').trim().slice(0,80);
+    return /^[\p{L}\p{N}\p{M} ._()@-]+$/u.test(name)?name:'';
+  };
+  const point=key=>clamp(Number(value?.[key])||0,-1584,1584);
+  return {
+    chinese:font('chinese'),latin:font('latin'),size:clamp(Number(value?.size)||11,1,1638),
+    color:colorIsValid(value?.color)?value.color:null,
+    left:point('left'),right:point('right'),firstLine:point('firstLine'),
+    align:['left','center','right','justify'].includes(value?.align)?value.align:'left',
+  };
 }
 
 const boundedInteger = (value,low,high,fallback) => Number.isFinite(Number(value)) ? clamp(Math.round(Number(value)),low,high) : fallback;

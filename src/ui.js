@@ -23,7 +23,7 @@ export function paintIcons(root = document) {
       node.dataset.officeImage=asset.name;
       node.dataset.officeArt='vector';
       node.innerHTML=asset.vector;
-    } else if (asset) {
+    } else if (asset?.name) {
       node=marker.ownerDocument.createElement('span');
       node.className=`icon office-icon ${marker.className}`;
       node.setAttribute('aria-hidden','true');
@@ -39,6 +39,12 @@ export function paintIcons(root = document) {
     } else {
       const glyph=lucide[glyphName]||lucide.Square;
       node=lucide.createElement(glyph,{class:`icon ${marker.className}`,'aria-hidden':'true','stroke-width':'1.45'});
+    }
+    /// 记录布局命令的原生图集格，浅色 144 DPI 下由样式表选择。
+    if (asset?.layoutGlyph) {
+      const {large,slot}=asset.layoutGlyph;
+      node.dataset.wordLayoutGlyph=large?'large':'small';
+      node.style.setProperty('--word-layout-glyph-x',`${-(large?32:16)*slot}px`);
     }
     marker.replaceWith(node);
   }

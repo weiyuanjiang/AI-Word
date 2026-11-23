@@ -63,7 +63,8 @@ function regroupEntries(editor,entries,selected) {
 }
 
 export function objectGroupAvailability(editor,selectedObjectIds) {
-  const availability={group:false,ungroup:false,regroup:false};
+  /// 组合和排列菜单共享选中的浮动对象数量。
+  const availability={group:false,ungroup:false,regroup:false,floatingCount:0};
   const selected=editor?.state.selection;
   if (!editor?.isEditable||!(selected instanceof NodeSelection)||!objectTypes.has(selected.node.type.name)) return availability;
   const entries=getObjects(editor);
@@ -72,6 +73,7 @@ export function objectGroupAvailability(editor,selectedObjectIds) {
     group:Boolean(groupingGeometry(editor,active)),
     ungroup:active.length===1&&active[0].node.type.name==='wordGroup'&&!active[0].node.attrs.hidden,
     regroup:Boolean(groupingGeometry(editor,regroupEntries(editor,entries,active))),
+    floatingCount:active.filter(entry=>entry.floating&&!entry.node.attrs.hidden).length,
   };
 }
 

@@ -167,6 +167,23 @@
 .office-font-dialog .office-effects { display: grid; grid-template-columns: 1fr 1fr; }
 .office-font-preview { display: grid; place-items: center; min-height: 54px; overflow: hidden; border: 1px solid var(--line); border-bottom-color: #666; background: var(--ribbon); }
 
+/** @brief 文档默认值窗口分开排列字体、段落位置与间距。 */
+.word-dialog.word-style-defaults-dialog { width:min(461px,calc(100vw - 24px)); }
+.word-style-defaults-dialog #dialog-form { display:flex; flex-direction:column; height:min(606px,calc(100vh - 24px)); }
+.word-style-defaults-dialog .dialog-body { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; }
+.word-style-defaults-dialog .office-tabs { flex:none; }
+.word-style-defaults-dialog .office-tab-group { flex:1; overflow:auto; }
+.word-default-fonts { display:grid; grid-template-columns:minmax(0,242px) 69px; justify-content:space-between; gap:12px; padding:0 9px; }
+.word-default-fonts > div > .dialog-field { display:flex; flex-direction:column; align-items:stretch; gap:2px; }
+.word-default-fonts select[size] { padding:0; }
+.word-default-color { display:flex; align-items:center; gap:4px; }
+.word-default-color > .dialog-field:first-child { flex:1; }
+.word-default-position,.word-default-spacing { display:grid; grid-template-columns:minmax(0,1fr) 86px 67px; gap:10px; align-items:start; }
+.word-style-defaults-dialog :is(.word-default-position,.word-default-spacing) > .dialog-field { display:flex; flex-direction:column; align-items:stretch; }
+.word-default-scope { display:flex; flex:none; align-items:center; gap:10px; min-height:35px; }
+.word-default-scope label { display:flex; align-items:center; gap:4px; }
+.word-default-scope input { accent-color:#0069bd; }
+
 .word-dialog.office-paragraph-dialog { width: min(422px, calc(100vw - 24px)); }
 .office-paragraph-dialog .office-tab-group { min-height: min(315px, 51vh); }
 .office-paragraph-dialog .office-tab-group + fieldset { margin-top: 11px; }
@@ -174,10 +191,16 @@
 .office-paragraph-preview p { width: 100%; }
 
 /** @brief 页面设置沿用 Windows 原生页签、分组线和纸张预览位置。 */
-.word-dialog.office-page-dialog { width:min(419px,calc(100vw - 24px)); }
+.word-dialog.office-page-dialog { width:min(420px,calc(100vw - 24px)); }
+.office-page-dialog #dialog-form { display:flex; flex-direction:column; height:min(659px,calc(100vh - 24px)); }
+.office-page-dialog .dialog-body { min-height:0; max-height:none; flex:1; overflow-y:auto; }
+.office-page-dialog .dialog-actions { flex:0 0 46px; }
 .office-page-dialog .office-tab-group { min-height:min(319px,45vh); }
-.office-page-dialog .office-tab-group + fieldset { margin-top:17px; }
-.office-page-dialog .office-paper-preview { align-items:center; justify-content:flex-start; min-height:151px; padding-left:48px; }
+.office-page-dialog .office-tab-group .office-fieldset { padding-block:3px; margin-bottom:8px; }
+.office-page-dialog .office-two-columns { row-gap:0; }
+.office-page-dialog .office-tab-group + fieldset { margin-top:9px; }
+.office-page-dialog .office-paper-preview { align-items:center; justify-content:flex-start; min-height:140px; padding-left:53px; }
+.office-page-dialog [data-office-panel='documentGrid'] [name='columns'] { width:72px; }
 .office-page-dialog [data-paper-sample][data-text-direction='tbRl'] span {
   width:68%; height:100%; background:repeating-linear-gradient(to left,#585858 0 1px,transparent 1px var(--office-grid-pitch,4px));
 }
@@ -186,6 +209,7 @@
 .office-page-scope { display:flex; align-items:center; gap:6px; justify-content:space-between; margin:0 8px 6px; }
 .office-page-scope > .dialog-field { width:min(56%,190px); }
 .office-page-scope [data-page-suboptions] { display:flex; gap:5px; }
+.office-page-scope [data-page-suboptions][hidden] { display:none; }
 .office-page-scope [data-page-suboptions] button { min-height:24px; padding:2px 6px; border:1px solid var(--line); background:var(--ribbon); border-radius:2px; }
 .office-page-scope [data-page-suboptions] button:hover { background:var(--accent-soft); }
 .office-page-dialog .office-page-margins .dialog-field { grid-template-columns: 81px minmax(52px, 1fr); }
@@ -193,6 +217,15 @@
 .office-grid-choice { display: flex; gap: 5px; align-items: center; min-height: 24px; }
 .office-grid-choice input { margin: 0; accent-color: #0078d4; }
 .word-dialog.office-page-subdialog { width:min(393px,calc(100vw - 24px)); }
+/** @brief 绘图网格窗口沿用原生的窄尺寸和逐区排列。 */
+.word-dialog.word-drawing-grid-dialog { width:min(298px,calc(100vw - 24px)); }
+.word-drawing-grid-dialog .office-fieldset { padding-inline:4px; }
+.word-drawing-grid-dialog .office-fieldset .dialog-field:not(.check-field) { grid-template-columns: 114px 80px; }
+.word-drawing-grid-dialog .word-drawing-grid-indent { padding-inline-start:18px; }
+.word-drawing-grid-dialog .word-drawing-grid-interval { display:flex; align-items:center; gap:6px; }
+.word-drawing-grid-dialog .word-drawing-grid-interval label + label { display:block; width:80px; }
+.word-drawing-grid-dialog .word-drawing-grid-interval label + label span { position:absolute; clip-path:inset(50%); }
+.word-drawing-grid-dialog .word-drawing-grid-interval input[type='number'] { width:100%; }
 /** @brief 文字方向对话框并列展示五个方向选项和一张动态纸样。 */
 .word-dialog.office-direction-dialog { width:min(326px,calc(100vw - 24px)); }
 .office-direction-columns { display:grid; grid-template-columns:1.15fr 1fr; gap:8px; }

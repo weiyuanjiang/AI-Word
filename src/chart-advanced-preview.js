@@ -5,6 +5,8 @@
 import { chartColor } from './chart-model.js';
 
 const area={x:52,y:52,w:478,h:208};
+/** @brief 瀑布图在上方主题与图例之后保留原生绘图区域。 */
+const waterfallArea={x:34,y:78,w:520,h:211};
 const number=value=>Number(Number(value).toPrecision(3)).toString();
 
 /**
@@ -14,38 +16,42 @@ const number=value=>Number(Number(value).toPrecision(3)).toString();
  * @param {number[]} values 图表的数值边界样本。
  * @param {string[]} labels 刻度中的类别。
  * @param {boolean} [includeZero=true] 是否显示零基准。
+ * @param {object} [plot=area] 绘图区的画布坐标。
+ * @param {number} [tickTarget=6] 数值轴自动刻度的目标间隔数。
  * @returns {object} 类别和数值的画布坐标映射。
  */
-function drawAxes(pen,data,values,labels,includeZero=true) {
+function drawAxes(pen,data,values,labels,includeZero=true,plot=area,tickTarget=6) {
   /// 先计算数据边界，再将刻度扩展到便于读数的步长。
   const finite=values.filter(Number.isFinite);
   const low=Math.min(...finite,includeZero?0:Infinity);
   const high=Math.max(...finite,includeZero?0:-Infinity);
   const width=Number.isFinite(high-low)?Math.max(.00001,high-low):1;
-  const unit=10**Math.floor(Math.log10(width/6));
-  const step=[1,2,2.5,5,10].map(multiplier=>multiplier*unit).find(value=>value>=width/6)||1;
+  const target=width/tickTarget;
+  const unit=10**Math.floor(Math.log10(target));
+  const step=[1,2,2.5,5,10].map(multiplier=>multiplier*unit).find(value=>value>=target)||1;
   const from=Math.floor((Number.isFinite(low)?low:0)/step)*step;
   const to=Math.max(from+step,Math.ceil((Number.isFinite(high)?high:1)/step)*step);
-  const x=index=>area.x+area.w*(index+.5)/Math.max(1,labels.length);
-  const y=value=>area.y+area.h*(1-(value-from)/(to-from));
+  const x=index=>plot.x+plot.w*(index+.5)/Math.max(1,labels.length);
+  const y=value=>plot.y+plot.h*(1-(value-from)/(to-from));
   pen.font='10px DengXian, sans-serif';
   pen.textAlign='right';
   pen.fillStyle=data.labelColor;
   pen.strokeStyle=data.gridColor;
   pen.lineWidth=1;
-  for (let i=0;i<=10;i++) {
+  /// 起点与终点分别向外取整，保留负值和最高值两端的刻度。
+  for (let i=0;i<=tickTarget+2;i++) {
     const value=from+i*step;
     if (value>to+step*.01) break;
     const coordinate=y(value);
     pen.beginPath();
-    pen.moveTo(area.x,coordinate);
-    pen.lineTo(area.x+area.w,coordinate);
+    pen.moveTo(plot.x,coordinate);
+    pen.lineTo(plot.x+plot.w,coordinate);
     if (data.showGridlines) pen.stroke();
-    pen.fillText(number(value),area.x-6,coordinate+4);
+    pen.fillText(number(value),plot.x-6,coordinate+4);
   }
   pen.textAlign='center';
-  labels.forEach((label,index)=>pen.fillText(label,x(index),area.y+area.h+17,area.w/labels.length-2));
-  return {x,y,from,to,step:area.w/Math.max(1,labels.length)};
+  labels.forEach((label,index)=>pen.fillText(label,x(index),plot.y+plot.h+17,plot.w/labels.length-2));
+  return {x,y,from,to,step:plot.w/Math.max(1,labels.length)};
 }
 
 /**
@@ -64,7 +70,8 @@ function waterfall(pen,data) {
     running=baseline+value;
     return {baseline,top:running,color:chartColor(data,total?2:value<0?1:0),value};
   });
-  const {x,y,step}=drawAxes(pen,data,bars.flatMap(item=>[item.baseline,item.top]),data.categories);
+  /// 使用实际累计值生成密刻度，示例数据的主刻度为 20。
+  const {x,y,step}=drawAxes(pen,data,bars.flatMap(item=>[item.baseline,item.top]),data.categories,true,waterfallArea,9);
   const width=step*.66;
   bars.forEach((entry,index)=>{
     /// 连接相邻数据点，并分别定位正负数据的标签。

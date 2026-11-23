@@ -37,6 +37,8 @@ try {
   /// 使用独立目录接收真实 DOCX 写入。
   await application.evaluate(({dialog,BrowserWindow},path)=>{
     dialog.showSaveDialog=async()=>({canceled:false,filePath:path});
+    /// 用独立测试文档验证保存，失败退出时释放未保存的测试窗口。
+    dialog.showMessageBox=async()=>({response:1});
     BrowserWindow.getAllWindows()[0].setSize(1268,659);
   },target);
   await page.locator('[data-action="new"][data-arg="0"]').first().click();
@@ -143,8 +145,8 @@ try {
   /// 通过布局功能区设置自定义纸型，验证底部入口打开正确的纸张页。
   await tab('layout');
   await page.locator('[data-menu="margins"]').click();
-  /// 图库包含五个固定预设和一个上次使用的自定义预设。
-  assert.equal(await page.locator('[data-popup="margins"] .word-margin-option').count(),6);
+  /// 初始边距图库包含五个预设，确认自定义边距后才展示最近使用的预设。
+  assert.equal(await page.locator('[data-popup="margins"] .word-margin-option').count(),5);
   await page.locator('[data-popup="margins"] [data-arg="mirror"]').click();
   await page.locator('[data-menu="size"]').click();
   assert.equal(await page.locator('[data-popup="size"] .word-paper-option').count(),47);

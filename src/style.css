@@ -182,7 +182,16 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
 .canvas.web-mode .crop-mark, .canvas.read-mode .crop-mark { display: none; }
 .canvas.draft-mode .page { min-height: 100%; padding: 40px; }
 .canvas.draft-mode .crop-mark, .canvas.draft-mode .page-header, .canvas.draft-mode .page-footer { display: none; }
-.canvas.grid .page { background-image: linear-gradient(#a5b4bf28 1px, transparent 1px), linear-gradient(90deg, #a5b4bf28 1px, transparent 1px); background-size: 22px 22px; background-clip: content-box; }
+/** @brief 从绘图网格起点重复显示横线和可选的竖线。 */
+.canvas.grid .page {
+  background-image: linear-gradient(#a5b4bf65 1px,transparent 1px);
+  background-size: var(--drawing-grid-width,22px) var(--drawing-grid-height,22px);
+  background-position: var(--drawing-grid-x,0) var(--drawing-grid-y,0);
+  background-clip: content-box;
+}
+.canvas.grid .show-grid-vertical .page {
+  background-image: linear-gradient(#a5b4bf65 1px,transparent 1px),linear-gradient(90deg,#a5b4bf65 1px,transparent 1px);
+}
 .canvas.page-flow .document { display: flex; flex-direction: column; }
 /* @brief 以显示中的纸高及页隙排列文档页面。 */
 .canvas.page-segmented .page {

@@ -131,6 +131,10 @@
   background: #366cb420;
   pointer-events: none;
 }
+/** @brief 以原生对齐参考线的颜色标记浮动对象的吸附位置。 */
+.word-object-guide { position:fixed; z-index:2201; pointer-events:none; background:#4d9d1b; }
+.word-object-guide-x { width:1px; }
+.word-object-guide-y { height:1px; }
 .document .word-text-box {
   display: flex;
   flex-direction: column;

@@ -1,4 +1,4 @@
-import { colorIsValid, dimensions, effectiveMargins, escapeHtml as h, facingPages, fontName, fonts, isBookFold, languageLabels,
+import { colorIsValid, defaultTextFormatSettings, dimensions, drawingGridSettings, effectiveMargins, escapeHtml as h, facingPages, fontName, fonts, isBookFold, languageLabels,
   lineNumberSettings, lineRestartModes, marginPresets, multiplePageModes, pageBorderSettings, pageBorderStyles, pageSides,
   paperNames, paperSizes, sheetDimensions, splitSheets } from './model.js';
 import { $, close, icon, option, paintIcons } from './ui.js';
@@ -35,10 +35,32 @@ export function dialog(title, body, { accept = '确定', cancel = '取消', clas
   paintIcons(form);
   modal.returnValue = '';
   return new Promise(resolve => {
-    modal.addEventListener('close', () => resolve(modal.returnValue === 'accept' ? Object.fromEntries(new FormData(form)) : null), { once: true });
+    /// 每次打开绑定本轮的提交与关闭处理，结束后释放表单监听。
+    const finish=values=>{
+      form.removeEventListener('submit',submit);
+      modal.removeEventListener('close',closed);
+      resolve(values);
+    };
+    const closed=()=>{
+      /// 连续打开的窗口保持自己的监听，下一次确认读取当时的表单。
+      if (modal.open) return;
+      finish(modal.returnValue==='accept'?Object.fromEntries(new FormData(form)):null);
+    };
+    const submit=event=>{
+      /// 同步采集已经校验的字段，让确认命令先于下一次键盘或鼠标输入。
+      const button=event.submitter||form.querySelector('button[type="submit"][value="accept"]');
+      if (event.defaultPrevented||button?.value!=='accept') return;
+      const values=Object.fromEntries(new FormData(form));
+      event.preventDefault();
+      modal.close('accept');
+      finish(values);
+    };
+    modal.addEventListener('close',closed);
     if (modeless) modal.show();
     else modal.showModal();
     setup?.(form);
+    /// 具体窗口先校验并可拦截提交，统一处理程序负责接受有效数据。
+    form.addEventListener('submit',submit);
   });
 }
 
@@ -100,6 +122,64 @@ function bindTabs(root, onChange = () => {}) {
 const fontSizes = [...chineseFontSizes,...ribbonFontSizes.map(size=>[size,String(size)])];
 const fontStyles = [['regular', '常规'], ['italic', '倾斜'], ['bold', '加粗'], ['bolditalic', '加粗 倾斜']];
 const fontSample = '等线  AaBbCc';
+
+/**
+ * @brief 在样式默认值页编辑文档级文字和段落格式。
+ * @param {object} layout 文档当前的默认格式。
+ * @param {number[]} spacing 段前、段后和行距倍数。
+ * @param {string[]} families 本机字体列表。
+ * @returns {Promise<object|null>} 确认后的正文属性、间距与应用目标。
+ */
+export async function showWordStyleDefaults(layout,spacing,families) {
+  /// 使用 Word 的厘米缩进显示，文档模型继续以磅保存。
+  const pointsPerCentimeter=72/2.54;
+  const cm=points=>Number((points/pointsPerCentimeter).toFixed(2));
+  const current=defaultTextFormatSettings(layout.defaultTextFormat);
+  const list='word-default-fonts';
+  const fontOptions=[...new Set([...fonts,...families,current.chinese,current.latin])].filter(Boolean);
+  const fontList=`<datalist id="${list}">${fontOptions.map(name=>option(name)).join('')}</datalist>`;
+  const makeFont=(label,name,placeholder)=>field(label,name,current[name]||placeholder,{list});
+  const fontFields=`<div class="word-default-fonts"><div>
+    ${makeFont('中文字体(T):','chinese','+中文正文')}${makeFont('西文字体(O):','latin','+西文正文')}
+    <div class="word-default-color">${field('字体颜色(C):','color',current.color||'#000000',{type:'color'})}
+      ${checkbox('自动','automatic',!current.color)}</div></div>
+    <div>${numberField('字号(Z):','size',current.size,1,1638,.5)}
+      ${field('常用字号','sizeChoice',current.size,{options:fontSizes.filter(([key],index)=>fontSizes.findIndex(([other])=>other===key)===index),rows:3})}</div></div>`;
+  const positioning=group('段落位置',`<div class="word-default-position"><div>
+    ${numberField('左对齐(L):','left',cm(current.left),-55,55)}${numberField('右对齐(R):','right',cm(current.right),-55,55)}
+    ${field('对齐方式(G):','align',current.align,{options:[['left','左对齐'],['center','居中'],['right','右对齐'],['justify','两端对齐']]})}</div>
+    ${field('特殊格式(P):','indentType',current.firstLine<0?'hanging':current.firstLine>0?'first':'none',{options:[['none','(无)'],['first','首行缩进'],['hanging','悬挂缩进']]})}
+    ${numberField('磅值(Y):','firstLine',cm(Math.abs(current.firstLine)),0,55)}</div>`);
+  const [before,after,line]=spacing;
+  const spaces=group('段落间距',`<div class="word-default-spacing"><div>
+    ${numberField('段前(B):','before',before,0,1584)}${numberField('段后(A):','after',after,0,1584)}</div>
+    ${field('行距(N):','lineMode',line===1?'1':line===1.5?'1.5':line===2?'2':'multiple',{options:[['1','单倍行距'],['1.5','1.5 倍行距'],['2','双倍行距'],['multiple','多倍行距']]})}
+    ${numberField('设置值(A):','line',line,.5,12,.01)}</div>`);
+  const scope=`<div class="word-default-scope"><label><input type="radio" name="scope" value="document" checked>仅限此文档</label>
+    <label><input type="radio" name="scope" value="template">基于该模板的新文档</label></div>`;
+  const values=await dialog('管理样式',tabPanels([['styleDefaults','设置默认值(F)',fontList+fontFields+positioning+spaces]])+scope,{
+    className:'office-native-dialog word-style-defaults-dialog',
+    setup(root) {
+      /// 预设字号和行距回写数值输入，输入框状态随选项同步。
+      bindTabs(root);
+      root.oninput=event=>{
+        const name=event.target.name;
+        if (name==='sizeChoice') root.elements.size.value=valueOf(root,'sizeChoice');
+        if (name==='lineMode'&&valueOf(root,'lineMode')!=='multiple') root.elements.line.value=valueOf(root,'lineMode');
+        root.elements.firstLine.disabled=valueOf(root,'indentType')==='none';
+        root.elements.color.disabled=checked(root,'automatic');
+        root.elements.line.disabled=valueOf(root,'lineMode')!=='multiple';
+      };
+      root.oninput({target:root.elements.line});
+    },
+  });
+  if (!values) return null;
+  /// 转换字号、悬挂缩进与段落间距，主题字体由渲染器按照文档主题决定。
+  const {left,right,firstLine,indentType,automatic,...format}=values;
+  return {scope:values.scope,spacing:{before:Number(values.before),after:Number(values.after),line:Number(values.line??values.lineMode)},
+    text:defaultTextFormatSettings({...format,color:automatic?null:format.color,left:Number(left)*pointsPerCentimeter,right:Number(right)*pointsPerCentimeter,
+      firstLine:indentType==='none'?0:Number(firstLine)*pointsPerCentimeter*(indentType==='hanging'?-1:1)})};
+}
 
 function pickerColor(value) {
   if (colorIsValid(value)) return value;
@@ -277,13 +357,14 @@ const pageSectionTypes = [['continuous', '接续本页'], ['nextPage', '新建�
 const pageGridTypes = [['default', '无网格'], ['linesAndChars', '指定行和字符网格'], ['lines', '只指定行网格'], ['snapToChars', '文字对齐字符网格']];
 const pageVerticalAlignment = [['top', '顶端对齐'], ['center', '居中'], ['justify', '两端对齐'], ['bottom', '底端对齐']];
 
-function pageOptionsDialog(title, body, setup, className = '') {
-  if (!modal.open) return dialog(title,body,{setup,className:'office-native-dialog office-page-subdialog '+className});
+function pageOptionsDialog(title, body, setup, className = '', leftActions = '') {
+  /// 独立入口与页面设置中的子窗口使用同一份表单及确认操作。
+  if (!modal.open) return dialog(title,body,{setup,className:'office-native-dialog office-page-subdialog '+className,leftActions});
   const nested=document.createElement('dialog');
   nested.className='word-dialog office-native-dialog office-page-subdialog '+className;
   nested.setAttribute('aria-label',title);
   nested.innerHTML=`<form method="dialog"><div class="dialog-title"><span>${h(title)}</span>${close('dismissPageOptions')}</div>
-    <div class="dialog-body">${body}</div><div class="dialog-actions"><button type="submit" class="primary-button" value="accept">确定</button>
+    <div class="dialog-body">${body}</div><div class="dialog-actions">${leftActions?`<div class="dialog-left-actions">${leftActions}</div>`:''}<button type="submit" class="primary-button" value="accept">确定</button>
     <button type="button" data-action="dismissPageOptions">取消</button></div></form>`;
   document.body.append(nested);
   paintIcons(nested);
@@ -298,6 +379,63 @@ function pageOptionsDialog(title, body, setup, className = '') {
     nested.showModal();
     setup?.(root);
   });
+}
+
+/**
+ * @brief 编辑应用于当前编辑窗口的对象网格与参考线。
+ * @param {object} settings 已保存的绘图配置。
+ * @param {boolean} visible 网格线当前是否可见。
+ * @param {object} layout 用于计算网格起点的页面版式。
+ * @returns {Promise<object|null>} 网格显示状态、间隔和吸附选项。
+ */
+export async function showDrawingGridDialog(settings,visible,layout) {
+  /// 页边距起点反映当前节，显式坐标在切换起点类型时保留。
+  const current=drawingGridSettings(settings);
+  const checks={guides:'显示对齐参考线(D)',pageGuides:'页面参考线(P)',marginGuides:'边距参考线(A)',
+    paragraphGuides:'段落参考线(G)',objectSnap:'对象与其他对象对齐(N)',marginOrigin:'使用页边距(M)',
+    displayVertical:'垂直间隔(T)',snapHidden:'网格线未显示时对象与网格对齐(S)'};
+  const check=key=>checkbox(checks[key],key,current[key]);
+  const spacing=group('网格设置',numberField('水平间距(Z)（字符）','horizontal',current.horizontal,.05,50)+
+    numberField('垂直间距(V)（行）','vertical',current.vertical,.05,50));
+  const origin=group('网格起点',check('marginOrigin')+
+    numberField('水平起点(O)（厘米）','originX',current.originX,0,55.88)+
+    numberField('垂直起点(R)（厘米）','originY',current.originY,0,55.88));
+  const display=group('显示网格',checkbox('在屏幕上显示网格线(L)','showGrid',visible)+
+    `<div class="word-drawing-grid-interval">${check('displayVertical')}${numberField('垂直间隔','verticalEvery',current.verticalEvery,1,32,1)}</div>`+
+    numberField('水平间隔(H)','horizontalEvery',current.horizontalEvery,1,32,1)+check('snapHidden'));
+  const body=group('对齐参考线',check('guides')+`<div class="word-drawing-grid-indent">${check('pageGuides')}${check('marginGuides')}${check('paragraphGuides')}</div>`)+
+    group('对象对齐',check('objectSnap'))+spacing+origin+display+'<input type="hidden" name="setDefault">';
+  const result=await pageOptionsDialog('网格线和参考线',body,root=>{
+    /// 依据父选项约束子控件，并在使用页边距时显示实际纸张位置。
+    const margins=effectiveMargins(layout);
+    const refresh=event=>{
+      const useMargins=checked(root,'marginOrigin');
+      for (const [name,value] of [['originX',margins.left],['originY',margins.top]]) {
+        const input=root.elements[name];
+        if (!input.disabled && event?.target===input && input.validity.valid && input.value!=='') current[name]=input.valueAsNumber;
+        if (useMargins||input.disabled) input.value=String(useMargins?Number((value/10).toFixed(2)):current[name]);
+        input.disabled=useMargins;
+      }
+      for (const key of ['pageGuides','marginGuides','paragraphGuides']) root.elements[key].disabled=!checked(root,'guides');
+      for (const key of ['displayVertical','horizontalEvery']) root.elements[key].disabled=!checked(root,'showGrid');
+      root.elements.verticalEvery.disabled=!checked(root,'showGrid')||!checked(root,'displayVertical');
+    };
+    root.oninput=refresh;
+    $('[data-drawing-grid-default]',root).onclick=()=>{
+      /// 默认值确认后由调用方写入本机配置。
+      if (!root.reportValidity()) return;
+      root.elements.setDefault.value='true';
+      root.requestSubmit(root.querySelector('button[type=submit]'));
+    };
+    refresh();
+  },'word-drawing-grid-dialog','<button type="button" data-drawing-grid-default>设为默认值(E)</button>');
+  if (!result) return null;
+  /// 已禁用的子控件保留此前有效的设定。
+  const flags=Object.fromEntries(Object.keys(checks).map(key=>[key,
+    Object.hasOwn(result,key)||(['pageGuides','marginGuides','paragraphGuides'].includes(key)&&!result.guides||
+      key==='displayVertical'&&!result.showGrid)&&current[key]]));
+  const measurements=Object.fromEntries(['horizontal','vertical','originX','originY','horizontalEvery','verticalEvery'].map(key=>[key,Number(result[key]??current[key])]));
+  return {settings:{...flags,...measurements},visible:Boolean(result.showGrid),setDefault:Boolean(result.setDefault)};
 }
 
 export async function showLineNumbersDialog(layout) {
@@ -529,7 +667,8 @@ export async function showWordThemeFonts(layout,name,installed) {
   return answer?{name:answer.name,fonts:[[answer.majorLatin,answer.majorChinese],[answer.minorLatin,answer.minorChinese]]}:null;
 }
 
-export async function showPageSetupDialog(layout, { scopes = ['document', 'section', 'fromHere'], selectedScope = scopes[0], selectedTab = 'margins' } = {}) {
+export async function showPageSetupDialog(layout, { scopes = ['document', 'section', 'fromHere'], selectedScope = scopes[0], selectedTab = 'margins',
+  drawingGrid,showDrawingGrid=false } = {}) {
   const initialMargins = layout.margins || marginPresets.normal;
   const distance = (label, name, initial, max = 50) => numberField(label, name, initial / 10, 0, max);
   const orientation = layout.orientation || 'portrait';
@@ -566,7 +705,8 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
   const scopeOptions = pageScopeOptions.filter(([key]) => scopes.includes(key));
   const preview = group('预览', '<div class="office-paper-preview"><div data-paper-sample><span></span></div><div data-paper-sample hidden><span></span></div></div>') +
     `<div class="office-page-scope">${field('应用于(Y)', 'applyTo', selectedScope, { options: scopeOptions.length ? scopeOptions : [pageScopeOptions[0]] })}
-    <div data-page-suboptions ${selectedTab==='pageLayout'?'':'hidden'}><button type="button" data-line-numbers>行号(N)…</button><button type="button" data-section-border>边框(B)…</button></div></div>
+    <div data-page-suboptions="pageLayout" ${selectedTab==='pageLayout'?'':'hidden'}><button type="button" data-line-numbers>行号(N)…</button><button type="button" data-section-border>边框(B)…</button></div>
+    <div data-page-suboptions="documentGrid" ${selectedTab==='documentGrid'?'':'hidden'}><button type="button" data-page-drawing-grid>绘图网格(W)…</button></div></div>
     <input type="hidden" name="setDefault" value="">`;
   let childValues={};
   let changedGridLines=false;
@@ -576,7 +716,10 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
     className: 'office-native-dialog office-page-dialog',
     leftActions: '<button type="button" data-page-default>设为默认值(D)</button>',
     setup(root) {
-      bindTabs(root,key=>{$('[data-page-suboptions]',root).hidden=key!=='pageLayout';});
+      /// 各页签显示自己的子窗口入口，共享纸张和应用范围。
+      bindTabs(root,key=>{
+        for (const options of root.querySelectorAll('[data-page-suboptions]')) options.hidden=key!==options.dataset.pageSuboptions;
+      });
       const samples=[...root.querySelectorAll('[data-paper-sample]')];
       let bindingPosition=layout.gutterPosition||'left';
       const refresh = (event) => {
@@ -651,6 +794,12 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
       $('[data-section-border]',root).onclick=async()=>{
         const changes=await showPageBorderDialog({...layout,...childValues},{withScope:false});
         if (changes) childValues={...childValues,...changes};
+      };
+      $('[data-page-drawing-grid]',root).onclick=async()=>{
+        /// 子窗口确认后暂存配置，由页面设置统一提交。
+        const previous=childValues.drawingGridChoice;
+        const result=await showDrawingGridDialog(previous?.settings||drawingGrid,previous?.visible??showDrawingGrid,layout);
+        if (result) childValues.drawingGridChoice=result;
       };
       $('[data-page-default]', root).onclick = () => {
         root.elements.setDefault.value = 'true';

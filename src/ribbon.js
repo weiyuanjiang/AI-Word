@@ -56,19 +56,27 @@ const group = (label, content, launcher, className = '') => `<section class="r-g
  * @brief 在布局功能区中渲染带测量单位的段落输入框。
  * @param {string} label 字段显示名。
  * @param {string} key 编辑器段落属性。
- * @param {number} value 当前磅值。
+ * @param {number} value 当前属性的值。
  * @param {string} unit 功能区显示单位。
  * @param {string} iconName 字段的图标。
  * @param {number} [scale=1] 每个显示单位所对应的磅值。
- * @returns {string} 具有原生加减步进的输入控件。
+ * @param {boolean} [disabled=false] 字段是否处于只读状态。
+ * @returns {string} 具有独立上下步进按钮的测量输入控件。
  */
-function layoutNumber(label,key,value,unit,iconName,scale=1) {
-  /// 设置输入步进并把显示单位放在数值框内，与文档实际磅值分开。
+function layoutNumber(label,key,value,unit,iconName,scale=1,disabled=false) {
+  /// 设置有界的数字步进，编辑器使用磅值，输入框使用标出的测量单位。
   const shown=Number(((value||0)/scale).toFixed(2));
   const indent=key.startsWith('indent');
-  return `<label class="r-number">${icon(iconName)}<span>${label}:</span><span class="r-number-value" style="--r-number-text:${String(shown).length}ch">
-    <input data-change="${key}" data-layout-scale="${scale}" type="number" min="${indent?-100:0}" max="${indent?100:300}" step="${indent ? .5 : 6}"
-      value="${shown}" aria-label="${label}"><span class="r-number-unit" aria-hidden="true">${unit}</span></span></label>`;
+  const step=indent||unit==='行'?.5:6;
+  const unavailable=disabled?' disabled':'';
+  /// 将步进按钮放在输入框右侧，保留数字键入和方向键的原生操作。
+  return `<div class="r-number">${icon(iconName)}<span>${label}:</span><span class="r-number-value" style="--r-number-text:${String(shown).length}ch">
+    <input data-change="${key}" data-layout-scale="${scale}" type="number" min="${indent?-100:0}" max="${indent?100:300}" step="${step}"
+      value="${shown}" aria-valuetext="${shown} ${unit}" aria-label="${label}"${unavailable}><span class="r-number-unit" aria-hidden="true">${unit}</span>
+    <span class="r-number-steps">
+      <button type="button" data-layout-step="1" aria-label="增大${label}"${unavailable}></button>
+      <button type="button" data-layout-step="-1" aria-label="减小${label}"${unavailable}></button>
+    </span></span></div>`;
 }
 
 /**
@@ -160,13 +168,14 @@ export function miniFormatRibbon(ctx) {
  * @returns {string[]} 按功能排列的插入工具组。
  */
 function insert(ctx) {
-  /// 页面采用三行小按钮，链接、插图和文本组保留独立的入口。
+  /// 页面采用三行小按钮，插图按本机顺序并排显示大图标。
   return [
     group('页面',column(lmenu('FileText','封面','cover'),line('File','空白页','blankPage'),line('SeparatorHorizontal','分页','pageBreak')),null,'r-insert-pages'),
     group('表格',menu('Table','表格','insertTable',{color:'blue'}),null,'r-insert-table'),
-    group('插图',menu('Image','图片','pictures',{color:'blue'})+
-      column(lmenu('Shapes','形状','shapes',{color:'blue'}),line('Sticker','图标','insertIcons',{color:'blue'}),splitTool('Box','3D 模型','insertModel3D','modelSources',{text:true,disabled:!ctx.editor.isEditable}))+
-      column(line('Workflow','SmartArt','diagram',{color:'green'}),line('ChartColumn','图表','chart',{color:'blue'}),line('ScanLine','屏幕截图','screenImage'))),
+    group('插图',menu('Image','图片','pictures',{color:'blue'})+menu('Shapes','形状','shapes',{color:'blue'})+
+      big('Sticker','图标','insertIcons',{color:'blue'})+splitTool('Box','3D 模型','insertModel3D','modelSources',{large:true,disabled:!ctx.editor.isEditable})+
+      big('Workflow','SmartArt','diagram',{color:'green'})+big('ChartColumn','图表','chart',{color:'blue'})+
+      big('ScanLine','屏幕截图','screenImage'),null,'r-insert-illustrations'),
     group('链接',column(lmenu('Link2','链接','links'),line('Bookmark','书签','bookmark'),line('ExternalLink','交叉引用','crossReference'))),
     group('批注', big('MessageSquarePlus','批注','newComment',{ color:'green' })),
     group('页眉和页脚',column(lmenu('PanelTop','页眉','headers',{color:'orange'}),lmenu('PanelBottom','页脚','footers',{color:'orange'}),lmenu('FileDigit','页码','pageNumbers',{color:'blue'}))),
@@ -190,25 +199,41 @@ function design({designLayout}) {
     group('页面背景', menu('Stamp','水印','watermarks',{ color:'purple' }) + menu('PaintBucket','页面颜色','pageColor',{ color:'orange' }) + big('PanelTop','页面边框','pageBorder',{ color:'blue' }))];
 }
 
+/**
+ * @brief 显示布局选项卡的对象排列命令。
+ * @param {object} context 编辑器和组合命令的当前可用状态。
+ * @returns {string} 根据选定对象启用的排列功能组。
+ */
 function arrange({ editor, objectGroup }) {
+  /// 依据选区、环绕方式和组合状态更新命令的可用性。
   const selection=editor.state?.selection.node;
   const isSelected=objectTypes.has(selection?.type.name);
   const isFloating=Boolean(isSelected&&selection.attrs.floating);
   const canGroup=objectGroup?.group||objectGroup?.ungroup||objectGroup?.regroup;
   return group('排列',menu('PanelTop','位置','objectPosition',{disabled:!isSelected})+menu('TextWrap','环绕文字','objectWrap',{disabled:!isSelected})+
     menu('Layers','上移一层','objectForward',{disabled:!isFloating})+menu('Layers2','下移一层','objectBackward',{disabled:!isFloating})+
-    big('PanelsTopLeft','选择窗格','objects',{color:'orange'})+column(lmenu('AlignCenter','对齐','objectAlign',{disabled:!isSelected}),lmenu('Group','组合','objectGroup',{disabled:!canGroup}),lmenu('RotateCw','旋转','rotate',{disabled:!isSelected})));
+    big('PanelsTopLeft','选择窗格','objects',{color:'orange'})+column(lmenu('AlignCenter','对齐','objectAlign'),lmenu('Group','组合','objectGroup',{disabled:!canGroup}),lmenu('RotateCw','旋转','rotate',{disabled:!isSelected})),null,'r-layout-arrange');
 }
 
+/**
+ * @brief 渲染页面设置、稿纸、段落和对象排列功能组。
+ * @param {object} ctx 当前文档及选区的编辑上下文。
+ * @returns {string[]} 布局选项卡的功能组。
+ */
 function layout(ctx) {
+  /// 标题沿用段落的尺寸控件，已设定的标题属性覆盖正文类型的默认属性。
   const {editor}=ctx;
   const a = { ...editor.getAttributes('paragraph'), ...Object.fromEntries(Object.entries(editor.getAttributes('heading')).filter(([,value]) => value != null)) };
-  /// 缩进以当前文字的字符宽度显示，段前段后仍以磅值编辑。
+  /// 缩进按选区字号换算，保留导入文档以及步进操作设置的行距单位。
   const characterWidth=parseFloat(wordSelectionFont(editor).fontSize)||11;
-  return [group('页面设置', menu('TextCursor','文字方向','writingDirection') + menu('PanelsTopLeft','页边距','margins',{ color:'blue' }) + menu('Files','纸张方向','orientation') + menu('FileText','纸张大小','size',{ color:'blue' }) + menu('Columns3','栏','columns',{ color:'blue' }) + column(lmenu('SeparatorHorizontal','分隔符','breaks'), lmenu('ListOrdered','行号','lineNumbers'), lmenu('Baseline','断字','hyphenation')), 'pageSetup'),
-    group('稿纸', big('Grid3X3','稿纸设置','grid',{ color:'blue' })),
-    group('段落', column('<span class="r-layout-label">缩进</span>',layoutNumber('左','indentLeft',a.indentLeft,'字符','IndentIncrease',characterWidth),layoutNumber('右','indentRight',a.indentRight,'字符','IndentDecrease',characterWidth)) +
-      column('<span class="r-layout-label">间距</span>',layoutNumber('段前','spaceBefore',a.spaceBefore,'磅','ListPlus'),layoutNumber('段后','spaceAfter',a.spaceAfter??8,'磅','ListEnd')), 'paragraphDialog','r-layout-paragraph'),
+  const disabled=!editor.isEditable;
+  const beforeInLines=a.spaceBeforeLines!=null||!a.spaceBefore;
+  const beforeKey=beforeInLines?'spaceBeforeLines':'spaceBefore';
+  const afterKey=a.spaceAfterLines!=null?'spaceAfterLines':'spaceAfter';
+  return [group('页面设置', menu('TextCursor','文字方向','writingDirection') + menu('PanelsTopLeft','页边距','margins',{ color:'blue' }) + menu('Files','纸张方向','orientation') + menu('FileText','纸张大小','size',{ color:'blue' }) + menu('Columns3','栏','columns',{ color:'blue' }) + column(lmenu('SeparatorHorizontal','分隔符','breaks'), lmenu('ListOrdered','行号','lineNumbers'), lmenu('Baseline','断字','hyphenation')), 'pageSetup','r-layout-page'),
+    group('稿纸', big('Grid3X3','稿纸设置','grid',{ color:'blue' }),null,'r-layout-genko'),
+    group('段落', column('<span class="r-layout-label">缩进</span>',layoutNumber('左','indentLeft',a.indentLeft,'字符','IndentIncrease',characterWidth,disabled),layoutNumber('右','indentRight',a.indentRight,'字符','IndentDecrease',characterWidth,disabled)) +
+      column('<span class="r-layout-label">间距</span>',layoutNumber('段前',beforeKey,a[beforeKey]??0,beforeInLines?'行':'磅','ListPlus',1,disabled),layoutNumber('段后',afterKey,a[afterKey]??8,afterKey==='spaceAfterLines'?'行':'磅','ListEnd',1,disabled)), 'paragraphDialog','r-layout-paragraph'),
     arrange(ctx)];
 }
 

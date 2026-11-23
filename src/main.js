@@ -10,9 +10,9 @@ import { createEditor, getHeadings, highlightSearch, paginateEditor, replaceMatc
 import { paginateColumns } from './column-layout.js';
 import { dialog, dismissDialog, field, prompt, showOptions } from './dialogs.js';
 import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
-import { undoDepth } from '@tiptap/pm/history';
+import { closeHistory, undoDepth } from '@tiptap/pm/history';
 import { menuContent } from './menus.js';
-import { clamp, defaultPreferences, dimensions, effectiveMargins, escapeHtml as h, facingPages, getStats, languageLabels, makeDocument,
+import { clamp, defaultPreferences, dimensions, drawingGridSettings, effectiveMargins, escapeHtml as h, facingPages, getStats, languageLabels, makeDocument,
   normalizeLayout, normalizeWordThemeScheme, paragraph, templates } from './model.js';
 import { printContent, renderPdf, sheetPrintPayload } from './printing.js';
 import { showNativeLayout } from './native-layout-view.js';
@@ -487,6 +487,10 @@ function syncPage() {
   const layout=reviewSectionLayout(active);
   const margins=effectiveMargins(layout);
   const [width,height] = dimensions(layout);
+  /// 绘图网格和文本行网格共用纸张尺寸，各自保留间距和显示选项。
+  const drawing=drawingGridSettings(layout.drawingGrid||state.prefs.drawingGrid);
+  const gridWidth=drawing.horizontal*11*96/72;
+  const gridHeight=drawing.vertical*(layout.gridLinePitch||5.5)*96/25.4;
   /// 隐藏页面间空白时压缩页边距所占的显示空间，保留真实打印尺寸。
   const compactPages=state.mode==='print'&&state.prefs.pageWhiteSpace===false;
   const displayHeight=compactPages?height-margins.top-margins.bottom+3:height;
@@ -507,6 +511,13 @@ function syncPage() {
     sheet.style.setProperty('--grid-pitch',`${layout.gridLinePitch||5}mm`);
     sheet.style.setProperty('--grid-character-space',`${layout.gridCharacterSpace||0}pt`);
     sheet.style.setProperty('--grid-character-pitch',`${characterGrid(layout)?10.5+(layout.gridCharacterSpace||0):15.6}pt`);
+    /// 参考线拖动与页面背景按相同网格单位计算坐标。
+    sheet.style.setProperty('--drawing-grid-width',`${gridWidth*drawing.verticalEvery}px`);
+    sheet.style.setProperty('--drawing-grid-height',`${gridHeight*drawing.horizontalEvery}px`);
+    sheet.style.setProperty('--drawing-grid-x',`${drawing.marginOrigin?margins.left:drawing.originX*10}mm`);
+    sheet.style.setProperty('--drawing-grid-y',`${drawing.marginOrigin?margins.top:drawing.originY*10}mm`);
+    sheet.classList.toggle('show-grid-vertical',drawing.displayVertical);
+    sheet.dataset.wordDrawingGrid=JSON.stringify({...drawing,gridWidth,gridHeight,visible:Boolean(state.prefs.grid)});
     sheet.style.setProperty('--even-margin-offset',`${effectiveMargins(layout,2).left-margins.left}mm`);
   }
   for (const pane of [canvas,lowerCanvas]) {
@@ -841,19 +852,58 @@ function markDirty() {
   syncStatus();
 }
 
+/**
+ * @brief 读取供保存与窗口同步使用的文档正文。
+ * @param {object} instance 编辑器实例。
+ * @returns {object} 由正文节点和持久化根属性组成的文档。
+ */
+function documentContent(instance) {
+  /// 页面设置由文档模型单独保存，复制根属性以保留历史事务中的布局对象。
+  const content=instance.getJSON();
+  const attrs={...content.attrs};
+  delete attrs.wordSectionLayout;
+  return {...content,attrs};
+}
+
+/**
+ * @brief 为编辑器正文附加文末节布局。
+ * @param {object} content 文档的正文数据。
+ * @param {object} layout 当前文档的文末节布局。
+ * @returns {object} 包含事务布局属性的根节点。
+ */
+function contentWithLayout(content,layout) {
+  /// 保留正文已有的根属性，包括引用修订。
+  return {...content,attrs:{...content.attrs,wordSectionLayout:layout}};
+}
+
 function onEditorUpdate({ editor: instance, transaction, appendedTransactions=[] }) {
   if (!transaction.docChanged || (instance !== primaryEditor && instance !== lowerEditor)) return;
+  /// 页面与主题命令提交到正文历史，撤消时仅恢复该事务改动的属性。
+  const oldLayout=transaction.before.attrs.wordSectionLayout;
+  const newLayout=instance.state.doc.attrs.wordSectionLayout;
+  const layoutChanged=oldLayout!==newLayout&&newLayout;
+  if (layoutChanged) {
+    const changedKeys=new Set([...Object.keys(oldLayout||{}),...Object.keys(newLayout)]);
+    const updated={...state.document.layout};
+    for (const key of changedKeys) {
+      if (JSON.stringify(oldLayout?.[key])===JSON.stringify(newLayout[key])) continue;
+      if (Object.hasOwn(newLayout,key)) updated[key]=newLayout[key];
+      else delete updated[key];
+    }
+    state.document.layout=updated;
+  }
   if (!state.merge.preview) {
     macroTools.capture(transaction,appendedTransactions);
     const before=transaction.before.attrs.wordReferenceChanges,after=instance.state.doc.attrs.wordReferenceChanges;
     /// 正文和引用的选定版本在同次事务中更新，撤消与重做使用相同路径。
     const changedReferences=before!==after&&applyWordReferenceVersions(state.document,before,after);
-    state.document.content = instance.getJSON();
+    state.document.content = documentContent(instance);
     const other = instance===primaryEditor ? lowerEditor : primaryEditor;
-    if (other) replaceDocumentContent(other,state.document.content);
+    if (other) replaceDocumentContent(other,state.document.content,state.document.layout);
     markDirty();
-    if (changedReferences) syncPage();
+    if (changedReferences||layoutChanged) syncPage();
   }
+  else if (layoutChanged) markDirty();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     if (state.find.query) refreshFind(false);
@@ -864,16 +914,21 @@ function onEditorUpdate({ editor: instance, transaction, appendedTransactions=[]
   },80);
 }
 
-function replaceDocumentContent(target,content) {
-  const incoming = target.schema.nodeFromJSON(content);
+function replaceDocumentContent(target,content,layout) {
+  const incoming = target.schema.nodeFromJSON(contentWithLayout(content,layout));
   if (target.state.doc.eq(incoming)) return;
   incoming.check();
   const { from,to } = target.state.selection;
-  const transaction = target.state.tr.replaceWith(0,target.state.doc.content.size,incoming.content)
-    .setMeta('skipRevision',true).setMeta('addToHistory',false).setMeta('preventUpdate',true);
+  const transaction = target.state.tr.setMeta('skipRevision',true).setMeta('addToHistory',false).setMeta('preventUpdate',true);
+  /// 仅布局变化时保留正文及其中的选择映射。
+  if (!target.state.doc.content.eq(incoming.content)) transaction.replaceWith(0,target.state.doc.content.size,incoming.content);
   /// 拆分及并排窗口也接收引用修订的决定和待处理状态。
   if (transaction.doc.attrs.wordReferenceChanges!==incoming.attrs.wordReferenceChanges) {
     transaction.setDocAttribute('wordReferenceChanges',incoming.attrs.wordReferenceChanges);
+  }
+  /// 拆分视图共用页面设置，同时各自保留编辑器焦点。
+  if (JSON.stringify(transaction.doc.attrs.wordSectionLayout)!==JSON.stringify(incoming.attrs.wordSectionLayout)) {
+    transaction.setDocAttribute('wordSectionLayout',incoming.attrs.wordSectionLayout);
   }
   const start = transaction.doc.resolve(clamp(from,0,transaction.doc.content.size));
   const end = transaction.doc.resolve(clamp(to,0,transaction.doc.content.size));
@@ -895,7 +950,7 @@ function applySharedDocument(next) {
   recoveryTimer=null;
   clearTimeout(autosaveTimer);
   if (state.merge.preview) state.merge.original = next.content;
-  else for (const instance of [primaryEditor,lowerEditor]) if (instance) replaceDocumentContent(instance,next.content);
+  else for (const instance of [primaryEditor,lowerEditor]) if (instance) replaceDocumentContent(instance,next.content,next.layout);
   if (changedShell||changedProtection) renderShell();
   else renderTrustBanners();
   if (state.find.query) refreshFind(false);
@@ -945,7 +1000,7 @@ function updateDocument(next,shared) {
   dismissMapDataWindow();
   closeNativeLayout();
   const previous = primaryEditor;
-  const newEditor = mountEditor(next.content,$('#editor'),canvas);
+  const newEditor = mountEditor(contentWithLayout(next.content,next.layout),$('#editor'),canvas);
   previous?.destroy();
   lowerEditor?.destroy();
   lowerEditor = null;
@@ -955,7 +1010,7 @@ function updateDocument(next,shared) {
   /// 新文档独立维护当前的对象选择状态。
   state.selectingObjects=false;
   workspace.classList.remove('selecting-objects');
-  state.document = { ...next, content: editor.getJSON() };
+  state.document = { ...next, content: documentContent(editor) };
   state.open = true;
   state.backstage = '';
   state.mode = 'print';
@@ -1278,26 +1333,26 @@ function reviewSectionLayout(section) {
 
 function updateSectionLayouts(patch,index) {
   const list=sections();
-  const document=primaryEditor.state.doc;
-  const transaction=primaryEditor.state.tr;
+  const document=editor.state.doc;
+  const transaction=editor.state.tr;
   const globalOptions=new Set(['multiplePages','bookFoldPages','gutterPosition','evenAndOdd']);
   const allSections=Object.fromEntries(Object.entries(patch).filter(([key])=>globalOptions.has(key)));
-  let changed=false;
   list.forEach((section,i)=>{
     const changes=index==null||index===i?patch:allSections;
     if (!Object.keys(changes).length) return;
     const next=normalizeLayout({...section.layout,...changes});
     if (!Object.keys(changes).some(key=>JSON.stringify(next[key])!==JSON.stringify(section.layout[key]))) return;
     if (section.node) transaction.setNodeMarkup(section.pos,undefined,{...section.node.attrs,section:next});
-    else { state.document.layout=next; changed=true; }
+    /// 文末节与正文中的分节符走同一个事务，保持整份文档的撤消顺序。
+    else transaction.setDocAttribute('wordSectionLayout',next);
     if (i>0 && changes.sectionType) {
       const previous=list[i-1];
       const node=transaction.doc.nodeAt(previous.pos)||document.nodeAt(previous.pos);
       transaction.setNodeMarkup(previous.pos,undefined,{...node.attrs,kind:changes.sectionType==='continuous'?'continuousSection':'section',followingSectionType:changes.sectionType});
     }
   });
-  if (transaction.docChanged) primaryEditor.view.dispatch(transaction.setMeta('skipRevision',true));
-  if (changed) markDirty();
+  /// 样式或版式的应用独立于此前的键入，便于一步撤消。
+  if (transaction.docChanged) editor.view.dispatch(closeHistory(transaction).setMeta('skipRevision',true));
 }
 
 function storyValue(layout,kind,variant) {
@@ -1685,8 +1740,8 @@ function showPopup(anchor, key, content, point) {
   popup.style.maxHeight = scrollsBelow ? `${Math.max(80,innerHeight-rect.bottom-6)}px` : '';
   popup.scrollTop=0;
   popup.style.left = `${Math.max(4,Math.min(rect.left,innerWidth-popup.offsetWidth-7))}px`;
-  /// 展开的表格样式图库从胶片条顶端展开，保留同一左边缘。
-  const top=key==='tableStyles'||key==='modelViews'&&anchor.closest('.word-model-views-strip')?rect.top:rect.bottom+1;
+  /// 样式与视图库从预览条顶端展开，保留同一左边缘。
+  const top=['tableStyles','wordStyleSets'].includes(key)||key==='modelViews'&&anchor.closest('.word-model-views-strip')?rect.top:rect.bottom+1;
   popup.style.top = `${Math.max(4,Math.min(top,innerHeight-popup.offsetHeight-7))}px`;
   /// 标题的名称字段按文件基本名称选中，支持直接键入并按回车。
   if (key==='documentTitle') $('#word-title-name',popup)?.select();
@@ -1884,6 +1939,22 @@ const commands = {
   },
   /** @brief 恢复默认的文档样式集。 */
   resetStyleSet:()=>commands.designPreset('wordStyleSet,'+(state.defaultLayout.wordStyleSet||'word2023')),
+  /** @brief 切换对象移动期间显示的对齐参考线。 */
+  drawingGuides:()=>{
+    /// 采用当前文档的配置，独立切换参考线可见状态。
+    const grid=drawingGridSettings(state.document.layout.drawingGrid||state.prefs.drawingGrid);
+    setLayout({drawingGrid:{...grid,guides:!grid.guides},applyTo:'document'});
+  },
+  /** @brief 打开对象网格设置，确认时更新页面和用户选定的默认值。 */
+  drawingGrid:async()=>{
+    /// 弹窗期间保持原文档作为唯一的应用目标。
+    const document=state.document;
+    const choice=await wordDialogs.showDrawingGridDialog(document.layout.drawingGrid||state.prefs.drawingGrid,state.prefs.grid,activeSection().layout);
+    if (!choice || document!==state.document || !isEditable()) return;
+    setLayout({drawingGrid:choice.settings,applyTo:'document'});
+    if (choice.setDefault) state.prefs.drawingGrid=choice.settings;
+    setPreference('grid',choice.visible);
+  },
   /** @brief 打开本机 THMX 文件并应用到整个文档。 */
   browseTheme:()=>fileTask(async()=>{
     /// 完成读取后保持当前的编辑上下文，并应用独立的主题定义。
@@ -1911,11 +1982,15 @@ const commands = {
     /// 预填当前方案的值，并以同一文档为应用目标。
     const current=state.document;
     const [,after,line,before]=wordDesignSpacing(current.layout)||['默认',8,1.16,0];
-    const values=await dialog('自定义段落间距',field('段前(B)（磅）','before',before||0,{type:'number',min:0,max:1584,step:0.5})+
-      field('段后(A)（磅）','after',after,{type:'number',min:0,max:1584,step:0.5})+
-      field('行距(N)（倍）','line',line,{type:'number',min:.5,max:10,step:.01}),{className:'office-native-dialog'});
+    const values=await wordDialogs.showWordStyleDefaults(current.layout,[before||0,after,line],state.installedFonts||[]);
     if (!values||current!==state.document||!isEditable()) return;
-    setLayout({paragraphSpacing:'custom',customSpacing:{before:Number(values.before),after:Number(values.after),line:Number(values.line)},applyTo:'document'});
+    /// 正文与段距以一个设计事务应用，模板范围将相同设置保存为新文档默认值。
+    const patch={paragraphSpacing:'custom',customSpacing:values.spacing,defaultTextFormat:values.text};
+    setLayout({...patch,applyTo:'document'});
+    if (values.scope==='template') {
+      state.defaultLayout={...state.defaultLayout,...patch};
+      persistPreferences();
+    }
   },
   ...editorActions,
   customColor:async key=>{
@@ -2205,6 +2280,21 @@ popup.addEventListener('submit',event=>{
   void dispatch('rename',name);
 });
 
+/**
+ * @brief 将布局功能区的步进操作交给现有的段落输入处理。
+ * @param {HTMLButtonElement} button 选中的增加或减少按钮。
+ * @returns {void}
+ */
+function stepLayoutNumber(button) {
+  /// 将任意已输入的值移动到相邻的合法步进点，保留当前测量单位。
+  const input=button.closest('.r-number-value')?.querySelector('input');
+  if (!input || input.disabled) return;
+  if (!Number.isFinite(input.valueAsNumber)) input.value=input.defaultValue;
+  if (button.dataset.layoutStep==='1') input.stepUp();
+  else input.stepDown();
+  input.dispatchEvent(new Event('change',{bubbles:true}));
+}
+
 document.addEventListener('click',event => {
   const target = event.target.closest('button,[data-action]');
   if (event.target.closest('[data-footnote]') && !target) {
@@ -2212,6 +2302,12 @@ document.addEventListener('click',event => {
     openPane('notes');
   }
   if (!target || target.disabled) { if (!event.target.closest('.popup,.title-search')) hidePopup(); return; }
+  /// 上下步进沿用数字输入的换算规则和撤消事务。
+  if (target.hasAttribute('data-layout-step')) {
+    hidePopup();
+    stepLayoutNumber(target);
+    return;
+  }
   if (target.dataset.menu) {
     const panel=menuAt(target.dataset.menu,target);
     /// 键盘触发时将焦点移动到菜单内的第一个命令。
@@ -2291,8 +2387,12 @@ document.addEventListener('change',event => {
     (element.type==='checkbox'?element.checked:value));
   /// 将功能区的显示单位换算为段落使用的磅。
   else if (element.dataset.layoutScale && value!=='' && Number.isFinite(Number(value))) {
-    void dispatch('paragraphValue',`${key},${Number(value)*Number(element.dataset.layoutScale)}`);
+    /// 统一键盘录入和步进按钮的最小值及最大值。
+    const displayed=clamp(Number(value),Number(element.min),Number(element.max));
+    void dispatch('paragraphValue',`${key},${displayed*Number(element.dataset.layoutScale)}`);
   }
+  /// 清空数字时恢复选区的原始显示值。
+  else if (element.dataset.layoutScale) element.value=element.defaultValue;
   else void dispatch('paragraphValue',`${key},${value}`);
 });
 

@@ -175,6 +175,13 @@ const wordLayoutInputImages = {
   indentLeft:'ParagraphIndentLeft', indentRight:'ParagraphIndentRight',
   spaceBefore:'ParagraphSpaceBefore', spaceAfter:'ParagraphSpaceAfter',
 };
+/** @brief 本机 144 DPI 浅色布局功能区图标在对应大小图集行中的位置。 */
+const wordNativeLayoutGlyphs = {
+  writingDirection:0, margins:1, orientation:2, size:3, columns:4, grid:5,
+  ':objectPosition':6, ':objectWrap':7, ':objectForward':8, ':objectBackward':9, objects:10,
+  breaks:0, lineNumbers:1, hyphenation:2, objectAlign:3, ':objectGroup':4, ':rotate':5,
+  indentLeft:6, indentRight:7, spaceBefore:8, spaceAfter:9,
+};
 /** @brief 将功能区大型图标及其原始坐标统一登记。 */
 const officeLargeVectors={...officeInsertVectors,...officeReviewVectors,...officeTabVectors,...officeModelVectors,...officeHomeVectors};
 
@@ -206,7 +213,7 @@ export function nativeImageFor(marker) {
   const arg=control?.dataset.arg;
   const title=(control?.getAttribute('aria-label')||control?.title||control?.textContent||'').trim();
   const tab=marker.closest('[data-ribbon-tab]')?.dataset.ribbonTab;
-  const layoutInput=marker.closest('.r-number')?.querySelector('input[data-change]')?.dataset.change;
+  const layoutInput=marker.closest('.r-number')?.querySelector('input[data-change]')?.dataset.change.replace(/Lines$/,'');
   const contextImage = layoutInput ? wordLayoutInputImages[layoutInput]
     : tab==='insert' && title==='编号' ? 'NumberInsert'
     : tab==='home' && action==='firstLine' ? 'FirstLineIndent'
@@ -216,6 +223,9 @@ export function nativeImageFor(marker) {
     wordCommandImages[`${action}:${arg}`], wordTabImages[action], wordCommandImages[action], wordFallbackImages[glyph],
   ];
   const hasSwatch=control?.classList.contains('split-main')&&control.querySelector('.command-swatch');
+  /// 布局功能区在当前密度提供原始抗锯齿图标，其他主题和比例继续使用矢量或图集。
+  const nativeSlot=tab==='layout'?wordNativeLayoutGlyphs[layoutInput||(control?.disabled?':':'')+action]:undefined;
+  const layoutGlyph=nativeSlot!==undefined?{slot:nativeSlot,large:control?.classList.contains('large')} : null;
   for (const candidate of candidates.filter(Boolean)) {
     const modern=wordModernAliases[candidate]||candidate;
     const baseName=`${modern}Base`;
@@ -223,17 +233,18 @@ export function nativeImageFor(marker) {
     const modernName=hasSwatch&&(Object.hasOwn(wordVectorImages,baseName)||Object.hasOwn(modernIndex,baseName))?baseName:Object.hasOwn(officeLargeVectors,candidate)?candidate:modern;
     if (Object.hasOwn(wordVectorImages,modernName)) {
       const viewBox=Object.hasOwn(officeLargeVectors,modernName)?'0 0 32 32':'0 0 16 16';
-      return {name:modernName,vector:wordVectorImages[modernName],viewBox};
+      return {name:modernName,vector:wordVectorImages[modernName],viewBox,layoutGlyph};
     }
     if (Object.hasOwn(modernIndex,modernName)) {
       const value=modernIndex[modernName];
-      return {name:modernName,column:value%16,row:Math.floor(value/16),modern:true};
+      return {name:modernName,column:value%16,row:Math.floor(value/16),modern:true,layoutGlyph};
     }
     const legacy=wordImageAliases[candidate]||candidate;
     if (Object.hasOwn(index,legacy)) {
       const value=index[legacy];
-      return {name:legacy,column:value%16,row:Math.floor(value/16)};
+      return {name:legacy,column:value%16,row:Math.floor(value/16),layoutGlyph};
     }
   }
-  return null;
+  /// 原始像素只覆盖对应状态，其他密度继续使用现有的通用图标。
+  return layoutGlyph?{layoutGlyph}:null;
 }

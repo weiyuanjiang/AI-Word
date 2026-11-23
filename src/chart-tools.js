@@ -18,7 +18,8 @@ import './chart-tools.css';
 const styledChartPreviews=new WeakMap();
 /** @brief 图表图库按各自的显示尺寸生成预览。 */
 const chartStylePreviewSize={width:79,height:46};
-const chartDialogPreviewSize={width:218,height:130};
+/** @brief 图表选择器的固定画布直接按显示器像素绘制轴线及文本。 */
+const chartDialogPreviewSize={width:218,height:130,screenDensity:true};
 /** @brief 当前文档正在编辑的地图数据窗口。 */
 let mapDataWindow;
 /** @brief 快速布局中包含的图表元素。 */

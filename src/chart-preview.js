@@ -406,7 +406,9 @@ export function chartPreviewImage(data,size) {
   /// 对缺失或异常数据使用占位视图，原生图表部件仍由文档保存。
   if (!data || !Array.isArray(data.categories) || !data.categories.length || !Array.isArray(data.series) || !data.series.length) return '';
   /// 根据图表实际占用的空间和屏幕密度决定像素尺寸。
-  const density=Math.max(2,window.devicePixelRatio||1);
+  /// 固定尺寸的图库按物理像素作两倍采样，预览缩小时保持整数采样比例。
+  const screenDensity=window.devicePixelRatio||1;
+  const density=size?.screenDensity?screenDensity*2:Math.max(2,screenDensity);
   const pixelWidth=Math.max(64,Math.min(3072,Math.round((Number(size?.width)||560)*density)));
   const pixelHeight=Math.max(48,Math.min(2048,Math.round((Number(size?.height)||320)*density)));
   const key=`${pixelWidth}x${pixelHeight}`;

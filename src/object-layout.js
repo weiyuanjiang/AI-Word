@@ -492,6 +492,42 @@ function moveObjectAnchor(drag, left, top, attrs) {
   return objectFloating(updated);
 }
 
+/**
+ * @brief 计算浮动对象拖动时在网格和参考线上的位置。
+ * @param {object} drag 已捕获的纸张、选中对象和对齐参考位置。
+ * @param {number} dx 横向移动的文档像素。
+ * @param {number} dy 纵向移动的文档像素。
+ * @returns {object} 编辑器中的位移和需要显示的对齐位置。
+ */
+function guidedObjectMove(drag,dx,dy) {
+  /// 使用纸张物理坐标定位参考线，统一换算为编辑器的未缩放单位。
+  const {grid,page,bounds,guideFrames}=drag;
+  if (!grid) return {left:dx,top:dy};
+  const locate=(delta,axis,length,pitch,origin)=>{
+    const start=bounds[axis]+delta*page.scale;
+    const step=pitch*page.scale;
+    const rounded=grid.visible||grid.snapHidden?origin+Math.round((start-origin)/step)*step:start;
+    let closest=null;
+    let correction=5;
+    /// 将对象的起边、中点和终边吸附到最近的一条启用的参考线。
+    for (const frame of guideFrames) {
+      for (const ratio of [0,.5,1]) {
+        const target=frame[axis]+frame[length]*ratio;
+        for (const edge of [0,.5,1]) {
+          const difference=target-start-bounds[length]*edge;
+          if (Math.abs(difference)<Math.abs(correction)) {closest=target;correction=difference;}
+        }
+      }
+    }
+    return [(closest==null?rounded-bounds[axis]:start+correction-bounds[axis])/page.scale,grid.guides?closest:null];
+  };
+  const x=grid.marginOrigin?page.margin.left:page.paper.left+grid.originX*10*pixelsPerMillimeter*page.scale;
+  const y=grid.marginOrigin?page.margin.top:page.paper.top+grid.originY*10*pixelsPerMillimeter*page.scale;
+  const [left,guideX]=locate(dx,'left','width',grid.gridWidth,x);
+  const [top,guideY]=locate(dy,'top','height',grid.gridHeight,y);
+  return {left,top,guideX,guideY};
+}
+
 function bindObjectManipulation(view) {
   const doc=view.dom.ownerDocument;
   const win=doc.defaultView;
@@ -509,6 +545,13 @@ function bindObjectManipulation(view) {
   const preview=doc.createElement('div');
   preview.className='word-object-drag-preview';
   preview.setAttribute('aria-hidden','true');
+  /// 两条参考线共用拖动会话，按实际落点分别显示。
+  const guideX=doc.createElement('div');
+  const guideY=doc.createElement('div');
+  guideX.className='word-object-guide word-object-guide-x';
+  guideY.className='word-object-guide word-object-guide-y';
+  guideX.setAttribute('aria-hidden','true');
+  guideY.setAttribute('aria-hidden','true');
   let drag;
   let suppressClick;
 
@@ -523,6 +566,8 @@ function bindObjectManipulation(view) {
   function cancel() {
     drag=null;
     preview.remove();
+    guideX.remove();
+    guideY.remove();
     view.dom.classList.remove('word-object-manipulating');
   }
   function start(event) {
@@ -543,7 +588,24 @@ function bindObjectManipulation(view) {
     const size=frame.classList.contains('word-object-natural')
       ? screenObjectSize({width:bounds.width/page.scale,height:bounds.height/page.scale},node.type.name)
       : screenObjectSize(node.attrs,node.type.name);
-    drag={id:event.pointerId,x:event.clientX,y:event.clientY,pos,node,entry,handle,page,bounds,size,position:f&&resolvePosition(entry,page)};
+    /// 拖动开始时收集当前页的参考框，缩放和对象位置沿用既有坐标系。
+    const configuration=view.dom.closest('[data-word-drawing-grid]')?.dataset.wordDrawingGrid;
+    const grid=configuration?JSON.parse(configuration):null;
+    const guideFrames=[];
+    if (grid?.guides) {
+      if (grid.pageGuides) guideFrames.push(page.paper);
+      if (grid.marginGuides) guideFrames.push(page.margin);
+      const paragraph=wrapper.closest('p,h1,h2,h3,h4,h5,h6');
+      if (grid.paragraphGuides&&paragraph) guideFrames.push(paragraph.getBoundingClientRect());
+    }
+    if (grid?.objectSnap) {
+      for (const peer of view.dom.querySelectorAll('[data-word-object]:not([data-word-wrap="inline"]) > .word-object-frame')) {
+        if (peer===frame || peer.closest('[hidden]')) continue;
+        const rect=peer.getBoundingClientRect();
+        if (rect.width&&rect.height&&rect.top>=page.paper.top&&rect.top<page.paper.bottom) guideFrames.push(rect);
+      }
+    }
+    drag={id:event.pointerId,x:event.clientX,y:event.clientY,pos,node,entry,handle,page,bounds,size,position:f&&resolvePosition(entry,page),grid,guideFrames};
     if (handle) event.preventDefault();
   }
   function move(event) {
@@ -552,7 +614,8 @@ function bindObjectManipulation(view) {
     const dx=(event.clientX-drag.x)/page.scale,dy=(event.clientY-drag.y)/page.scale;
     if (!drag.result && Math.hypot(dx,dy)*page.scale<3) return;
     event.preventDefault();
-    const result=handle?resizeObject(drag,dx,dy,event.shiftKey):{left:dx,top:dy};
+    /// 拖动浮动对象时应用参考线，调整尺寸继续沿用原有的纵横比规则。
+    const result=handle?resizeObject(drag,dx,dy,event.shiftKey):guidedObjectMove(drag,dx,dy);
     drag.result=result;
     preview.style.left=`${bounds.left+result.left*page.scale}px`;
     preview.style.top=`${bounds.top+result.top*page.scale}px`;
@@ -561,6 +624,17 @@ function bindObjectManipulation(view) {
     if (!preview.isConnected) {
       doc.body.append(preview);
       view.dom.classList.add('word-object-manipulating');
+    }
+    /// 参考线覆盖当前纸张范围，并随落点即时更新。
+    if (result.guideX==null) guideX.remove();
+    else {
+      Object.assign(guideX.style,{left:`${result.guideX}px`,top:`${page.paper.top}px`,height:`${page.paper.height}px`});
+      if (!guideX.isConnected) doc.body.append(guideX);
+    }
+    if (result.guideY==null) guideY.remove();
+    else {
+      Object.assign(guideY.style,{left:`${page.paper.left}px`,top:`${result.guideY}px`,width:`${page.paper.width}px`});
+      if (!guideY.isConnected) doc.body.append(guideY);
     }
   }
   function finish(event) {

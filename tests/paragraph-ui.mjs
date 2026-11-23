@@ -190,6 +190,8 @@ try {
   await page.locator('[data-action="sort"]').click();
   await page.locator('#dialog [name="direction"][value="desc"]').check();
   await page.locator('#dialog-form button[type="submit"]').click();
+  /// 对话框确认通过关闭事件提交排序，等待段落事务改变正文顺序。
+  await page.waitForFunction(()=>document.querySelector('.document > p')?.textContent==='乙');
   assert.deepEqual(await page.locator('.document > p').allTextContents(),['乙','甲']);
   assert.equal(await page.locator('.document strong').count(),2);
 

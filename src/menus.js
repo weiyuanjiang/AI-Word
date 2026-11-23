@@ -1,4 +1,4 @@
-import { escapeHtml as h } from './model.js';
+import { drawingGridSettings, escapeHtml as h } from './model.js';
 import { icon, menuItems } from './ui.js';
 import { styles } from './ribbon.js';
 import { paragraphGallery } from './paragraph-galleries.js';
@@ -125,6 +125,22 @@ function symbolMenu(chars, title) {
 }
 
 export function menuContent(name,state,layout=state.document.layout,selection={}) {
+  /// 排列选项根据浮动对象数量、对齐基准及当前绘图配置启用。
+  if (name==='objectAlign') {
+    const count=state.objectGroup?.floatingCount||0;
+    const scope=state.objectAlignScope||(count>1?'selected':'margin');
+    const drawing=drawingGridSettings(layout.drawingGrid||state.prefs.drawingGrid);
+    const labels=['左对齐(L)','水平居中(C)','右对齐(R)','顶端对齐(T)','垂直居中(M)','底端对齐(B)','横向分布(H)','纵向分布(V)'];
+    const align=['left','center','right','top','middle','bottom','distribute-horizontal','distribute-vertical'];
+    const glyphs=['AlignLeft','AlignCenter','AlignRight','AlignStartVertical','AlignCenterVertical','AlignEndVertical','AlignHorizontalSpaceAround','AlignVerticalSpaceAround'];
+    return menuItems(align.map((key,index)=>({...entry(labels[index],'objectAlign',key,glyphs[index]),disabled:count<(index<6?1:3)})).concat([
+      null,checked(entry('对齐页面(P)','objectAlignScope','page'),scope==='page'),
+      checked(entry('对齐边距(A)','objectAlignScope','margin'),scope==='margin'),
+      {...checked(entry('对齐所选对象(O)','objectAlignScope','selected'),scope==='selected'),disabled:count<2},
+      null,checked(entry('使用对齐参考线(U)','drawingGuides'),drawing.guides),
+      checked(entry('查看网格线(S)','grid'),Boolean(state.prefs.grid)),entry('网格设置(G)…','drawingGrid',null,'Grid2X2'),
+    ]));
+  }
   /// 模型来源和视图菜单共用当前选中模型的预览。
   const modelMenu=wordModelMenu(name,selection.model3D);
   if (modelMenu) return modelMenu;
@@ -264,7 +280,6 @@ export function menuContent(name,state,layout=state.document.layout,selection={}
       null,{...entry('编辑环绕顶点','editWrapPoints',null,'Spline'),disabled:!state.objectWrapMode||state.objectWrapMode==='inline'},
       entry('其他布局选项…','objectLayout',null,'Settings'),
     ],
-    objectAlign:['left','center','right','top','middle','bottom','distribute-horizontal','distribute-vertical'].map((key,index)=>entry(['左对齐','左右居中','右对齐','顶端对齐','上下居中','底端对齐','横向分布','纵向分布'][index],'objectAlign',key,'AlignCenter')).concat([null,entry('对齐页面','objectAlignScope','page','File'),entry('对齐页边距','objectAlignScope','margin','PanelsTopLeft'),entry('对齐所选对象','objectAlignScope','selected','Group')]),
     objectGroup:[
       {...entry('组合','groupObjects',null,'Group'),disabled:!state.objectGroup?.group},
       {...entry('取消组合','ungroupObjects',null,'Ungroup'),disabled:!state.objectGroup?.ungroup},

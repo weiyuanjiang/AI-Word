@@ -182,8 +182,16 @@ function getParagraphStyle(properties) {
   if (right != null) result.indentRight = right / 20;
   if (first != null || hanging != null) result.firstLine = (first ?? -hanging) / 20;
   const spacing = child(properties, 'spacing');
-  if (attr(spacing, 'before') != null) result.spaceBefore = Number(attr(spacing, 'before')) / 20;
-  if (attr(spacing, 'after') != null) result.spaceAfter = Number(attr(spacing, 'after')) / 20;
+  /// 文档的行单位按百分之一行存储，优先于相同方向的磅值。
+  for (const side of ['Before','After']) {
+    const key=side.toLowerCase();
+    const lines=float(attr(spacing,key+'Lines'));
+    const points=float(attr(spacing,key));
+    if (lines!=null||points!=null) {
+      result['space'+side+'Lines']=lines==null?null:lines/100;
+      result['space'+side]=lines==null?points/20:null;
+    }
+  }
   const line = float(attr(spacing, 'line'));
   if (line != null && line > 0) {
     const rule = attr(spacing, 'lineRule');
@@ -695,10 +703,11 @@ export function readDocx(bytes, title) {
     if (note) note.resolved=true;
   }
   /// 恢复文档设计面板设置和原有主题，供再次编辑和保存。
-  const { wordStyleSet, themeColors, themeFonts, themeEffects, paragraphSpacing, customSpacing, wordThemeColors, wordThemeFonts }=metadata;
+  /// 本机编辑器从文档属性恢复绘图参考线配置。
+  const { wordStyleSet, themeColors, themeFonts, themeEffects, paragraphSpacing, customSpacing, wordThemeColors, wordThemeFonts, drawingGrid, defaultTextFormat }=metadata;
   const customTheme=(!metadata.theme||metadata.theme==='custom')?wordCustomTheme(themeRoot):null;
   const layout=normalizeLayout({ ...sections.at(-1), watermark:metadata.watermark, theme:metadata.theme||(customTheme?'custom':'office'), wordStyleSet,
-    themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,noteSettings });
+    themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,drawingGrid,defaultTextFormat,noteSettings });
   const own = child(read('docProps/app.xml'), 'Application')?.textContent === 'Word Electron';
   const vba = readVbaPackage({ parts, read, documentPart, relationships, readRelationships, relationshipPart, normalizeTarget });
   const nativeStyles = styleRoot ? new XMLSerializer().serializeToString(styleRoot) : null;
@@ -974,7 +983,12 @@ export function writeDocx(document, content = document.content, format = documen
     const line = a.lineSpacingPoints > 0 && ['exact','atLeast'].includes(a.lineSpacingRule)
       ? ` w:line="${pts(a.lineSpacingPoints)}" w:lineRule="${a.lineSpacingRule}"`
       : a.lineHeight == null ? '' : ` w:line="${Math.round(a.lineHeight * 240)}" w:lineRule="auto"`;
-    const spacing = [a.spaceBefore == null ? '' : ` w:before="${pts(a.spaceBefore)}"`, a.spaceAfter == null ? '' : ` w:after="${pts(a.spaceAfter)}"`, line].join('');
+    /// 段前段后沿用各自的记录单位，使往返保存保留半行等设置。
+    const spacing = ['Before','After'].map(side=>{
+      const key=side.toLowerCase();
+      const lines=a['space'+side+'Lines'],points=a['space'+side];
+      return lines!=null?` w:${key}Lines="${Math.round(lines*100)}"`:points==null?'':` w:${key}="${pts(points)}"`;
+    }).join('')+line;
     const indent = [a.indentLeft == null ? '' : ` w:left="${pts(a.indentLeft)}"`, a.indentRight == null ? '' : ` w:right="${pts(a.indentRight)}"`, a.firstLine == null ? '' : ` w:${a.firstLine < 0 ? 'hanging' : 'firstLine'}="${Math.abs(pts(a.firstLine))}"`].join('');
     const numberXml = number ? `<w:numPr>${w('ilvl', number.level)}${w('numId', number.id)}</w:numPr>` : '';
     const shading = color(a.shade);
@@ -1161,7 +1175,7 @@ export function writeDocx(document, content = document.content, format = documen
   /// 将设计图库的选中项与已有布局数据写入同一个自定义属性。
   const { themeColors,themeFonts,themeEffects,wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts }=layout;
   const extra = esc(JSON.stringify({ watermark:layout.watermark, theme:layout.theme, themeColors,themeFonts,themeEffects,
-    wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts,
+    wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts,drawingGrid:layout.drawingGrid,defaultTextFormat:layout.defaultTextFormat,
     ...(nextRevisionId>100?{comparisonRevisions}:{}),
     ...(pendingReferences.length?{
       wordReferenceChanges:pendingReferences.map(item=>{

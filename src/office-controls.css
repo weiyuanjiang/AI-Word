@@ -357,6 +357,13 @@ button:disabled > .office-vector { filter: grayscale(1); }
 .popup[data-popup='breaks'] { width:243px; }
 .popup[data-popup='lineNumbers'] { width:173px; }
 .popup[data-popup='hyphenation'] { width:136px; }
+/** @brief 对象对齐菜单以窄行排列命令、基准和网格设置。 */
+.popup[data-popup='objectAlign'] { width:110px; min-width:0; padding:0; border-radius:3px; }
+.popup[data-popup='objectAlign'] .menu-item { min-height:19px; gap:4px; font-size:11px; padding:1px 5px 1px 7px; }
+.popup[data-popup='objectAlign'] .menu-item > :is(.menu-glyph,.menu-check) { flex:0 0 13px; width:13px; }
+.popup[data-popup='objectAlign'] .menu-item > span:first-child:not(.menu-glyph,.menu-check) { margin-inline-start:17px; }
+.popup[data-popup='objectAlign'] .menu-item .icon { width:13px; height:13px; }
+.popup[data-popup='objectAlign'] .popup-separator { margin:1px 0; }
 .word-layout-tile {
   display:flex; align-items:center; gap:8px; width:100%; height:48px; padding:3px 8px; border:1px solid transparent;
   font-size:12px; white-space:nowrap; text-align:left;
@@ -381,25 +388,95 @@ button:disabled > .office-vector { filter: grayscale(1); }
 .popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item:is(:hover,:focus-visible) { background:var(--word-control-open); }
 .popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-check { position:absolute; inset-inline-start:10px; width:14px; }
 .popup:is([data-popup='columns'],[data-popup='writingDirection'],[data-popup='lineNumbers'],[data-popup='hyphenation']) .popup-separator { margin:0; }
-/** @brief 对齐插入选项卡的分组宽度和布局选项卡的带单位输入框。 */
+/** @brief 保持插入选项卡页面与表格命令的原生分组留白。 */
 .r-insert-pages { min-width: 87px; padding-left: 9px; }
 .r-insert-table { padding-inline: 6px; }
 .r-insert-text .r-tool.small { justify-content: flex-start; min-width: 26px; }
-.r-layout-paragraph .group-content { gap: 3px; }
-.r-layout-label { height: 24px; padding: 3px 2px 0; font-size: 12px; }
-.r-number { gap: 2px; height: 25px; font-size: 12px; }
-.r-number-value { display: inline-flex; position: relative; }
+/** @brief 插图工具依独立原生按钮的大小排列，3D 模型保留分割下拉。 */
+.r-insert-illustrations { width:342px; padding-inline:4px; }
+.r-insert-illustrations .group-content { gap:0; align-items:flex-start; }
+.r-insert-illustrations :is(.r-tool.large,.r-split-large) { min-width:43px; }
+.r-insert-illustrations .r-tool.large { padding-inline:2px; }
+.r-insert-illustrations .r-tool[data-action='diagram'] { min-width:57px; }
+.r-insert-illustrations .r-tool[data-action='screenImage'] { min-width:57px; }
+.r-insert-illustrations .r-split-large { width:45px; padding-inline:0; }
+.r-insert-illustrations .r-split-large .tool-label { width:32px; line-height:1.15; white-space:normal; }
+
+/** @brief 将布局功能组的分隔线、图标基线和标题按桌面 Word 的逻辑坐标排列。 */
+body:not(.word-touch-mode) .ribbon[data-ribbon-tab='layout'] { height: 100px; padding: 3px 25px 0 1px; }
+.ribbon[data-ribbon-tab='layout'] .r-group { border-right-color: #d1d1d1; }
+body.dark .ribbon[data-ribbon-tab='layout'] .r-group { border-right-color: var(--line); }
+.r-layout-page { width: 347px; padding-inline: 10px 4px; }
+.r-layout-genko { width: 57.333px; padding-inline: 3px; }
+.r-layout-paragraph { width: 269px; padding-inline: 7px 6px; }
+.r-layout-arrange { width: 332px; padding-inline: 6px 4px; }
+:is(.r-layout-page,.r-layout-genko,.r-layout-arrange) .group-content { gap:0; }
+.r-layout-page .r-tool.large { min-width: 50px; width: 50px; padding-inline: 0; }
+.r-layout-page .r-tool[data-menu='writingDirection'] { min-width: 54px; width: 54px; }
+.r-layout-page .r-tool[data-menu='margins'] { min-width:42px; width:42px; }
+.r-layout-page .r-tool[data-menu='orientation'] { min-width:56px; width:56px; }
+.r-layout-page .r-tool[data-menu='size'] { min-width:46px; width:46px; }
+.r-layout-page .r-tool[data-menu='columns'] { min-width:42px; width:42px; padding-inline-start:16px; }
+:is(.r-layout-page,.r-layout-genko,.r-layout-arrange) .r-tool.large { padding-top: 1.667px; gap:3px; }
+:is(.r-layout-page,.r-layout-genko,.r-layout-arrange) .r-tool.large > .icon:not(.chevron) { margin-bottom: 0; }
+.r-layout-genko .group-content { justify-content:center; }
+.r-layout-genko .r-tool.large { width: 46px; padding-inline: 0; }
+.r-layout-genko .tool-label { width: 29px; }
+.r-layout-arrange .r-tool.large { width: 52px; padding-inline: 0; }
+.r-layout-arrange .r-tool[data-menu='objectPosition'] { width: 46px; }
+.r-layout-arrange .r-tool[data-menu='objectWrap'] { width: 45px; }
+.r-layout-arrange .r-tool[data-menu='objectWrap'] .tool-label { width: 39px; }
+.r-layout-arrange .r-tool[data-action='objects'] { width: 58px; }
+:is(.r-layout-page,.r-layout-arrange) .r-column { padding-inline-start: 2px; }
+.r-layout-page .r-column { margin-inline-start:8px; }
+:is(.r-layout-page,.r-layout-arrange) .r-tool.small-text { height: 25px; justify-content: flex-start; }
+.ribbon[data-ribbon-tab='layout'] .group-name { font-size: 12px; }
+.r-layout-page .group-name { padding-inline-end:28px; }
+.ribbon[data-ribbon-tab='layout'] .r-tool .chevron { color:var(--ink); }
+
+/** @brief 在 144 DPI 浅色界面按原生像素绘制布局命令图标及其禁用状态。 */
+@media (resolution: 1.5dppx) {
+  body:not(.dark) .ribbon[data-ribbon-tab='layout'] [data-word-layout-glyph] {
+    --word-layout-glyph-y: 0px;
+    background: url('../public/word-layout-controls.png') var(--word-layout-glyph-x) var(--word-layout-glyph-y) / 352px 48px no-repeat;
+    filter: none;
+    stroke: transparent;
+    fill: transparent;
+  }
+  body:not(.dark) .ribbon[data-ribbon-tab='layout'] [data-word-layout-glyph='small'] { --word-layout-glyph-y: -32px; }
+  body:not(.dark) .ribbon[data-ribbon-tab='layout'] [data-word-layout-glyph] > * { visibility: hidden; }
+  body:not(.dark) .r-layout-arrange button:disabled:has(> [data-word-layout-glyph]) { opacity: 1; color: #999; }
+  body:not(.dark) .r-layout-arrange button:disabled:has(> [data-word-layout-glyph]) :is(.tool-label,.chevron) { color: #999; }
+}
+
+/** @brief 在测量框中固定上下按钮的命中范围，并沿用选区字号换算显示单位。 */
+.r-layout-paragraph .group-content { gap: 1px; }
+.r-layout-label { height: 25px; padding: 3px 0 0; font-size: 12px; }
+.r-layout-paragraph .r-column { gap: 1px; }
+.r-layout-paragraph .r-column:last-child .r-layout-label { padding-inline-start: 1px; }
+.r-number { gap: 4px; height: 25px; font-size: 12px; }
+.r-number > .icon { width: 16px; height: 16px; flex: 0 0 16px; }
+.r-number-value { display: inline-flex; position: relative; margin-inline-start:1px; }
 .r-number-value input {
   width: 80px;
-  height: 23px;
-  border-radius: 2px;
+  height: 24px;
+  border-radius: 3px;
   border: 1px solid var(--word-control-light-edge);
-  padding: 1px 4px;
+  padding: 1px 16px 1px 2px;
   background: var(--panel);
+  appearance: textfield;
 }
-.r-number-value input::-webkit-inner-spin-button { opacity: 1; }
+.r-number-value input::-webkit-inner-spin-button { appearance: none; }
 .r-number-unit { position: absolute; top: 3px; left: calc(6px + var(--r-number-text)); pointer-events: none; }
 .r-number-value input:focus + .r-number-unit { visibility: hidden; }
+.r-number-steps { position: absolute; top: 1px; right: 1px; bottom: 1px; width: 15px; display: grid; }
+.r-number-steps button { display: grid; place-items: center; padding: 0; border-radius: 2px; }
+.r-number-steps button:hover:not(:disabled) { background: var(--word-control-hover); }
+.r-number-steps button::before {
+  content: ''; width: 4px; height: 4px; transform: translateY(1px) rotate(45deg);
+  border: solid currentColor; border-width: 1px 0 0 1px;
+}
+.r-number-steps button:last-child::before { transform: translateY(-1px) rotate(225deg); }
 /** @brief 使用本机 Word 的六列项目符号和三列编号图库布局。 */
 .popup[data-popup='bulletStyles'], .popup[data-popup='numberingStyles'], .popup[data-popup='lists'] { border-radius:3px; padding:3px; }
 .popup[data-popup='bulletStyles'] { width:308px; min-width:308px; padding:0; border-color:#656565; }

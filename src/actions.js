@@ -177,8 +177,15 @@ export function createActions(app) {
   const insert = content => change('insertContent',content);
   const insertText = (text,marks) => text ? insert(textNode(text,marks)) : false;
   const applyParagraph = attrs => {
+    /// 同一方向的段距使用一种单位，切换输入方式时清除上次的单位值。
     if (!app.isEditable()) return;
-    ed().chain().focus().updateAttributes('paragraph',attrs).updateAttributes('heading',attrs).run();
+    const updated={...attrs};
+    for (const key of ['spaceBefore','spaceAfter']) {
+      const lines=key+'Lines';
+      if (attrs[lines]!=null||Object.hasOwn(attrs,lines)&&!Object.hasOwn(attrs,key)) updated[key]=null;
+      else if (Object.hasOwn(attrs,key)) updated[lines]=null;
+    }
+    ed().chain().focus().updateAttributes('paragraph',updated).updateAttributes('heading',updated).run();
   };
   const activeImage = () => ed().getAttributes('image');
   const selectContent = (from,to) => ed().chain().setTextSelection({ from,to }).focus().scrollIntoView().run();
@@ -773,8 +780,9 @@ export function createActions(app) {
   }
 
   function paragraphValue(value) {
+    /// 文字方向保留枚举值，段落尺寸交给通用格式入口统一应用。
     const [key,raw]=value.split(',');
-    if (!['lineHeight','indentLeft','indentRight','firstLine','spaceBefore','spaceAfter','direction'].includes(key)) return;
+    if (!['lineHeight','indentLeft','indentRight','firstLine','spaceBefore','spaceAfter','spaceBeforeLines','spaceAfterLines','direction'].includes(key)) return;
     applyParagraph({ [key]:key==='direction'?raw:Number(raw),...(key==='lineHeight'?{lineSpacingPoints:null,lineSpacingRule:null}:{}) });
   }
 
@@ -901,16 +909,27 @@ export function createActions(app) {
 
   async function pageSetup(tab) {
     const layout=state.document.layout;
-    const values=await showPageSetupDialog(app.currentLayout?.() ?? layout,{
+    const current=app.currentLayout?.() ?? layout;
+    const values=await showPageSetupDialog(current,{
       selectedTab:['pageLayout','paper','documentGrid'].includes(tab)?tab:'margins', selectedScope:(app.sectionCount?.()||1)>1?'section':'document',
+      drawingGrid:current.drawingGrid||state.prefs.drawingGrid,showDrawingGrid:state.prefs.grid,
     });
     if (!values) return;
-    const {top,right,bottom,left,setDefault,applyTo,...format}=values;
+    /// 统一提交页面属性和已确认的绘图网格子窗口配置。
+    const {top,right,bottom,left,setDefault,applyTo,drawingGridChoice,...format}=values;
     const patch={...format,margins:{ top:top*10,right:right*10,bottom:bottom*10,left:left*10 }};
+    if (drawingGridChoice) {
+      patch.drawingGrid=drawingGridChoice.settings;
+      state.prefs.grid=drawingGridChoice.visible;
+      if (drawingGridChoice.setDefault) state.prefs.drawingGrid=drawingGridChoice.settings;
+    }
     app.setLayout({...patch,applyTo});
     /// 记下确认的边距和装订参数，便于在布局图库再次应用。
     const {margins,multiplePages,gutter,gutterPosition}=patch;
-    state.prefs.lastMargins={margins,multiplePages,gutter,gutterPosition};
+    if (Object.keys(margins).some(side=>Math.abs(margins[side]-current.margins[side])>.05)||
+        multiplePages!==current.multiplePages||gutter!==Number(current.gutter||0)||gutterPosition!==(current.gutterPosition||'left')) {
+      state.prefs.lastMargins={margins,multiplePages,gutter,gutterPosition};
+    }
     if (setDefault) {
       state.defaultLayout={...state.defaultLayout,...patch};
     }
@@ -974,8 +993,9 @@ export function createActions(app) {
     });
     const answer=await dialog('手动断字',field('断字位置(H):','hyphenOffset',options[0][0],{options}),
       {accept:'是(Y)',cancel:'取消',className:'office-native-dialog office-hyphenation-dialog'});
-    if (!answer||ed()!==editor||editor.state.doc!==doc||!app.isEditable()) return;
-    editor.chain().focus().insertContentAt(from+Number(answer.hyphenOffset),'\u00ad').run();
+    /// 页边距等根属性的同步不改变正文位置，复核正文后直接提交软连字符节点。
+    if (!answer||ed()!==editor||!editor.state.doc.content.eq(doc.content)||!app.isEditable()) return;
+    editor.chain().focus().insertContentAt(from+Number(answer.hyphenOffset),{type:'text',text:'\u00ad'}).run();
   }
 
   /** @brief 保存断字选项，按需要继续处理一个手动断字位置。 */

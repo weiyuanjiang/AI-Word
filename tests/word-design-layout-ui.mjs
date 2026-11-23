@@ -128,6 +128,20 @@ try {
 
   /// 选取样式集、自定义颜色与字体，并查看实际编辑器的主题。
   await tab('design');
+  /// 应用内置主题创建独立撤消记录，并在重做时恢复图库选中状态。
+  await openMenu('themes');
+  const themeChoice=popup.locator('.word-theme-tile[aria-pressed="false"]').first();
+  const chosenTheme=await themeChoice.getAttribute('data-arg');
+  await themeChoice.click();
+  await page.locator('#quick-undo [data-action="undo"]').click();
+  await openMenu('themes');
+  assert.equal(await popup.locator(`[data-arg="${chosenTheme}"]`).getAttribute('aria-pressed'),'false');
+  await page.keyboard.press('Escape');
+  await page.locator('#quick-access [data-action="redo"]').click();
+  await openMenu('themes');
+  assert.equal(await popup.locator(`[data-arg="${chosenTheme}"]`).getAttribute('aria-pressed'),'true');
+  await page.keyboard.press('Escape');
+  await page.locator('#quick-undo [data-action="undo"]').click();
   await openMenu('wordStyleSets');
   assert.ok(await popup.locator('.word-style-set-tile').count()>=18);
   await popup.locator('button[data-arg^="wordStyleSet,"]:not([data-arg$=",document"])').first().click();
@@ -157,8 +171,12 @@ try {
   await modal.locator('[name="before"]').fill('4');
   await modal.locator('[name="after"]').fill('14');
   await modal.locator('[name="line"]').fill('1.5');
+  /// 默认字号同步到正文和开始功能区，西文字体以文档为范围保存。
+  await modal.locator('[name="latin"]').fill('Arial');
+  await modal.locator('[name="size"]').fill('12');
   await accept();
   await page.waitForFunction(()=>Math.abs(parseFloat(getComputedStyle(document.querySelector('#editor .document p')).marginBottom)-14*4/3)<.1);
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#editor .document p')).fontSize==='16px');
 
   /// 主题文件和样式模板由应用写出，读取原生部件并检查格式。
   await openMenu('themes');
@@ -194,6 +212,23 @@ try {
 
   /// 页边距会即时应用并成为下次可调用的自定义预设。
   await tab('layout');
+  /// 验证空白文档的行网格、原生间距步进以及排列菜单的网格显示入口。
+  await page.locator('.r-layout-page [data-action="pageSetup"]').click();
+  await modal.locator('[data-office-tab="documentGrid"]').click();
+  assert.equal(await modal.locator('[name="documentGrid"]:checked').inputValue(),'lines');
+  assert.equal(await modal.locator('[name="gridLinePitch"]').inputValue(),'15.6');
+  await page.keyboard.press('Escape');
+  await page.locator('.r-layout-paragraph [aria-label="增大段前"]').click();
+  assert.equal(await page.locator('.r-layout-paragraph [aria-label="段前"]').inputValue(),'0.5');
+  await page.locator('.r-layout-paragraph [aria-label="增大段后"]').click();
+  assert.equal(await page.locator('.r-layout-paragraph [aria-label="段后"]').inputValue(),'12');
+  await openMenu('objectAlign');
+  assert.equal(await popup.locator('[data-action="objectAlign"]').first().isDisabled(),true);
+  await pick('drawingGrid');
+  await modal.locator('[name="showGrid"]').check();
+  await modal.locator('[name="displayVertical"]').check();
+  await accept();
+  await page.locator('.canvas.grid .show-grid-vertical').first().waitFor();
   await openMenu('margins');
   await pick('marginPreset','narrow');
   await page.waitForFunction(()=>document.querySelector('#sheet-wrap').style.getPropertyValue('--margin-left')==='12.7mm');
@@ -241,6 +276,8 @@ try {
   await pick('manualHyphenation');
   await modal.locator('[name="hyphenOffset"]').selectOption('5');
   await accept();
+  /// 对话框关闭事件提交断字，等待正文收到对应的编辑事务。
+  await page.waitForFunction(()=>document.querySelector('#editor .document').textContent.includes('inter\u00adnationalization'));
   assert.match(await body.textContent(),/inter\u00adnationalization/);
 
   /// 文字方向、分页和分节在渲染器及 Word XML 中保留各自的类型。
@@ -252,6 +289,8 @@ try {
   await pick('textDirectionDialog');
   await modal.locator('[name="textDirection"][value="lrTbV"]').check();
   await accept();
+  /// 方向提交后等待当前正文完成分页以及逐字旋转。
+  await body.locator('.word-cjk-rotated').first().waitFor();
   assert.equal(await body.locator('.word-cjk-rotated').count(),2);
   await body.press('Control+End');
   await openMenu('breaks');
@@ -272,7 +311,11 @@ try {
   assert.match(content,/<w:lnNumType[^>]*w:restart="newPage"/);
   assert.match(content,/<w:br w:type="textWrapping" w:clear="all"\/>/);
   assert.match(content,/<w:softHyphen\/>/);
+  /// 段距的行值和磅值分别写入标准 OOXML 属性。
+  assert.match(content,/<w:spacing[^>]*w:beforeLines="50"[^>]*w:after="240"/);
   const settings=strFromU8(exported['word/settings.xml']);
+  const stylesXml=strFromU8(exported['word/styles.xml']);
+  assert.match(stylesXml,/<w:style[^>]+w:styleId="Normal">(?:(?!<\/w:style>).)*<w:sz w:val="24"/s);
   assert.match(settings,/<w:autoHyphenation\/>/);
   assert.match(settings,/<w:doNotHyphenateCaps\/>/);
   assert.match(settings,/<w:consecutiveHyphenLimit w:val="2"/);
