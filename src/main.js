@@ -5,6 +5,7 @@ import './word-document-ribbon.css';
 import './word-import-layout.css';
 import './word-equations.css';
 import './word-ink-tools.css';
+import './word-menu-states.css';
 import * as fileScreens from './backstage.js';
 import * as wordDialogs from './dialogs.js';
 import { createEditor, getHeadings, highlightSearch, paginateEditor, replaceMatches } from './editor.js';
@@ -20,6 +21,7 @@ import { showNativeLayout } from './native-layout-view.js';
 import { characterGrid, lineGrid, renderPageAppearance, wordSectionFlow } from './page-appearance.js';
 import { getRibbonCommands, miniFormatRibbon, renderRibbon, tabs } from './ribbon.js';
 import { $, $$, button, close, icon, menuItems, paintIcons } from './ui.js';
+import { wordMenuChoices, wordMenuNext } from './word-menu-navigation.js';
 import { readDocx, writeDocx } from './word-format.js';
 import { fieldName } from './word-fields.js';
 import { decodeText } from './merge.js';
@@ -1671,13 +1673,21 @@ function wordStats() {
   return dialog('字数统计',`<table class="dialog-count">${items.map(([key,value])=>`<tr><td>${key}</td><td>${value}</td></tr>`).join('')}</table>`,{ accept:null,cancel:'关闭' });
 }
 
-function hidePopup() {
-  previewRibbonCommand(editor,null);
+/**
+ * @brief 关闭根菜单和级联，并按键盘退出方式恢复触发控件。
+ * @param {boolean} [restoreFocus=false] 是否将焦点交还原触发控件。
+ */
+function hidePopup(restoreFocus=false) {
+  /// 保存当前锚点，再移除浮层内容对应的选中、预览与控制关系。
+  const anchor=popupAnchor;
+  if (!popup.hidden) previewRibbonCommand(editor,null);
   closeSubmenus();
   popup.hidden = true;
-  popupAnchor?.setAttribute('aria-expanded','false');
+  anchor?.setAttribute('aria-expanded','false');
+  anchor?.removeAttribute('aria-controls');
   popupAnchor = null;
   lastPopup = null;
+  if (restoreFocus&&anchor?.isConnected) anchor.focus({preventScroll:true});
 }
 
 /**
@@ -1777,10 +1787,13 @@ function showPopup(anchor, key, content, point) {
   const rect = point || (groupAnchor || anchor.closest('.r-font-picker,.r-split,.word-table-style-strip,.word-model-views-strip,.word-style-set-strip') || anchor).getBoundingClientRect();
   const scrollsBelow = ['fontFamilies','fontSizes','size','margins','writingDirection'].includes(key);
   popupAnchor?.setAttribute('aria-expanded','false');
+  popupAnchor?.removeAttribute('aria-controls');
   popupAnchor = anchor;
   anchor.setAttribute('aria-expanded','true');
+  anchor.setAttribute('aria-controls',popup.id);
   lastPopup = key;
   popup.dataset.popup=key;
+  popup.dataset.wordMenuInput='pointer';
   popup.style.setProperty('--word-popup-anchor-width',`${rect.width}px`);
   /// 地图元素沿用桌面 Word 的紧凑级联菜单尺寸。
   popup.classList.toggle('word-map-elements',key==='chartElements'&&editor?.state.selection.node?.attrs.chartModel?.type==='map');
@@ -1791,13 +1804,16 @@ function showPopup(anchor, key, content, point) {
   popup.style.maxHeight = scrollsBelow ? `${Math.max(80,innerHeight-rect.bottom-6)}px` : '';
   popup.scrollTop=0;
   /// 页面设置图库的外框与原生命令边缘之间留出逻辑像素内边距。
-  const left=rect.left+(['margins','writingDirection'].includes(key)?1.334:0);
+  const left=rect.left+(({margins:1.334,writingDirection:1.334,columns:8.667})[key]||0);
   popup.style.left = `${Math.max(4,Math.min(left,innerWidth-popup.offsetWidth-7))}px`;
   /// 样式与视图库从预览条顶端展开，保留同一左边缘。
-  const top=['tableStyles','wordStyleSets'].includes(key)||key==='modelViews'&&anchor.closest('.word-model-views-strip')?rect.top:rect.bottom+1;
+  const below=['breaks','lineNumbers','hyphenation'].includes(key)?rect.bottom-.667:rect.bottom+1;
+  const top=['tableStyles','wordStyleSets'].includes(key)||key==='modelViews'&&anchor.closest('.word-model-views-strip')?rect.top:below;
   popup.style.top = `${Math.max(4,Math.min(top,innerHeight-popup.offsetHeight-7))}px`;
-  /// 标题的名称字段按文件基本名称选中，支持直接键入并按回车。
-  if (key==='documentTitle') $('#word-title-name',popup)?.select();
+  /// 搜索和字体组合框继续接收录入，其余菜单在鼠标展开后也可以直接使用方向键。
+  const titleInput=key==='documentTitle'?$('#word-title-name',popup):null;
+  if (titleInput) { titleInput.focus({preventScroll:true}); titleInput.select(); }
+  else if (!['commands','fontFamilies','fontSizes'].includes(key)) popup.focus({preventScroll:true});
 }
 
 /**
@@ -1807,10 +1823,21 @@ function showPopup(anchor, key, content, point) {
 function closeSubmenus(depth=0) {
   /// 取消延迟展开任务并还原各菜单行的无障碍状态。
   clearTimeout(submenuTimer);
-  for (const {panel,item} of submenuPanels.splice(depth)) {
+  for (const {panel,item} of submenuPanels.splice(depth).reverse()) {
     item.setAttribute('aria-expanded','false');
+    item.removeAttribute('aria-controls');
     panel.remove();
   }
+}
+
+/**
+ * @brief 获取当前面板打开子菜单时对应的层级。
+ * @param {HTMLElement} panel 根菜单或已有子菜单。
+ * @returns {number} 该面板的子菜单位置。
+ */
+function submenuDepth(panel) {
+  /// 根菜单从第一层开始，子菜单沿当前打开的面板路径查找。
+  return panel===popup?0:submenuPanels.findIndex(entry=>entry.panel===panel)+1;
 }
 
 /**
@@ -1822,17 +1849,21 @@ function showSubmenu(item) {
   /// 按来源面板确定层级，保留仍可操作的父菜单。
   clearTimeout(submenuTimer);
   const parent=item.closest('.popup');
-  const depth=parent===popup ? 0 : submenuPanels.findIndex(({panel})=>panel===parent)+1;
+  const depth=submenuDepth(parent);
   if (submenuPanels[depth]?.item===item) return submenuPanels[depth].panel;
   closeSubmenus(depth);
   const panel=document.createElement('div');
   panel.className='popup popup-flyout';
+  panel.id=`popup-flyout-${depth+1}`;
+  panel.tabIndex=-1;
   panel.dataset.popup=item.dataset.menu;
+  panel.dataset.wordMenuInput='pointer';
   panel.innerHTML=popupContent(item.dataset.menu);
   submenuPanels.push({panel,item});
   parent.after(panel);
   paintIcons(panel);
   item.setAttribute('aria-expanded','true');
+  item.setAttribute('aria-controls',panel.id);
   /// 右侧空间不足时将子菜单放在父菜单左边。
   const row=item.getBoundingClientRect(), bounds=parent.getBoundingClientRect();
   const left=bounds.right-2+panel.offsetWidth<=innerWidth-4 ? bounds.right-2 : bounds.left-panel.offsetWidth+2;
@@ -1874,7 +1905,7 @@ function handleRibbonFontKey(event) {
   if (open && ['ArrowDown','ArrowUp'].includes(event.key) && options.length) {
     const next=index<0 ? Math.max(0,options.findIndex(item=>item.getAttribute('aria-selected')==='true')) :
       clamp(index+(event.key==='ArrowDown'?1:-1),0,options.length-1);
-    options[next].focus();
+    focusWordMenuChoice(options[next]);
     return true;
   }
   if (open && event.key==='Escape') {
@@ -1910,6 +1941,97 @@ function menuAt(key,target) {
   if (target.closest('.popup')) return showSubmenu(target);
   showPopup(target,key);
   return popup;
+}
+
+/**
+ * @brief 显示菜单项对应的临时预览及表格选择范围。
+ * @param {HTMLElement|null} choice 当前悬停或键盘定位的控件。
+ * @param {HTMLElement} panel 当前菜单面板。
+ */
+function previewWordMenuChoice(choice,panel) {
+  /// 禁用按钮和退出位置只恢复预览，表格网格始终反映实际定位的列与行。
+  if (state.prefs.livePreview!==false) previewRibbonCommand(editor,choice?.disabled?null:choice);
+  const grid=$('.table-grid',panel);
+  if (!grid) return;
+  const cell=choice?.closest('.table-grid button');
+  $('#table-grid-label',panel).textContent=cell?`${cell.dataset.col} × ${cell.dataset.row} 表格`:'插入表格';
+  for (const item of $$('button',grid)) item.classList.toggle('grid-selected',Boolean(cell)&&
+    Number(item.dataset.col)<=Number(cell.dataset.col)&&Number(item.dataset.row)<=Number(cell.dataset.row));
+}
+
+/**
+ * @brief 按键盘导航结果聚焦可执行的菜单项，并显示相同的状态预览。
+ * @param {HTMLElement|undefined} choice 本次定位的命令。
+ */
+function focusWordMenuChoice(choice) {
+  if (!choice) return;
+  /// 保留属于当前条目的级联分支，移动到相邻命令时清理旧分支。
+  const panel=choice.closest('.popup');
+  const depth=submenuDepth(panel);
+  if (submenuPanels[depth]?.item!==choice) closeSubmenus(depth);
+  panel.dataset.wordMenuInput='keyboard';
+  choice.focus({preventScroll:true});
+  choice.scrollIntoView({block:'nearest',inline:'nearest'});
+  previewWordMenuChoice(choice,panel);
+}
+
+/**
+ * @brief 响应菜单打开、助记键、导航、级联进入和逐层退出。
+ * @param {KeyboardEvent} event 文档窗口接收的键盘事件。
+ * @returns {boolean} 是否已接管此次键盘操作。
+ */
+function handleWordMenuKey(event) {
+  const {key,target}=event;
+  /// 独立 Alt 先退出当前下拉，保持下一次 Alt 能进入功能区键提示。
+  if (key==='Alt'&&!popup.hidden&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey) {
+    hidePopup(true);
+    keyTips.clear();
+    return true;
+  }
+  if (event.ctrlKey||event.metaKey||event.altKey) return false;
+  if (popup.hidden) {
+    /// 方向键可直接展开聚焦的下拉按钮，首尾项分别对应下键和上键。
+    const trigger=target.closest('button[data-menu]:not(:disabled)');
+    if (!trigger||!['ArrowDown','ArrowUp'].includes(key)) return false;
+    const panel=menuAt(trigger.dataset.menu,trigger);
+    focusWordMenuChoice(wordMenuNext(panel,panel,key));
+    return true;
+  }
+  /// 鼠标打开级联后使用最深层面板，显式聚焦触发按钮时仍可退出整棵菜单。
+  const activePanel=target===popup?(submenuPanels.at(-1)?.panel||popup):target.closest('.popup')||popup;
+  const branch=submenuPanels.findIndex(entry=>entry.panel===activePanel);
+  if (key==='Escape') {
+    if (branch<0) hidePopup(true);
+    else {
+      const item=submenuPanels[branch].item;
+      closeSubmenus(branch);
+      focusWordMenuChoice(item);
+    }
+    return true;
+  }
+  /// 保留文本框和选择框的原生键盘输入，只在命令列表中解释助记键。
+  if (target.matches('input,textarea,select')) return false;
+  if (/^[a-z]$/i.test(key)) {
+    const choice=wordMenuChoices(activePanel).find(item=>item.dataset.wordMenuKey===key.toLowerCase());
+    if (!choice) return false;
+    choice.click();
+    return true;
+  }
+  if (key==='Tab') activePanel.dataset.wordMenuInput='keyboard';
+  const child=target.closest('button[data-menu]:not(:disabled)');
+  if (key==='ArrowRight'&&child&&activePanel.contains(child)) {
+    focusWordMenuChoice(wordMenuChoices(showSubmenu(child))[0]);
+    return true;
+  }
+  const next=wordMenuNext(activePanel,target,key);
+  if (next) { focusWordMenuChoice(next); return true; }
+  if (key==='ArrowLeft'&&branch>=0) {
+    const parent=submenuPanels[branch].item;
+    closeSubmenus(branch);
+    focusWordMenuChoice(parent);
+    return true;
+  }
+  return false;
 }
 
 const app = {
@@ -2440,7 +2562,7 @@ document.addEventListener('click',event => {
   if (target.dataset.menu) {
     const panel=menuAt(target.dataset.menu,target);
     /// 键盘触发时将焦点移动到菜单内的第一个命令。
-    if (event.detail===0 && !panel.hidden && !target.closest('.r-font-picker,#doc-title')) $('button:not(:disabled)',panel)?.focus();
+    if (event.detail===0&&!panel.hidden&&!target.closest('.r-font-picker,#doc-title')) focusWordMenuChoice(wordMenuChoices(panel)[0]);
     return;
   }
   if (target.dataset.action) {
@@ -2459,11 +2581,21 @@ document.addEventListener('mousedown',event => {
 /// 浮动工具栏由文字选择触发，点击其他区域时释放其占用空间。
 document.addEventListener('pointerdown',event=>{
   if (!miniToolbar.contains(event.target) && !event.target.closest('.popup')) hideMiniToolbar();
+  /// 离开菜单时先清除预览，再让正文或其它界面处理本次按下。
+  if (!popup.hidden&&!event.target.closest('.popup,.title-search,button[data-menu]')) hidePopup();
 },true);
 document.addEventListener('pointerup',event=>{
   if (event.target.closest('.tiptap')) requestAnimationFrame(()=>showMiniToolbar(event));
 });
 bindRibbonTips(()=>state.prefs.screenTips);
+
+/** @brief 焦点转到另一控件时收起当前下拉分支。 */
+document.addEventListener('focusin',event=>{
+  if (popup.hidden||event.target.closest('.popup,.title-search')) return;
+  /// 正常切回组合框及其展开键时保留同一个列表。
+  const anchor=popupAnchor?.closest('.r-font-picker')||popupAnchor;
+  if (!anchor?.contains(event.target)) hidePopup();
+});
 
 document.addEventListener('input',event => {
   const target = event.target;
@@ -2526,29 +2658,25 @@ document.addEventListener('change',event => {
 });
 
 document.addEventListener('pointerover',event => {
-  /// 格式图库悬停期间只改变预览修饰。
-  const formatOption=event.target.closest('.popup button');
-  if (formatOption && state.prefs.livePreview!==false && !formatOption.contains(event.relatedTarget)) previewRibbonCommand(editor,formatOption);
-  /// 悬停子菜单行片刻后展开，经过相邻命令时留出移向子菜单的时间。
-  const row=event.target.closest('.popup .menu-item');
-  if (row && !row.contains(event.relatedTarget)) {
-    clearTimeout(submenuTimer);
-    if (row.dataset.menu && !row.disabled) submenuTimer=setTimeout(()=>{ if (row.isConnected && row.matches(':hover')) showSubmenu(row); },180);
-    else {
-      const panel=row.closest('.popup');
-      const depth=panel===popup ? 0 : submenuPanels.findIndex(entry=>entry.panel===panel)+1;
-      submenuTimer=setTimeout(()=>{ if (row.isConnected && row.matches(':hover')) closeSubmenus(depth); },180);
-    }
-  }
-  const element=event.target.closest('.table-grid button');
-  if (!element) return;
-  $('#table-grid-label').textContent=`${element.dataset.col} × ${element.dataset.row} 表格`;
-  for (const cell of $$('.table-grid button')) cell.classList.toggle('grid-selected',Number(cell.dataset.col)<=Number(element.dataset.col)&&Number(cell.dataset.row)<=Number(element.dataset.row));
+  /// 从键盘切回鼠标时交给实际悬停项，预览与正文提交使用各自的事件。
+  const row=event.target.closest('.popup button');
+  if (!row||row.contains(event.relatedTarget)) return;
+  const panel=row.closest('.popup');
+  panel.dataset.wordMenuInput='pointer';
+  previewWordMenuChoice(row,panel);
+  /// 悬停的延迟允许在父菜单与子菜单之间经过相邻条目。
+  clearTimeout(submenuTimer);
+  const depth=submenuDepth(panel);
+  submenuTimer=setTimeout(()=>{
+    if (!row.isConnected||!row.matches(':hover')) return;
+    if (row.dataset.menu&&!row.disabled) showSubmenu(row);
+    else closeSubmenus(depth);
+  },180);
 });
 document.addEventListener('pointerout',event=>{
-  /// 离开弹出菜单后立刻恢复选择区原样。
-  const panel=event.target.closest('.popup');
-  if (panel && !panel.contains(event.relatedTarget)) previewRibbonCommand(editor,null);
+  /// 离开悬停按钮时恢复预览，下一按钮获得悬停后应用它自己的预览。
+  const row=event.target.closest('.popup button');
+  if (row&&!row.contains(event.relatedTarget)) previewWordMenuChoice(null,row.closest('.popup'));
 });
 
 document.addEventListener('keyup',event => keyTips.keyup(event),true);
@@ -2557,6 +2685,7 @@ document.addEventListener('keydown',event => {
   if ($('#dialog').open || $('.trust-dialog[open]') || event.isComposing) return;
   const stop = () => { event.preventDefault(); event.stopPropagation(); };
   if (handleRibbonFontKey(event)) { stop(); return; }
+  if (handleWordMenuKey(event)) { stop(); return; }
   /// 用户在功能区设置中指定的按键优先进入正常编辑命令。
   const custom=state.prefs.shortcutBindings?.[wordShortcutKey(event)];
   if (state.open&&event.target.closest('.tiptap')&&Object.hasOwn(wordShortcutCommands,custom)) {
@@ -2565,49 +2694,8 @@ document.addEventListener('keydown',event => {
     void dispatch(action,arg);
     return;
   }
-  /// 已展开的菜单优先处理 Escape，先退出菜单再退出功能区访问键。
-  if ((event.key!=='Escape'||popup.hidden)&&keyTips.keydown(event)) { stop(); return; }
-  /// 布局列表和设计图库都使用方向键，并依据当前窗口列数移动焦点。
-  const thumbnail=event.target.closest('.popup :is(.word-layout-tile,.word-spacing-option,.word-margin-option,.word-paper-option,.word-paper-orientation,[data-word-grid-nav] button)');
-  if (thumbnail&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
-    const gallery=thumbnail.closest('[data-word-grid-nav]')||thumbnail.closest('.popup');
-    const buttons=$$('button:not(:disabled)',gallery);
-    const columns=gallery.hasAttribute('data-word-grid-nav')?getComputedStyle(gallery).gridTemplateColumns.trim().split(/\s+/).length:1;
-    const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
-    const index=event.key==='Home'?0:event.key==='End'?buttons.length-1:clamp(buttons.indexOf(thumbnail)+step,0,buttons.length-1);
-    stop(); buttons[index]?.focus(); return;
-  }
-  /// 使用方向键在表格样式的七列缩略图之间移动。
-  const tile=event.target.closest('.popup[data-popup="tableStyles"] .word-table-style-tile');
-  if (tile&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
-    const tiles=$$('.word-table-style-tile',popup);
-    const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[event.key];
-    const index=event.key==='Home'?0:event.key==='End'?tiles.length-1:clamp(tiles.indexOf(tile)+step,0,tiles.length-1);
-    stop(); tiles[index]?.focus(); return;
-  }
-  /// 允许使用方向键进入或离开级联菜单，以及切换菜单项。
-  const menuRow=event.target.closest('.popup .menu-item');
-  if (!popup.hidden&&!event.ctrlKey&&!event.metaKey&&/^[a-z]$/i.test(event.key)) {
-    /// 使用控件文字下划线所标注的字母快速进入当前菜单命令。
-    const panel=menuRow?.closest('.popup')||submenuPanels.at(-1)?.panel||popup;
-    const command=$(`[data-word-menu-key="${event.key.toLowerCase()}"]:not(:disabled)`,panel);
-    if (command) { stop(); command.click(); return; }
-  }
-  if (menuRow) {
-    const panel=menuRow.closest('.popup');
-    const index=submenuPanels.findIndex(entry=>entry.panel===panel);
-    if (event.key==='ArrowRight' && menuRow.dataset.menu && !menuRow.disabled) {
-      stop(); $('button:not(:disabled)',showSubmenu(menuRow))?.focus(); return;
-    }
-    if (index>=0 && (event.key==='ArrowLeft' || event.key==='Escape')) {
-      stop(); const {item}=submenuPanels[index]; closeSubmenus(index); item.focus(); return;
-    }
-    if (['ArrowDown','ArrowUp'].includes(event.key)) {
-      const siblings=$$('.menu-item:not(:disabled)',panel);
-      const next=(siblings.length+siblings.indexOf(menuRow)+(event.key==='ArrowDown'?1:-1))%siblings.length;
-      stop(); siblings[next]?.focus(); return;
-    }
-  }
+  /// 菜单处理完本次按键后，剩余按键由功能区快捷键处理。
+  if (keyTips.keydown(event)) { stop(); return; }
   if (event.key==='Escape') {
     if (!popup.hidden) hidePopup();
     else if (!miniToolbar.hidden) hideMiniToolbar();
@@ -2738,7 +2826,12 @@ page.addEventListener('dblclick',event => {
   if (event.clientY-bounds.top < top*scale) beginStory('header');
   else if (bounds.bottom-event.clientY < bottom*scale) beginStory('footer');
 });
-window.addEventListener('resize',syncStatus);
+/** @brief 窗口失去激活或改变尺寸时撤销临时菜单及其预览。 */
+window.addEventListener('blur',()=>{ if (!popup.hidden) hidePopup(); });
+window.addEventListener('resize',()=>{
+  if (!popup.hidden) hidePopup();
+  syncStatus();
+});
 window.addEventListener('blur',() => { if(state.open) documentSync.flush().catch(report); });
 
 /** @brief 拖放使用与打开对话框相同的本地文档扩展名。 */

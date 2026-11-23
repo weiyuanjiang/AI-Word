@@ -212,7 +212,11 @@ export function menuContent(name,state,layout=state.document.layout,selection={}
   if(name==='quick') {
     /// 本地命令沿用 Word 的勾选和分隔布局，按当前工具栏状态显示。
     return '<div class="popup-title">自定义快速访问工具栏</div>'+menuItems([
-      ...wordQuickAccessCommands.map(command=>checked(entry(command[1],'quickSetting',command[0]),wordQuickAccessVisible(state.prefs,command))),
+      ...wordQuickAccessCommands.map(command=>{
+        /// 编辑器命令显示现有的本地 F7 快捷键。
+        const title=command[0]==='quickEditor'?`${command[1]}(F7)`:command[1];
+        return checked(entry(title,'quickSetting',command[0]),wordQuickAccessVisible(state.prefs,command));
+      }),
       null,entry('其他命令(M)…','options','快速访问工具栏'),
       entry(state.prefs.quickBelowRibbon?'在功能区上方显示(S)':'在功能区下方显示(S)','quickPlacement'),
       entry('隐藏快速访问工具栏(H)','showQuickAccess','hide'),

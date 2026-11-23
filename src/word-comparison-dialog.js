@@ -30,8 +30,8 @@ export function comparisonMenu(key,state) {
   /// 源文档命令仅应用于由两份源文件生成的比较结果。
   const hasSources=Boolean(state.document.comparisonSources);
   if (key==='compareMenu') return menuItems([
-    {label:'比较(C)…',action:'compare',glyph:'Files',detail:'比较文档的两个版本(法律比较)。'},
-    {label:'合并(M)…',action:'combineComparison',glyph:'FileStack',detail:'将多位作者的修订合并到一个文档中。'},
+    {label:'比较(C)...',action:'compare',glyph:'Files',detail:'比较文档的两个版本\n(精确比较)。'},
+    {label:'合并(M)...',action:'combineComparison',glyph:'FileStack',detail:'将多位作者的修订组\n合到一个文档中。'},
     null,{label:'显示源文档(S)',menu:'compareSources',glyph:'PanelsTopLeft',disabled:!hasSources},
   ]);
   if (key!=='compareSources'||!hasSources) return '';

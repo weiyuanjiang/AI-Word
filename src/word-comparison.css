@@ -1,12 +1,17 @@
 /** @file word-comparison.css
  *  @brief 桌面风格的比较窗格、文件选项和结构修订显示。
  */
-.popup[data-popup='compareMenu'] { width:197px; min-width:197px; padding:0; border-radius:4px; }
-.popup[data-popup='compareMenu'] .menu-item:has(small) { min-height:66px; gap:14px; padding:7px 12px; font-weight:600; align-items:center; }
-.popup[data-popup='compareMenu'] .menu-item:has(small) .menu-glyph { width:28px; }
+/** @brief 比较与合并命令以本机两行说明和独立的源文档行呈现。 */
+.popup[data-popup='compareMenu'] { width:min(198px,90vw); min-width:0; padding:0; border-radius:3px; }
+.popup[data-popup='compareMenu'] .menu-item { min-height:30px; border-radius:0; }
+.popup[data-popup='compareMenu'] .menu-item:has(small) { min-height:66px; gap:11.667px; padding:4px 6px 4px 13px; font-weight:600; align-items:center; }
+.popup[data-popup='compareMenu'] .menu-item:has(small) .menu-glyph { flex-basis:32px; }
 .popup[data-popup='compareMenu'] .menu-item:has(small) .menu-glyph svg { width:28px; height:28px; }
-.popup[data-popup='compareMenu'] .menu-item>span:nth-child(2) { white-space:normal; }
-.popup[data-popup='compareMenu'] .menu-item small { margin-top:3px; line-height:1.25; font-weight:400; }
+.popup[data-popup='compareMenu'] .word-menu-caption { position:relative; top:1px; white-space:normal; line-height:16px; }
+.popup[data-popup='compareMenu'] .menu-item small { margin-top:5px; font-size:12px; line-height:16px; color:inherit; font-weight:400; white-space:pre-line; }
+.popup[data-popup='compareMenu'] [data-menu='compareSources'] { padding-inline-start:7.334px; }
+.popup[data-popup='compareMenu'] [data-menu='compareSources'] .word-menu-caption { top:1.334px; }
+.popup[data-popup='compareMenu'] .popup-separator { margin:0; }
 .word-dialog.word-compare-dialog { width:min(522px,calc(100vw - 24px)); background:var(--word-compare-surface,#f0f0f0); }
 body.dark .word-compare-dialog { --word-compare-surface:var(--chrome); }
 .word-dialog.word-combine-dialog { width:min(623px,calc(100vw - 24px)); }

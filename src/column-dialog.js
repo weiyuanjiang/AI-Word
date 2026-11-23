@@ -65,7 +65,8 @@ export async function showColumnsDialog(layout,sectionCount=1) {
     </div>
     <div class="office-two-columns">${field('应用于(Y)','applyTo',sectionCount>1?'section':'document',{options:scope})}
     ${checkbox('开始新栏(S)','newColumn',false,true)}</div>`;
-  const values=await dialog('分栏',markup,{
+  /// 栏图库的“更多栏”命令使用本机窗体标题。
+  const values=await dialog('栏',markup,{
     className:'office-native-dialog office-column-dialog',
     setup(root) {
       const {elements}=root;

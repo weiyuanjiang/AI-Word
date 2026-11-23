@@ -110,7 +110,8 @@
     </div>
     <main id="backstage" class="backstage" aria-label="文件"></main>
     <div id="mini-toolbar" class="word-mini-toolbar" role="toolbar" aria-label="浮动格式工具栏" hidden></div>
-    <div id="popup" class="popup" hidden></div>
+    <!-- @brief 展开后由菜单管理器接收鼠标打开的菜单焦点。 -->
+    <div id="popup" class="popup" tabindex="-1" hidden></div>
     <div id="toast" class="toast" role="status" hidden></div>
     <dialog id="dialog" class="word-dialog"><form method="dialog" id="dialog-form"></form></dialog>
   </div>

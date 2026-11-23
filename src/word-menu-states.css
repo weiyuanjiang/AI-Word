@@ -1,0 +1,112 @@
+/**
+ * @file word-menu-states.css
+ * @brief 统一下拉菜单的本机文字、勾选、悬停及键盘状态。
+ */
+
+/** @brief 下拉外框、文字及状态色来自本机浅色菜单。 */
+.popup {
+  --word-menu-edge:#616161;
+  --word-menu-ink:#242424;
+  --word-menu-hover:#ebebeb;
+  --word-menu-down:#dcdcdc;
+  --word-menu-disabled:#a0a0a0;
+  --word-menu-focus:#080808;
+  color:var(--word-menu-ink);
+  border:1.334px solid var(--word-menu-edge);
+  border-radius:3px;
+  outline:none;
+}
+body.dark .popup {
+  --word-menu-edge:var(--word-control-edge);
+  --word-menu-ink:var(--ink);
+  --word-menu-hover:var(--word-control-hover);
+  --word-menu-down:var(--word-control-down);
+  --word-menu-disabled:#a3a3a3;
+  --word-menu-focus:#e7e7e7;
+}
+
+/** @brief 助记字母以下划线显示，勾选图标占用与菜单图标相同的列。 */
+.popup .word-menu-caption u {
+  text-decoration-line:underline;
+  text-decoration-thickness:.667px;
+  text-underline-offset:1px;
+  text-decoration-skip-ink:none;
+}
+.popup .menu-glyph > .menu-check { margin:0; }
+.popup .menu-item:has(.menu-submenu-arrow) .word-menu-caption { flex:1; }
+
+/** @brief 可执行命令分别呈现鼠标经过、按下和级联展开的反馈。 */
+:is(#popup,.popup-flyout) :is(.menu-item,.word-layout-tile,.word-margin-option,.word-paper-option,.word-paper-orientation,.word-spacing-option):not(:disabled):is(:hover,[aria-expanded=true]) {
+  background-color:var(--word-menu-hover);
+}
+:is(#popup,.popup-flyout) :is(.menu-item,.word-layout-tile,.word-margin-option,.word-paper-option,.word-paper-orientation,.word-spacing-option):not(:disabled):active {
+  background-color:var(--word-menu-down);
+}
+:is(#popup,.popup-flyout) :is(.menu-item,.word-layout-tile,.word-spacing-option):disabled {
+  color:var(--word-menu-disabled);
+  background-color:transparent;
+  opacity:1;
+}
+:is(#popup,.popup-flyout) .menu-item:disabled :is(.menu-glyph,.menu-submenu-arrow) { filter:grayscale(1); opacity:.58; }
+
+/** @brief 方向键使用原生深色焦点边框，鼠标悬停时由当前指向的命令显示反馈。 */
+:is(#popup,.popup-flyout):not([data-word-menu-input='pointer']) :is(button,[role='option']):not(:disabled):focus-visible {
+  outline:1.334px solid var(--word-menu-focus);
+  outline-offset:-1.334px;
+}
+:is(#popup,.popup-flyout)[data-word-menu-input='keyboard'] :is(.menu-item,.word-layout-tile,.word-margin-option,.word-paper-option,.word-paper-orientation,.word-spacing-option):focus-visible:not(:hover,[aria-expanded='true']) {
+  background-color:var(--word-menu-key-fill,transparent);
+}
+.popup :is(.word-layout-tile,.word-margin-option,.word-paper-option,.word-paper-orientation,.word-spacing-option)[aria-pressed='true'] {
+  --word-menu-key-fill:var(--word-control-selected);
+}
+:is(#popup,.popup-flyout)[data-word-menu-input='pointer'] :is(button,[role='option']):focus-visible { outline:none; }
+
+/** @brief 普通行菜单的勾选列、内缩分隔线和菜单外框按设备像素位置排列。 */
+#popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) { border-color:var(--word-menu-edge); }
+#popup[data-popup='lineNumbers'] { width:172.667px; }
+#popup[data-popup='hyphenation'] { width:135.333px; }
+#popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item { padding-inline:6.667px 7px; border-radius:0; }
+#popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item:not(:first-child,:last-child) .word-menu-caption { position:relative; top:-.667px; }
+#popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .popup-separator { margin-inline-start:32px; }
+#popup[data-popup='lineNumbers'] .menu-item:last-child { min-height:28.333px; }
+#popup[data-popup='columns'] { width:122px; }
+#popup[data-popup='columns'] .word-layout-tile { gap:8px; }
+#popup[data-popup='columns'] .menu-item { min-height:30px; padding-inline-start:6.667px; }
+#popup[data-popup='columns'] .word-menu-caption { position:relative; top:.667px; }
+#popup[data-popup='breaks'] { width:242.667px; }
+#popup[data-popup='breaks'] .word-layout-tile { gap:14.667px; padding-inline-start:9px; }
+#popup[data-popup='breaks'] .word-layout-menu-heading { height:28.667px; padding:6.334px 12.667px 0; border-bottom:0; }
+#popup[data-popup='breaks'] section+section .word-layout-menu-heading { height:30px; padding-top:7.667px; }
+#popup[data-popup='breaks'] .word-layout-break-description { gap:3px; }
+#popup[data-popup='breaks'] .word-layout-break-description small { line-height:15.8px; }
+#popup:is([data-popup='columns'],[data-popup='breaks']) .word-layout-tile-icon { background:var(--ribbon); }
+
+/** @brief 缩略图和菜单命令从本机像素图集中绘制，图标边缘随状态底色合成。 */
+.word-menu-art,
+#popup[data-popup='columns'] [data-action='columnsDialog'] .menu-glyph > .icon,
+#popup[data-popup='hyphenation'] [data-action='hyphenationDialog'] .menu-glyph > .icon,
+#popup[data-popup='compareMenu'] .menu-item:is([data-action='compare'],[data-action='combineComparison'],[data-menu='compareSources']:disabled) .menu-glyph > .icon {
+  display:block;
+  background:transparent url('/word-menu-art.png') no-repeat var(--word-menu-art-x,0px) var(--word-menu-art-y,-628px) / 48px 644px;
+  --word-menu-art-visible:hidden;
+  filter:var(--word-menu-art-filter,none);
+}
+.popup .menu-glyph > .icon > * { visibility:var(--word-menu-art-visible,inherit); }
+body.dark .popup { --word-menu-art-filter:invert(.88) hue-rotate(180deg); }
+.word-columns-preview { width:40px; height:40px; }
+.word-break-menu-preview { width:48px; height:52px; }
+#popup[data-popup='hyphenation'] [data-action='hyphenationDialog'] .menu-glyph { --word-menu-art-x:-16px; }
+#popup[data-popup='compareMenu'] [data-action='compare'] .menu-glyph { --word-menu-art-y:-564px; }
+#popup[data-popup='compareMenu'] [data-action='combineComparison'] .menu-glyph { --word-menu-art-y:-596px; }
+#popup[data-popup='compareMenu'] .menu-item:has(small) .menu-glyph > .icon { width:32px; height:32px; }
+#popup[data-popup='compareMenu'] [data-menu='compareSources']:disabled .menu-glyph { --word-menu-art-x:-32px; filter:none; opacity:1; }
+@media (min-resolution:1.499dppx) and (max-resolution:1.501dppx) {
+  .word-menu-art,.popup .menu-glyph > .icon { image-rendering:pixelated; }
+}
+
+/** @brief 菜单保持打开时保留触发按钮的描边，包括分割按钮的箭头一侧。 */
+body:not(.dark) :is(.r-tool,.title-button)[aria-controls='popup'][aria-expanded='true']:not(:disabled) {
+  background-color:#ebebeb;
+  border-color:#676767;
+}

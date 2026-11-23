@@ -3,7 +3,7 @@
  * @brief 引用、邮件与审阅的本机大小命令列表和内容图库。
  */
 import { escapeHtml as h } from './model.js';
-import { actionAttrs, icon } from './ui.js';
+import { actionAttrs, icon, wordMenuLabel } from './ui.js';
 
 /**
  * @brief 渲染本机命令菜单的图标槽、访问键和子菜单入口。
@@ -15,11 +15,10 @@ function documentItems(items) {
   return items.map(item=>{
     if (!item) return '<div class="popup-separator" role="separator"></div>';
     const [label,action,arg,glyph,active,disabled,menu]=item;
-    const caption=h(label).replace(/\(([A-Z])\)/g,'(<u>$1</u>)');
-    const key=label.match(/\(([A-Z])\)/)?.[1]?.toLowerCase();
+    const {caption,access}=wordMenuLabel(label);
     const applied=active==null?'':` aria-pressed="${Boolean(active)}"`;
-    return `<button type="button" class="menu-item word-document-command" ${actionAttrs(action,arg,menu)}${applied}${key?` data-word-menu-key="${key}"`:''}${disabled?' disabled':''}>
-      <span class="menu-glyph">${active?icon('Check'):glyph?icon(glyph):''}</span><span>${caption}</span>
+    return `<button type="button" class="menu-item word-document-command" ${actionAttrs(action,arg,menu)}${applied}${access}${disabled?' disabled':''}>
+      <span class="menu-glyph">${active?icon('Check','menu-check'):glyph?icon(glyph):''}</span><span class="word-menu-caption">${caption}</span>
       ${menu?icon('ChevronRight','chevron menu-submenu-arrow'):''}</button>`;
   }).join('');
 }

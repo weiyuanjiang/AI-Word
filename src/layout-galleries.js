@@ -4,7 +4,7 @@
  */
 import { escapeHtml as h, lineNumberSettings, marginPresets, paperNames, paperSizes } from './model.js';
 import { selectedColumnPreset } from './column-settings.js';
-import { menuItems } from './ui.js';
+import { menuItems, wordMenuLabel } from './ui.js';
 
 const marginLabels={normal:'常规',narrow:'窄',moderate:'中等',wide:'宽',mirror:'对称'};
 /** @brief 按本机界面的两位小数显示毫米来源的边距。 */
@@ -89,13 +89,12 @@ function paperSizesMenu(layout) {
 }
 
 /**
- * @brief 绘制反映栏宽和文字流向的页面图形。
+ * @brief 为竖排正文绘制对应栏宽的预览。
  * @param {number[]} widths 每栏在缩略图中的宽度比例。
- * @param {boolean} vertical 竖排时按页内上下方向分栏。
  * @returns {string} 可缩放的分栏图标。
  */
-function columnsIcon(widths,vertical) {
-  /// 以同一组栏宽绘制横排和竖排示意图，各栏之间保留白色间隔。
+function verticalColumnsIcon(widths) {
+  /// 将栏目文字线转到竖排阅读方向，保持预设中的栏宽比例。
   let offset=5;
   const lines=widths.map(width=>{
     const end=offset+width;
@@ -104,7 +103,7 @@ function columnsIcon(widths,vertical) {
     return marks;
   }).join('');
   return `<svg viewBox="0 0 32 24" aria-hidden="true"><rect x="2.5" y="1.5" width="27" height="21" fill="var(--panel)" stroke="currentColor"/>
-    <path d="${lines}" stroke="#16729b" stroke-width=".85" fill="none" ${vertical?'transform="translate(5 -4) rotate(90 12 12)"':''}/></svg>`;
+    <path d="${lines}" stroke="#16729b" stroke-width=".85" fill="none" transform="translate(5 -4) rotate(90 12 12)"/></svg>`;
 }
 
 /**
@@ -118,9 +117,14 @@ function columnsMenu(layout) {
   const selected=selectedColumnPreset(layout);
   const presets=[['1','一栏',[22]],['2','两栏',[10,10]],['3','三栏',[6,6,6]],
     ['left',vertical?'偏上':'偏左',[6.5,13]],['right',vertical?'偏下':'偏右',[13,6.5]]];
-  return presets.map(([key,label,widths])=>`<button type="button" class="word-layout-tile" data-action="layoutValue" data-arg="columns,${key}"
-    aria-pressed="${selected===key}"><span class="word-layout-tile-icon">${columnsIcon(widths,vertical)}</span>${label}</button>`).join('')+
-    menuItems([null,{label:'高级(A)...',action:'columnsDialog',glyph:'Columns2'}]);
+  return presets.map(([key,label,widths],index)=>{
+    /// 横排沿用本机图库画框，竖排预览按纵向栏目重新绘制。
+    const preview=vertical?verticalColumnsIcon(widths):
+      `<span class="word-menu-art word-columns-preview" style="--word-menu-art-y:${-40*index}px"></span>`;
+    return `<button type="button" class="word-layout-tile" data-action="layoutValue" data-arg="columns,${key}" aria-pressed="${selected===key}">
+      <span class="word-layout-tile-icon" aria-hidden="true">${preview}</span><span class="word-menu-caption">${label}</span></button>`;
+  }).join('')+
+    menuItems([null,{label:'更多栏(C)...',action:'columnsDialog',glyph:'Columns2'}]);
 }
 
 /**
@@ -143,28 +147,6 @@ function writingDirectionMenu(layout) {
 }
 
 /**
- * @brief 绘制分页、分栏、环绕及分节符的原生语义示意图。
- * @param {string} kind 分隔符类型。
- * @returns {string} 使用文字线和分界线区分的矢量图形。
- */
-function breakIcon(kind) {
-  /// 红色下方文字表示分隔后的内容，蓝色箭头标记分隔位置。
-  const frame=kind==='page'?'M5 2v19h29V2M5 43V26h29v17':kind==='oddPage'||kind==='evenPage'?
-    'M5 2v17h29V2M5 43V25h29v18':'M5 2h29v40H5z';
-  const dark=({column:'M9 8h9m3-1h10M9 13h8m4 0h10M9 18h8m4 0h8M9 23h8m4 0h8M21 29h9M21 34h7',
-    clear:'M9 8h20M9 12h19M9 17h9v12H9zM9 34h20m-20 4h17',nextPage:'M9 9h20m-20 5h22m-22 4h21',
-    continuous:'M9 9h20m-20 5h22m-22 4h21',evenPage:'M8 8h7m9 0h7M8 13h4m12 0h7',oddPage:'M8 8h7m9 0h7M8 13h4m12 0h7'})[kind]||'';
-  const red=({column:'M8 28h10m-10 5h10m-10 5h8',clear:'M25 15v7h5m-8-3 3 3 3-3M22 28h8',
-    nextPage:'M11 28h18m-18 5h16m-16 5h11',continuous:'M9 25h20m-20 5h21m-21 6h14',
-    evenPage:'M8 31h7m8 0h7M8 36h6m10 0h7',oddPage:'M8 31h7m8 0h7M8 36h6m10 0h7'})[kind]||'';
-  const digit=kind==='evenPage'?'4':kind==='oddPage'?'3':'';
-  return `<svg viewBox="0 0 40 45" aria-hidden="true"><path d="${frame}" fill="none" stroke="currentColor"/>
-    <path d="${dark}" fill="none" stroke="#777"/><path d="${red}" fill="none" stroke="#d23d37"/>
-    <path d="M1 22l3 2-3 2" fill="none" stroke="#177394"/>
-    ${digit?`<text x="16" y="14">${digit==='4'?'2':'1'}</text><text x="16" y="38">${digit}</text>`:''}</svg>`;
-}
-
-/**
  * @brief 生成带说明文字的分页符和分节符图库。
  * @returns {string} 分隔符图库的 HTML。
  */
@@ -177,16 +159,22 @@ function breaksMenu() {
       ['clear','自动换行符(T)','分隔网页上的对象周围的文字，如分隔题注文字与正文。','wrappingBreak'],
     ]],
     ['分节符',[
-      ['nextPage','下一页(N)','插入分节符并从下一页上开始新节。','sectionBreak'],
-      ['continuous','连续(O)','插入分节符并从同一页上开始新节。','sectionBreak'],
-      ['evenPage','偶数页(E)','插入分节符并从下一偶数页上开始新节。','sectionBreak'],
-      ['oddPage','奇数页(D)','插入分节符并从下一奇数页上开始新节。','sectionBreak'],
+      ['nextPage','下一页(N)','插入分节符并在下一页上开始新节。','sectionBreak'],
+      ['continuous','连续(O)','插入分节符并在同一页上开始新节。','sectionBreak'],
+      ['evenPage','偶数页(E)','插入分节符并在下一偶数页上开始新节。','sectionBreak'],
+      ['oddPage','奇数页(D)','插入分节符并在下一奇数页上开始新节。','sectionBreak'],
     ]],
   ];
-  return sections.map(([label,items])=>`<section aria-label="${label}"><div class="word-layout-menu-heading">${label}</div>
-    ${items.map(([key,name,description,action])=>`<button type="button" class="word-layout-tile" data-action="${action}" data-arg="${key}">
-      <span class="word-layout-tile-icon">${breakIcon(key)}</span><span class="word-layout-break-description"><strong>${name}</strong>
-      <small>${description}</small></span></button>`).join('')}</section>`).join('');
+  return sections.map(([label,items],section)=>`<section aria-label="${label}"><div class="word-layout-menu-heading">${label}</div>
+    ${items.map(([key,name,description,action],index)=>{
+      /// 分隔符保留说明区域、正文标签和各命令的助记键。
+      const {caption,access}=wordMenuLabel(name);
+      const previewOffset=200+52*(section*3+index);
+      return `<button type="button" class="word-layout-tile" data-action="${action}" data-arg="${key}"${access}>
+        <span class="word-layout-tile-icon" aria-hidden="true"><span class="word-menu-art word-break-menu-preview" style="--word-menu-art-y:${-previewOffset}px"></span></span>
+        <span class="word-layout-break-description"><strong class="word-menu-caption">${caption}</strong>
+        <small>${description}</small></span></button>`;
+    }).join('')}</section>`).join('');
 }
 
 /**
@@ -200,7 +188,7 @@ function layoutOptions(name,layout,selection) {
   /// 行号前的勾选反映节的编号模式和当前段落的排除设置。
   if (name==='lineNumbers') {
     const current=layout.lineNumbers?lineNumberSettings(layout).restart:'none';
-    const values=[['none','无(N)'],['continuous','连续(C)'],['newPage','每页重新编号(R)'],['newSection','每节重新编号(E)']];
+    const values=[['none','无(N)'],['continuous','连续(C)'],['newPage','每页重编行号(R)'],['newSection','每节重编行号(E)']];
     return menuItems(values.map(([key,label])=>({label,action:'lineNumberMode',arg:key,active:key===current})).concat([
       {label:'取消用于当前段落(S)',action:'suppressLineNumbers',active:Boolean(selection.suppressLineNumbers)},null,
       {label:'行编号选项(L)...',action:'pageSetup',arg:'pageLayout'},
@@ -231,8 +219,11 @@ export function layoutGallery(name,layout,selection,preferences) {
   if (name==='columns') return columnsMenu(layout);
   if (name==='breaks') return breaksMenu();
   if (name==='writingDirection') return writingDirectionMenu(layout);
-  if (name==='orientation') return [['portrait','纵向(P)',22,31],['landscape','横向(L)',32,23]].map(([key,label,width,height])=>
-    `<button type="button" class="word-paper-orientation" data-action="layoutValue" data-arg="orientation,${key}" aria-pressed="${layout.orientation===key}">
-      ${paperIcon(width,height)}<span>${label}</span></button>`).join('');
+  if (name==='orientation') return [['portrait','纵向(P)',22,31],['landscape','横向(L)',32,23]].map(([key,label,width,height])=>{
+    /// 两种纸张方向通过可见助记字母调用相同的页面布局命令。
+    const {caption,access}=wordMenuLabel(label);
+    return `<button type="button" class="word-paper-orientation" data-action="layoutValue" data-arg="orientation,${key}" aria-pressed="${layout.orientation===key}"${access}>
+      ${paperIcon(width,height)}<span class="word-menu-caption">${caption}</span></button>`;
+  }).join('');
   return layoutOptions(name,layout,selection);
 }
