@@ -173,7 +173,7 @@ body:not(.dark) .r-review-comments { --word-review-comment-background:#ebebeb; }
 body.dark .ribbon [data-word-document-glyph]:has(> .glyph-text) { display:contents; }
 
 /** @brief 原生源管理器保持双列表、按钮列和格式预览的边界。 */
-.word-dialog.word-bibliography-manager { width:min(997px,calc(100vw - 24px)); }
+.word-dialog.office-native-dialog.word-bibliography-manager { width:min(997px,calc(100vw - 24px)); --word-observed-dialog-height:520.667px; }
 .word-bibliography-manager .dialog-body { padding-inline:7px; }
 .word-source-search { display:grid; grid-template-columns:1.12fr 1fr; gap:10px; padding:0 0 8px 9px; border-bottom:1px solid var(--line); }
 .word-source-search .dialog-field { grid-template-columns:45px 1fr; margin:3px 0 0; }
@@ -198,22 +198,39 @@ body.dark .ribbon [data-word-document-glyph]:has(> .glyph-text) { display:conten
 .word-bibliography-manager .dialog-actions button { min-width:83px; }
 
 /** @brief 创建源窗口用双列选择和对齐后的书目域标签。 */
-.word-dialog.word-bibliography-source-dialog { width:min(779px,calc(100vw - 24px)); }
-.word-source-top { display:grid; grid-template-columns:1fr 1fr; gap:28px; }
-.word-source-top .dialog-field { grid-template-columns:minmax(112px,1fr) minmax(95px,1fr); text-align:right; margin:0 0 5px; }
+.word-dialog.office-native-dialog.word-bibliography-source-dialog { width:min(779px,calc(100vw - 24px)); }
+.word-source-top { display:grid; grid-template-columns:318px minmax(0,1fr); gap:104px; }
+.office-native-dialog .word-source-top .dialog-field { grid-template-columns:104px minmax(0,1fr); text-align:right; margin:1px 0 5px; }
+.office-native-dialog .word-source-top .dialog-field:first-child { grid-template-columns:196px minmax(0,1fr); }
 .word-source-top .dialog-field:first-child select { max-width:120px; }
 .word-source-fields { max-height:min(330px,48vh); overflow:auto; }
-.word-source-fields .dialog-field { grid-template-columns:156px minmax(0,1fr); text-align:right; margin:2px 0 4px; }
+.office-native-dialog .word-source-fields .dialog-field { grid-template-columns:156px minmax(0,1fr); text-align:right; margin:2px 0 3px; }
 .word-source-person { display:grid; grid-template-columns:minmax(0,1fr) 83px; align-items:center; gap:9px; }
 .word-source-person button { min-height:24px; }
 .word-source-company { display:grid; grid-template-columns:77px minmax(0,1fr); gap:5px; margin-left:162px; }
-.word-source-company .check-field { grid-template-columns:13px auto; text-align:left; }
+.office-native-dialog .word-source-company .check-field { grid-template-columns:13px auto; text-align:left; }
 .word-source-company > input { min-width:0; padding:2px 4px; }
 .word-source-fields .dialog-field[hidden] { display:none; }
-.word-bibliography-source-dialog .dialog-field:has([name=tag]) { grid-template-columns:116px; grid-template-rows:auto 24px; gap:2px; }
+.word-bibliography-source-dialog .dialog-field:has([name=tag]) { grid-template-columns:116px; grid-template-rows:auto 24px; gap:2px; margin:0; }
+.word-bibliography-source-dialog .dialog-actions { align-items:center; padding-block:0 9px; }
+.word-bibliography-source-dialog .dialog-actions button { min-width:83px; }
+.word-bibliography-source-dialog .dialog-body > .check-field { margin-block:4px 0; }
+.word-bibliography-source-dialog:has([name=type] option[value=Book]:checked):not(:has([name=showAll]:checked)) > form {
+  height:min(348.667px,calc(100vh - 35px));
+  display:flex;
+  flex-direction:column;
+}
+.word-bibliography-source-dialog .dialog-body { flex:1; min-height:0; overflow:auto; }
+@media (max-width:770px) {
+  .word-source-top { grid-template-columns:1fr 1fr; gap:10px; }
+  .office-native-dialog .word-source-top .dialog-field,
+  .office-native-dialog .word-source-top .dialog-field:first-child { grid-template-columns:1fr; text-align:start; gap:2px; }
+  .office-native-dialog .word-source-fields .dialog-field { grid-template-columns:90px minmax(0,1fr); }
+  .word-source-company { margin-left:96px; }
+}
 
 /** @brief 修订选项和高级修订选项采用对应原生窗口宽度及行间距。 */
-.word-dialog.word-review-options-dialog { width:min(291px,calc(100vw - 24px)); }
+.word-dialog.office-native-dialog.word-review-options-dialog { width:min(291px,calc(100vw - 24px)); --word-observed-dialog-height:275.667px; }
 .word-review-options-dialog .dialog-body { padding:5px 7px 0; }
 .word-review-options-dialog .dialog-actions { flex-wrap:wrap; gap:7px 10px; }
 .word-review-options-dialog .dialog-left-actions { flex-basis:100%; padding-left:8px; }
@@ -222,9 +239,9 @@ body.dark .ribbon [data-word-document-glyph]:has(> .glyph-text) { display:conten
 .word-review-flags { display:grid; grid-template-columns:105px 1fr; gap:5px; }
 .word-review-options > .dialog-field { grid-template-columns:minmax(0,1fr) 73px; padding-left:9px; font-size:11px; }
 .word-review-options select { font-size:11px; }
-.word-dialog.word-review-advanced-dialog { width:min(450px,calc(100vw - 24px)); }
+.word-dialog.office-native-dialog.word-review-advanced-dialog { width:min(450px,calc(100vw - 24px)); --word-observed-dialog-height:641.667px; }
 .word-review-advanced-dialog .dialog-body { padding:5px 9px; }
-.word-review-advanced-dialog .office-fieldset { padding:5px; margin-bottom:5px; }
+.word-review-advanced-dialog .office-fieldset { padding:8px 5px 9px; margin-bottom:7px; }
 .word-review-pair { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 .word-review-pair > .dialog-field { grid-template-columns:minmax(60px,auto) minmax(0,1fr); }
 .word-review-balloon-pane { flex-basis:clamp(176px,var(--word-balloon-width),40vw); }
@@ -247,6 +264,19 @@ body:not(.dark) .word-dialog:is(.word-directory-dialog,.word-note-settings-dialo
   background:var(--word-local-dialog-fill);
   border-color:#a1a09f;
   box-shadow:0 12px 35px #0004;
+}
+/** @brief 等高窗口由内容区域承担滚动，保持题头和确认按钮始终可访问。 */
+.word-dialog.office-native-dialog:is(.word-note-settings-dialog,.word-bibliography-manager,.word-address-dialog,
+  .word-address-columns-dialog,.word-review-options-dialog,.word-review-advanced-dialog) > form {
+  block-size:min(var(--word-observed-dialog-height),calc(100vh - 35px));
+  display:flex;
+  flex-direction:column;
+}
+.word-dialog.office-native-dialog:is(.word-note-settings-dialog,.word-bibliography-manager,.word-address-dialog,
+  .word-address-columns-dialog,.word-review-options-dialog,.word-review-advanced-dialog) .dialog-body {
+  flex:1;
+  min-block-size:0;
+  overflow:auto;
 }
 .word-dialog.office-native-dialog:where(.word-directory-dialog,.word-note-settings-dialog,.word-bibliography-manager,.word-bibliography-source-dialog,
   .word-address-dialog,.word-address-columns-dialog,.word-mail-recipients-dialog,.word-review-options-dialog,.word-review-advanced-dialog) .dialog-title {
@@ -305,8 +335,8 @@ body:not(.dark) .word-dialog:is(.word-directory-dialog,.word-note-settings-dialo
 .word-bibliography-sample small { color:inherit; }
 
 /** @brief 目录窗口的双预览和正文目录共用页码制表线。 */
-.word-dialog.word-directory-dialog { width:min(598px,calc(100vw - 24px)); }
-.word-directory-dialog > form { height:min(554px,calc(100vh - 30px)); display:flex; flex-direction:column; }
+.word-dialog.office-native-dialog.word-directory-dialog { width:min(598px,calc(100vw - 24px)); }
+.word-directory-dialog > form { height:min(554.667px,calc(100vh - 30px)); display:flex; flex-direction:column; }
 .word-directory-dialog .dialog-body { flex:1; display:flex; flex-direction:column; min-height:0; max-height:none; overflow:auto; }
 .word-directory-settings { flex:1; padding:9px; }
 .word-directory-previews { display:grid; grid-template-columns:1fr 1fr; min-height:277px; }
@@ -348,7 +378,7 @@ body:not(.dark) .word-dialog:is(.word-directory-dialog,.word-note-settings-dialo
 [data-directory-format=modern] .word-toc-line { color:#185a74; }
 
 /** @brief 注释窗口按位置、布局、格式和应用范围排列。 */
-.word-dialog.word-note-settings-dialog { width:min(294px,calc(100vw - 20px)); }
+.word-dialog.office-native-dialog.word-note-settings-dialog { width:min(294px,calc(100vw - 20px)); --word-observed-dialog-height:478.667px; }
 .word-note-settings-dialog .dialog-body { padding:4px 6px 6px; }
 .word-note-settings-dialog .office-fieldset { padding:4px 0 5px; margin:0 0 7px; }
 .word-note-settings-dialog .dialog-field { grid-template-columns:96px minmax(0,1fr); margin:3px 1px; }
@@ -367,7 +397,8 @@ body:not(.dark) .word-dialog:is(.word-directory-dialog,.word-note-settings-dialo
 .word-note-settings-dialog .dialog-actions [data-note-insert] { border-color:#0e70c1; }
 
 /** @brief 邮件工具在同一个原生网格中输入或选择收件人。 */
-.word-dialog.word-address-dialog,.word-dialog.word-mail-recipients-dialog { width:min(598px,calc(100vw - 24px)); }
+.word-dialog.office-native-dialog.word-address-dialog,.word-dialog.office-native-dialog.word-mail-recipients-dialog { width:min(599px,calc(100vw - 24px)); }
+.word-dialog.office-native-dialog.word-address-dialog { --word-observed-dialog-height:430.667px; }
 .word-address-dialog .dialog-body > p,.word-mail-recipients-dialog .dialog-body > p { margin:1px 0 4px; }
 .word-address-grid {
   height:min(301px,54vh);
@@ -393,7 +424,7 @@ body:not(.dark) .word-dialog:is(.word-directory-dialog,.word-note-settings-dialo
 .word-recipient-grid td { padding:3px 4px; }
 .word-recipient-grid input { accent-color:#0078d4; }
 .word-recipient-tools { display:flex; gap:8px; margin:8px 0 0; }
-.word-dialog.word-mail-sheet-dialog { width:min(515px,calc(100vw - 24px)); }
+.word-dialog.office-native-dialog.word-mail-sheet-dialog { width:min(515px,calc(100vw - 24px)); }
 .word-mail-sheet-dialog .dialog-field:has(select) { grid-template-columns:1fr; align-items:start; }
 .word-mail-sheet-dialog select[size] { min-height:154px; }
 .word-mail-mapping-dialog .dialog-body { padding:9px; }
@@ -405,7 +436,10 @@ body:not(.dark) .word-dialog:is(.word-directory-dialog,.word-note-settings-dialo
 .word-merge-check-options input { accent-color:#0078d4; }
 .word-merge-field-dialog .office-fieldset label { display:inline-flex; align-items:center; margin-right:12px; }
 .word-merge-field-dialog select[size] { min-height:166px; }
-.word-dialog.office-page-subdialog.word-address-columns-dialog { width:min(376px,calc(100vw - 24px)); }
+.word-dialog.office-native-dialog.office-page-subdialog.word-address-columns-dialog {
+  width:min(376px,calc(100vw - 24px));
+  --word-observed-dialog-height:367.667px;
+}
 .word-address-columns { display:grid; grid-template-columns:minmax(0,1fr) 83px; gap:8px; align-items:end; }
 .office-native-dialog .word-address-columns .dialog-field {
   display:flex; flex-direction:column; align-items:stretch; gap:2px; margin:0;

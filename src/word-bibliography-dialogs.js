@@ -26,8 +26,8 @@ const localLanguages=[['','默认'],['2052','中文(简体，中国大陆)'],['1
 export async function showWordBibliographySource(style,existing,used) {
   /// 生成未使用的占位标识，并为已有文献保持域中使用的标签。
   let index=1;
-  while (used.has(`Source${index}`)) index++;
-  const initial=normalizeBibliographySource(existing,`Source${index}`);
+  while (used.has(`占位符${index}`)) index++;
+  const initial=normalizeBibliographySource(existing,`占位符${index}`);
   const body=`<div class="word-source-top">${field('源类型(S)','type',initial.type,{options:bibliographyTypes})}
     ${field('语言(国家/地区)(L)','language',initial.language,{options:localLanguages})}</div>
     <fieldset class="office-fieldset word-source-fields"><legend>${h(style)} 的书目域</legend>
@@ -35,7 +35,9 @@ export async function showWordBibliographySource(style,existing,used) {
     <div class="word-source-company">${checkbox('公司作者','corporate',initial.corporate)}
     <input aria-label="公司作者名称" name="company" value="${h(initial.corporate?initial.author:'')}"></div>
     ${Object.entries(bibliographyFields).map(([key,[,label]])=>field(label,key,initial[key])).join('')}</fieldset>
-    ${checkbox('显示所有书目域(A)','showAll')}${field('标记名称(T)','tag',initial.tag,{required:true,readonly:Boolean(existing)})}`;
+    ${checkbox('显示所有书目域(A)','showAll')}`;
+  /// 标签与确认按钮处于同一个底部区域，提交时继续作为当前源的一部分读取。
+  const tagField=field('标记名称(T)','tag',initial.tag,{required:true,readonly:Boolean(existing)});
   const result=await pageOptionsDialog(existing?'编辑源':'创建源',body,root=>{
     /**
      * @brief 切换源类型时显示对应字段并保留用户的录入内容。
@@ -69,7 +71,7 @@ export async function showWordBibliographySource(style,existing,used) {
       if (response) root.elements.author.value=[response.last.trim(),[response.first,response.middle].filter(Boolean).join(' ').trim()].filter(Boolean).join(', ');
     };
     refresh();
-  },'word-bibliography-source-dialog');
+  },'word-bibliography-source-dialog',tagField);
   if (!result) return null;
   /// 公司名称和个体姓名以相应的原生书目元素保存。
   return normalizeBibliographySource({...result,author:result.corporate?result.company:result.author,
