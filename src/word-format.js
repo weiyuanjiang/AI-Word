@@ -17,6 +17,7 @@ import { wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import { W14, readTextEffects, writeTextEffects } from './word-text-effects.js';
 import { readParagraphBorders, writeParagraphBorders } from './paragraph-borders.js';
 import { applyWordDesignStyles, wordCustomTheme, wordDesignColors, wordDesignTheme } from './word-design.js';
+import { applyWordStyleManagement, wordStyleManagement } from './word-style-management.js';
 import {writeTableStyle} from './word-table-styles.js';
 import {readWordModel3D,writeWordModel3D} from './word-model-package.js';
 import { normalizeNoteSettings, readNoteSettings, wordNoteLabel, writeNoteSettings } from './word-notes.js';
@@ -228,6 +229,8 @@ export function readDocx(bytes, title) {
   const privateProperty = children(extra, 'property').find(item => attr(item, 'name') === 'WordElectronLayout');
   let metadata = {};
   try { metadata = JSON.parse(elements(privateProperty)[0]?.textContent || '{}') || {}; } catch { /* 使用文件包中的 Word 默认属性。 */ }
+  /// 已保存的管理样式由渲染规则继续继承，显式字符和段落格式仍使用文档节点。
+  const managedEntries=wordStyleManagement(metadata.styleManagement).entries;
 
   /**
    * @brief 复原应用已保存的注释标识，保持正文引用与比较记录关联。
@@ -328,6 +331,18 @@ export function readDocx(bytes, title) {
     };
     styleCache.set(id, style);
     return style;
+  }
+
+  /**
+   * @brief 保留独立于可重新编辑的样式字体之外的导入字符属性。
+   * @param {object} run 已解析的样式字体。
+   * @returns {object} 仍需放入节点的字符属性。
+   */
+  function inheritedRunExtras(run) {
+    /// 字体、字号、粗细、字距及其装饰继续通过段落或字符样式渲染。
+    const {fontFamily,eastAsiaFont,fontSize,color,bold,italic,strike,underline,underlineStyle,underlineColor,
+      subscript,superscript,letterSpacing,textScale,...extras}=run;
+    return extras;
   }
 
   for (const comment of children(readRelated('comments'), 'comment')) {
@@ -446,15 +461,19 @@ export function readDocx(bytes, title) {
       }
       if (node.localName === 'r') {
         const properties = child(node, 'rPr');
-        const charStyle = inherited(val(properties, 'rStyle'));
+        const charId=val(properties,'rStyle');
+        const charStyle = inherited(charId);
         const defaultHyperlink = directory && /^hyperlink$/i.test(charStyle.name || '');
-        const style = { ...pStyle, ...(defaultHyperlink ? {} : charStyle.r), ...getRunStyle(properties, theme) };
+        /// 字符样式覆盖可继承的段落格式，直接字符属性保持最高优先级。
+        const baseRun=managedEntries[charId]?.font?inheritedRunExtras({...pStyle,...charStyle.r}):
+          {...pStyle,...(defaultHyperlink?{}:charStyle.r)};
+        const style = { ...baseRun, ...getRunStyle(properties, theme) };
         const annotations = [...inheritedMarks, ...Array.from(scope.activeComments, id => ({ type: 'commentAnchor', attrs: { id } }))];
         const marks = [...runMarks(style), ...annotations];
         /// 已有的字符格式修订在合并时可恢复原字形，并保留真实作者和日期。
         const previousProperties=child(properties,'rPrChange');
         const previousRevision=previousProperties&&!inheritedMarks.some(mark=>mark.type==='revision')?readRevision(previousProperties):null;
-        const previousStyle=previousRevision?{...pStyle,...(defaultHyperlink?{}:charStyle.r),...getRunStyle(child(previousProperties,'rPr'),theme)}:null;
+        const previousStyle=previousRevision?{...baseRun,...getRunStyle(child(previousProperties,'rPr'),theme)}:null;
         for (const piece of elements(node)) {
           switch (piece.localName) {
             case 't': case 'delText':
@@ -536,7 +555,12 @@ export function readDocx(bytes, title) {
     const revision=readBlockRevision(child(properties,'rPr'));
     const styleId = val(properties, 'pStyle') || attr(defaultStyle, 'styleId');
     const style = inherited(styleId);
-    const attrs = { spaceBefore: 0, spaceAfter: 0, ...defaultP, ...tableStyle?.p, ...style.p, ...getParagraphStyle(properties) };
+    const marker=attr(defaultStyle,'styleId');
+    const managed=managedEntries[styleId];
+    const styledFont=Boolean(managed?.font||metadata.defaultTextFormat&&styleId===marker);
+    const {textAlign,wordDistributed,...format}=style.p;
+    const attrs = { spaceBefore: 0, spaceAfter: 0, ...defaultP, ...tableStyle?.p, ...format,
+      ...(!managed?.align&&textAlign?{textAlign,wordDistributed}:{}),...getParagraphStyle(properties) };
     if (revision) attrs.wordBlockRevision=revision;
     const explicitOutline = val(properties, 'outlineLvl') ?? style.outline;
     const heading = explicitOutline == null
@@ -544,8 +568,11 @@ export function readDocx(bytes, title) {
       : Number(explicitOutline) + 1;
     if (heading >= 1 && heading <= 9) attrs.wordOutlineLevel = heading;
     if (['Title', 'Subtitle', 'Caption'].includes(styleId)) attrs.paragraphStyle = styleId.toLowerCase();
-    if (styleId && styleId !== attr(defaultStyle, 'styleId')) attrs.wordStyleId = styleId;
-    const run = { ...defaultR, ...tableStyle?.r, ...style.r, ...getRunStyle(child(properties, 'rPr'), theme) };
+    if (styleId && styleId !== marker) attrs.wordStyleId = styleId;
+    /// 文档默认字体与可修改的样式通过实时规则继承，直接段落标记仍保留。
+    const inheritedRun={...defaultR,...tableStyle?.r,...style.r};
+    const inheritedText=styledFont?inheritedRunExtras(inheritedRun):inheritedRun;
+    const run = { ...inheritedText, ...getRunStyle(child(properties, 'rPr'), theme) };
     if (run.fontSize) attrs.wordParagraphFontSize = parseFloat(run.fontSize);
     if (run.fontFamily || run.eastAsiaFont) attrs.wordParagraphFonts = { latin:run.fontFamily, eastAsia:run.eastAsiaFont };
     const entries = [];
@@ -553,7 +580,7 @@ export function readDocx(bytes, title) {
     const id = val(num, 'numId') ?? val(style.num, 'numId');
     const list = id && id !== '0' ? scope.numbering(id, val(num, 'ilvl') ?? val(style.num, 'ilvl')) : null;
     const directory = Boolean(scope.toc) || fieldName(all(node,'instrText').map(part=>part.textContent).join('')) === 'TOC';
-    const tokens = readInline(node, { ...defaultR, ...tableStyle?.r, ...style.r }, [], directory);
+    const tokens = readInline(node, inheritedText, [], directory);
     const toc = collectTocResult(tokens, scope);
     const normalized = foldFields(toc?.entries ?? tokens, warnings).map(item=>{
       /// Word 同步记录段落符和正文，以整个段落审阅时去掉重复的行内标记。
@@ -680,8 +707,10 @@ export function readDocx(bytes, title) {
   const boundaries = all(body, 'sectPr').filter(node => node.parentElement?.localName === 'pPr' && node.parentElement.parentElement?.localName === 'p');
   const sectionNodes = [...boundaries, child(body, 'sectPr')];
   const settings = readRelated('settings');
+  /// Word 文件可直接声明格式保护，应用另存的文件同时携带样式编辑记录。
+  const pageSettings=readPageSettings(settings);
   const sections = readSections(sectionNodes, {
-    readStory, warnings, ...readPageSettings(settings),
+    readStory, warnings, ...pageSettings,
     color: cleanHex(attr(child(main, 'background'), 'color')) || '#ffffff',
   });
   for (const [index,layout] of sections.entries()) {
@@ -704,10 +733,12 @@ export function readDocx(bytes, title) {
   }
   /// 恢复文档设计面板设置和原有主题，供再次编辑和保存。
   /// 本机编辑器从文档属性恢复绘图参考线配置。
-  const { wordStyleSet, themeColors, themeFonts, themeEffects, paragraphSpacing, customSpacing, wordThemeColors, wordThemeFonts, drawingGrid, defaultTextFormat }=metadata;
+  const { wordStyleSet, themeColors, themeFonts, themeEffects, paragraphSpacing, customSpacing, wordThemeColors, wordThemeFonts, drawingGrid, defaultTextFormat,gridDefaultSpacing }=metadata;
   const customTheme=(!metadata.theme||metadata.theme==='custom')?wordCustomTheme(themeRoot):null;
+  const styleManagement=metadata.styleManagement||pageSettings.styleProtection?
+    wordStyleManagement({...metadata.styleManagement,protection:pageSettings.styleProtection||metadata.styleManagement?.protection}):undefined;
   const layout=normalizeLayout({ ...sections.at(-1), watermark:metadata.watermark, theme:metadata.theme||(customTheme?'custom':'office'), wordStyleSet,
-    themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,drawingGrid,defaultTextFormat,noteSettings });
+    themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,drawingGrid,defaultTextFormat,gridDefaultSpacing,styleManagement,noteSettings });
   const own = child(read('docProps/app.xml'), 'Application')?.textContent === 'Word Electron';
   const vba = readVbaPackage({ parts, read, documentPart, relationships, readRelationships, relationshipPart, normalizeTarget });
   const nativeStyles = styleRoot ? new XMLSerializer().serializeToString(styleRoot) : null;
@@ -916,7 +947,9 @@ export function writeDocx(document, content = document.content, format = documen
     const underlineColor=wordUnderlineColor(underline?.color);
     const underlineXml=marks.has('underline') ? `<w:u w:val="${wordUnderlineStyle(underline?.style)}"${underlineColor?` w:color="${underlineColor.slice(1)}"`:''}/>` : '';
     /// Word 以字符样式作为底层定义，同时接收当前文字的直接格式。
-    const properties = w('rStyle',style.wordRunStyleId) + font + (marks.has('bold') ? '<w:b/>' : '') + (marks.has('italic') ? '<w:i/>' : '') + (marks.has('strike') ? '<w:strike/>' : '') +
+    /// 已删除的字符样式回到继承格式，文字及独立字符属性继续保存。
+    const runId=layout.styleManagement?.entries?.[style.wordRunStyleId]?.removed?null:style.wordRunStyleId;
+    const properties = w('rStyle',runId) + font + (marks.has('bold') ? '<w:b/>' : '') + (marks.has('italic') ? '<w:i/>' : '') + (marks.has('strike') ? '<w:strike/>' : '') +
       w('color', color(style.color)) + w('spacing', float(style.letterSpacing) == null ? null : pts(style.letterSpacing)) +
       w('w',float(style.textScale)>=1 && float(style.textScale)<=600 ? Math.round(style.textScale) : null) +
       (Number.isFinite(size) && size > 0 ? w('sz', Math.round(size * 2)) + w('szCs', Math.round(size * 2)) : '') + w('highlight', highName) +
@@ -979,7 +1012,8 @@ export function writeDocx(document, content = document.content, format = documen
     const a = node.attrs || {};
     const revision=wordBlockRevision(a.wordBlockRevision);
     const generatedStyle = node.type === 'heading' ? `Heading${a.level || 1}` : ({ title: 'Title', subtitle: 'Subtitle', caption: 'Caption', quote: 'Quote' })[a.paragraphStyle];
-    const style = a.wordStyleId || generatedStyle;
+    /// 已删除的段落样式不再写入引用，段落结构和直接格式继续保存。
+    const style = layout.styleManagement?.entries?.[a.wordStyleId]?.removed?generatedStyle:a.wordStyleId || generatedStyle;
     const line = a.lineSpacingPoints > 0 && ['exact','atLeast'].includes(a.lineSpacingRule)
       ? ` w:line="${pts(a.lineSpacingPoints)}" w:lineRule="${a.lineSpacingRule}"`
       : a.lineHeight == null ? '' : ` w:line="${Math.round(a.lineHeight * 240)}" w:lineRule="auto"`;
@@ -1176,6 +1210,7 @@ export function writeDocx(document, content = document.content, format = documen
   const { themeColors,themeFonts,themeEffects,wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts }=layout;
   const extra = esc(JSON.stringify({ watermark:layout.watermark, theme:layout.theme, themeColors,themeFonts,themeEffects,
     wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts,drawingGrid:layout.drawingGrid,defaultTextFormat:layout.defaultTextFormat,
+    gridDefaultSpacing:layout.gridDefaultSpacing,styleManagement:layout.styleManagement,
     ...(nextRevisionId>100?{comparisonRevisions}:{}),
     ...(pendingReferences.length?{
       wordReferenceChanges:pendingReferences.map(item=>{
@@ -1244,5 +1279,7 @@ function makeStyles(imported,layout,tableStyles) {
     native.documentElement.append(copy);
   }
   applyWordDesignStyles(native.documentElement,layout);
+  /// 在设计方案和正文默认值生成后写入各条样式的明确设置。
+  if (layout.styleManagement) applyWordStyleManagement(native.documentElement,layout.styleManagement);
   return new XMLSerializer().serializeToString(native.documentElement);
 }

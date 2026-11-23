@@ -173,6 +173,38 @@
 .word-style-defaults-dialog .dialog-body { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; }
 .word-style-defaults-dialog .office-tabs { flex:none; }
 .word-style-defaults-dialog .office-tab-group { flex:1; overflow:auto; }
+.word-style-defaults-dialog .dialog-body,.word-grid-font-dialog .dialog-body { padding-top:8px; padding-bottom:0; }
+.word-style-defaults-dialog .office-tab-group { padding:10px 8px 4px; }
+.word-style-defaults-dialog :is(.word-style-manager,.word-default-scope) { font-size:12px; }
+.word-style-manager { padding:0 1px; }
+.word-style-manager p { margin:0; }
+.word-style-sort { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.word-style-sort label { display:flex; align-items:center; gap:5px; }
+.word-style-sort label:first-child { gap:8px; }
+.word-style-sort select { width:168px; max-width:26vw; height:25px; border:1px solid #a8abb1; border-radius:0; font-size:12px; }
+.word-style-sort input { width:13px; height:13px; margin:0; accent-color:#0078d4; }
+.word-style-manager .word-style-manager-description { height:50px; padding-top:14px; }
+.word-style-manager select[data-style-manager-list] { display:block; width:100%; height:163px; padding:0; border:1px solid #898d94; border-radius:0; font-size:12px; }
+.word-style-manager [data-style-manager-list] option { min-height:16px; padding:0 3px; line-height:16px; }
+.word-style-manager [data-style-manager-list] option[data-visibility]:not([data-visibility=show]) { color:var(--muted); }
+.word-style-manager [data-style-manager-list] option:checked { color:white; background:#0078d4 linear-gradient(#0078d4,#0078d4); }
+.word-style-manager [data-style-manager-list]::-webkit-scrollbar { width:18px; background:var(--panel); }
+.word-style-manager [data-style-manager-list]::-webkit-scrollbar-button { display:none; }
+.word-style-manager [data-style-manager-list]::-webkit-scrollbar-thumb { border:6px solid var(--panel); border-radius:10px; background:#888; }
+.word-style-manager button { min-width:83px; min-height:27px; padding:3px 8px; border:1px solid #ccc; border-radius:3px; background:var(--ribbon); }
+.word-style-manager button:not(:disabled):hover { background:var(--accent-soft); }
+.word-style-manager [data-style-manager-preview-title] { margin:14px 0 4px; }
+.word-style-preview-row { display:grid; grid-template-columns:minmax(90px,1fr) auto auto; gap:10px; align-items:center; padding:0 1px; }
+.word-style-sample { display:flex; align-items:center; justify-content:space-between; min-height:39px; padding-left:6px; border:1px solid #a8abb1; background:var(--ribbon); overflow:hidden; }
+.word-style-sample small { display:grid; place-items:end center; align-self:stretch; min-width:20px; background:#aaa; font-size:8px; }
+.word-style-properties { min-height:69px; margin:5px 0 4px; padding:1px 2px; white-space:pre-line; border:1px solid #a8abb1; background:var(--panel); }
+.word-style-manager-actions { display:flex; gap:10px; margin:15px 0 13px; }
+.word-style-priority-actions { display:grid; grid-template-columns:83px 83px; gap:4px 10px; margin:3px 0 14px 19px; }
+.word-style-button-row { display:flex; gap:10px; margin:3px 0 3px 19px; }
+.word-style-manager .check-field { min-height:20px; margin:3px 0 4px; }
+.word-dialog.office-page-subdialog.word-managed-style-edit-dialog { width:min(552px,calc(100vw - 24px)); }
+.word-managed-style-emphasis { display:flex; gap:14px; }
+.word-managed-style-edit-preview { min-height:58px; padding:6px; background:var(--ribbon); border:1px solid var(--line); }
 .word-default-fonts { display:grid; grid-template-columns:minmax(0,242px) 69px; justify-content:space-between; gap:12px; padding:0 9px; }
 .word-default-fonts > div > .dialog-field { display:flex; flex-direction:column; align-items:stretch; gap:2px; }
 .word-default-fonts select[size] { padding:0; }
@@ -201,6 +233,77 @@
 .office-page-dialog .office-tab-group + fieldset { margin-top:9px; }
 .office-page-dialog .office-paper-preview { align-items:center; justify-content:flex-start; min-height:140px; padding-left:53px; }
 .office-page-dialog [data-office-panel='documentGrid'] [name='columns'] { width:72px; }
+/** @brief 字符网格的默认间距开关排列在间距字段下方。 */
+.office-page-dialog .office-grid-default-spacing { display:flex; padding-inline-start:47%; }
+.office-page-dialog .office-grid-default-spacing .check-field { min-height:19px; margin:1px 0 2px; }
+.office-page-dialog [data-page-suboptions='documentGrid'] button { white-space:nowrap; }
+
+/** @brief 文档网格的字体窗口复用原生双页签和嵌套确认流程。 */
+.word-dialog.office-page-subdialog.word-grid-font-dialog { width:min(482px,calc(100vw - 24px)); }
+body:has(.word-grid-font-dialog[open]) .office-page-dialog { visibility:hidden; }
+.word-grid-font-dialog > form { display:flex; flex-direction:column; height:min(608px,calc(100vh - 36px)); }
+.word-grid-font-dialog .dialog-body { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; }
+.word-grid-font-dialog .office-tab-group { flex:1; padding:9px 8px 0; overflow:auto; }
+.word-grid-font-dialog .office-tab-group .office-fieldset { margin:0 0 6px; padding:2px 9px 6px; }
+.word-grid-font-dialog .office-tab-group .dialog-field { grid-template-columns:48px minmax(0,174px); margin:2px 0 4px; }
+.word-grid-font-dialog .office-tab-group .check-field { grid-template-columns:12px minmax(0,1fr); min-height:21px; }
+.word-grid-font-heading { display:grid; grid-template-columns:minmax(108px,1fr) 108px 68px; gap:10px; margin:23px 9px 9px; }
+.word-grid-font-heading .dialog-field,.word-grid-font-appearance .dialog-field:not(.check-field) { display:flex; flex-direction:column; align-items:stretch; gap:4px; }
+.word-grid-font-heading .word-grid-font-style { gap:0; }
+.word-grid-font-heading > div:first-child .dialog-field + .dialog-field { margin-top:6px; }
+.word-grid-font-style output { padding:3px 2px; margin-top:4px; min-height:24px; background:var(--ribbon); border:1px solid #a8abb1; border-bottom:0; }
+.word-grid-font-heading select[size] { padding:0; height:51px; }
+.word-grid-font-heading select[size] option:checked { color:white; background:#0078d4 linear-gradient(#0078d4,#0078d4); }
+.word-grid-font-heading select[size]::-webkit-scrollbar { width:18px; background:var(--panel); }
+.word-grid-font-heading select[size]::-webkit-scrollbar-button { display:none; }
+.word-grid-font-heading select[size]::-webkit-scrollbar-thumb { border:6px solid var(--panel); border-radius:10px; background:#888; }
+.word-grid-font-heading .dialog-field:has([name='sizeChoice']) { margin-top:-4px; }
+.word-grid-font-heading label:has([name='sizeChoice']) > span { position:absolute; clip-path:inset(50%); }
+.word-grid-font-heading input[name=size] { appearance:textfield; }
+.word-grid-font-heading input[name=size]::-webkit-inner-spin-button { appearance:none; }
+.word-grid-font-appearance { display:grid; grid-template-columns:1.07fr 1.07fr 1fr 68px; gap:10px; }
+.word-grid-font-appearance select { width:100%; }
+.word-grid-font-color { position:relative; }
+.word-grid-font-color input[type=color] { position:absolute; right:21px; bottom:7px; width:26px; height:16px; padding:0; }
+.word-grid-font-color:has(input[type=color]:not([hidden])) select { padding-right:32px; }
+.word-grid-font-dialog .office-two-columns { grid-template-columns:1fr minmax(0,138px); }
+.word-grid-font-dialog .office-two-columns .check-field { margin-bottom:3px; }
+.word-grid-font-spacing-row { display:grid; align-items:center; grid-template-columns:minmax(0,236px) minmax(0,143px); }
+.word-grid-font-spacing-row .check-field { min-width:0; grid-column:1; }
+.word-grid-font-spacing-row:has([name=positionMode]) select { width:68px; }
+.word-grid-font-scale { position:relative; }
+.word-grid-font-scale > span { position:absolute; left:calc(56px + var(--scale-digits,3)*1ch); pointer-events:none; background:var(--ribbon); }
+.word-grid-font-scale select { position:absolute; left:202px; width:20px; color:transparent; }
+.word-grid-font-scale select option { color:var(--ink); }
+.word-grid-font-scale input { appearance:textfield; }
+.word-grid-font-scale input::-webkit-inner-spin-button { appearance:none; }
+.word-grid-font-spacing-row:has([name=kerning]) { grid-template-columns:145px minmax(0,170px); }
+.word-grid-font-spacing-row [name=kerning] { grid-column:1; grid-row:1; }
+.word-grid-font-spacing-row .dialog-field:has([name=kerning]) { grid-template-columns:91px 1fr; }
+.word-grid-font-spacing-row .dialog-field:has([name=kerning]) span { grid-column:2; grid-row:1; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] .office-fieldset:nth-child(2) .dialog-field:not(.check-field) { grid-template-columns:75px 107px; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] .dialog-field { margin-bottom:6px; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] input[type=number]:disabled { color:transparent; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] input[type=number]::-webkit-inner-spin-button { opacity:1; }
+.word-grid-font-dialog .office-fieldset.word-grid-font-preview { margin-top:10px; }
+.word-grid-font-dialog .office-font-preview { display:grid; grid-template-columns:1fr 2.3fr 1fr; gap:8px; min-height:50px; border-color:#737373; }
+.word-grid-font-dialog .office-font-preview::before,.word-grid-font-dialog .office-font-preview::after { content:''; width:100%; height:1px; background:currentColor; align-self:center; transform:translateY(5px); }
+.word-grid-font-dialog .dialog-actions { flex:none; }
+:is(.word-style-defaults-dialog,.word-grid-font-dialog) .dialog-actions { gap:10px; background:var(--panel); }
+:is(.word-style-defaults-dialog,.word-grid-font-dialog) .dialog-actions button { min-width:83px; }
+
+/** @brief 模拟 Windows 对话框的可见工作区中线以及浅色窗口表面。 */
+@media (min-height:720px) {
+  :is(.word-style-defaults-dialog,.word-grid-font-dialog) { transform:translateY(-14px); }
+}
+body:not(.dark) :is(.word-style-defaults-dialog,.word-grid-font-dialog) { --panel:#f0f0f0; --ink:#000; color:#000; }
+body:not(.dark) :is(.word-style-defaults-dialog,.word-grid-font-dialog) .office-tab-group { background:#f7f7f7; }
+
+/** @brief 按源窗口的右侧命中区域绘制字体和样式下拉按钮。 */
+:is(.word-style-defaults-dialog,.word-grid-font-dialog) select:not([size]) {
+  appearance:none; padding-right:20px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='22' viewBox='0 0 18 22'%3E%3Crect x='.5' y='.5' width='17' height='21' rx='1' fill='%23fbfbfb' stroke='%23ccc'/%3E%3Cpath d='m6 9 3 3 3-3' fill='none' stroke='%23606060' stroke-width='.65'/%3E%3C/svg%3E") right 1px center / 18px 22px no-repeat var(--ribbon);
+}
 .office-page-dialog [data-paper-sample][data-text-direction='tbRl'] span {
   width:68%; height:100%; background:repeating-linear-gradient(to left,#585858 0 1px,transparent 1px var(--office-grid-pitch,4px));
 }

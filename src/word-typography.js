@@ -29,16 +29,26 @@ export function wordParagraphFontCss(fonts) {
   return Array.from(new Set([wordFontCss(fonts.latin),wordFontCss(fonts.eastAsia)].filter(Boolean))).join(', ');
 }
 
+/**
+ * @brief 获取功能区字体控件使用的当前选区字体。
+ * @param {object} editor 活动的编辑器实例。
+ * @returns {{fontFamily:string|null,fontSize:string|number|null}} 按选择格式解析的字体与字号。
+ */
 export function wordSelectionFont(editor) {
   const text = editor.getAttributes('textStyle');
   /// 普通段落从文档默认格式继承字体，已写入的段落和字符格式优先。
   const parent=editor.state.selection.$from.parent;
   const paragraph = parent.attrs;
-  const defaults=parent.type.name==='paragraph'&&!paragraph.paragraphStyle&&(!paragraph.wordStyleId||paragraph.wordStyleId==='Normal')
-    ?editor.state.doc.attrs.wordSectionLayout?.defaultTextFormat:null;
+  const layout=editor.state.doc.attrs.wordSectionLayout;
+  const managed=layout?.styleManagement?.entries;
+  const normal=parent.type.name==='paragraph'&&!paragraph.paragraphStyle&&!paragraph.wordStyleId;
+  const id=paragraph.wordStyleId||(parent.type.name==='heading'?`Heading${paragraph.level}`:normal?'Normal':null);
+  const paragraphFont=managed?.[id]?.font||(id==='Normal'?layout?.defaultTextFormat:null);
+  const characterFont=managed?.[text.wordRunStyleId]?.font;
   return {
-    fontFamily: text.fontFamily || paragraph.wordParagraphFonts?.eastAsia || paragraph.wordParagraphFonts?.latin || defaults?.chinese || defaults?.latin || null,
-    fontSize: text.fontSize || paragraph.wordParagraphFontSize || defaults?.size || null,
+    fontFamily: text.fontFamily || characterFont?.chinese || characterFont?.latin || paragraph.wordParagraphFonts?.eastAsia ||
+      paragraph.wordParagraphFonts?.latin || paragraphFont?.chinese || paragraphFont?.latin || null,
+    fontSize: text.fontSize || characterFont?.size || paragraph.wordParagraphFontSize || paragraphFont?.size || null,
   };
 }
 

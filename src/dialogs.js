@@ -1,13 +1,15 @@
 import { colorIsValid, defaultTextFormatSettings, dimensions, drawingGridSettings, effectiveMargins, escapeHtml as h, facingPages, fontName, fonts, isBookFold, languageLabels,
   lineNumberSettings, lineRestartModes, marginPresets, multiplePageModes, pageBorderSettings, pageBorderStyles, pageSides,
-  paperNames, paperSizes, sheetDimensions, splitSheets } from './model.js';
+  paperNames, paperSizes, sheetDimensions, splitSheets, wordFontLigatures, wordFontSettings } from './model.js';
 import { $, close, icon, option, paintIcons } from './ui.js';
 import { borderCss, characterGrid, lineGrid } from './page-appearance.js';
 import { chineseFontSizes, ribbonFontSizes } from './font-picker.js';
 import { cssUnderlineStyle, underlineChoices, wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import './office-dialogs.css';
 import {trustShield} from './word-trust-ui.js';
-import { wordDesignFonts, wordDesignPalette } from './word-design.js';
+import { wordDesignFonts, wordDesignPalette, wordDesignSpacing } from './word-design.js';
+import { wordFontCssRules } from './word-font-properties.js';
+import { wordStyleCatalog, wordStyleManagement } from './word-style-management.js';
 import {wordQuickAccessCommands,wordQuickAccessOrder,wordQuickAccessVisible,wordShortcutBindings,wordShortcutCommands,wordShortcutKey,wordUiPreferences} from './word-ui-preferences.js';
 
 const modal = $('#dialog');
@@ -124,13 +126,223 @@ const fontStyles = [['regular', '常规'], ['italic', '倾斜'], ['bold', '加�
 const fontSample = '等线  AaBbCc';
 
 /**
+ * @brief 生成原生管理样式窗口的编辑、推荐和限制页。
+ * @param {string|null} source 文档原有的样式部件。
+ * @param {object} layout 当前文档布局。
+ * @param {Set<string>} usedStyles 文档正文使用的样式。
+ * @param {string[]} families 本机可用的字体。
+ * @returns {object} 各页的界面以及一次确认所需的样式草稿。
+ */
+function wordStyleManager(source,layout,usedStyles,families) {
+  /// 每一页共用样式选中项，按钮的操作先写入当前窗口的草稿。
+  const draft=wordStyleManagement(layout.styleManagement);
+  let changed=false;
+  let selected=new Set(['Normal']);
+  let sort='recommend';
+  let recommendedOnly=false;
+  const action=(key,label)=>`<button type="button" data-style-manager-action="${key}">${h(label)}</button>`;
+  const controls=`<div class="word-style-sort"><label>排序顺序(O):
+    <select data-style-manager-sort><option value="recommend">按推荐</option><option value="name">按字母顺序</option>
+    <option value="type">按类型</option></select></label>
+    <label><input type="checkbox" data-style-manager-filter>只显示推荐的样式(Y)</label></div>`;
+  const page=(name,label,details,body)=>[name,label,`<div class="word-style-manager" data-style-manager-page="${name}">
+    ${controls}<p class="word-style-manager-description">${details}</p><select data-style-manager-list
+    aria-label="样式列表" size="10" ${name==='styleEdit'?'':'multiple'}></select>${body}</div>`];
+  const tabs=[
+    page('styleEdit','编辑(E)','选择要编辑的样式',`<p data-style-manager-preview-title></p>
+      <div class="word-style-preview-row"><div class="word-style-sample"><span data-style-manager-preview>示例文字</span><small data-style-manager-point></small></div>
+      ${action('modify','修改(M)…')}${action('remove','删除(D)')}</div>
+      <div class="word-style-properties" data-style-manager-properties></div>${action('create','新建样式(N)…')}`),
+    page('styleRecommend','推荐(R)','选择一个或多个样式，设置默认情况下这些样式是否显示在推荐列表中以及它们的显示顺序',`
+      <div class="word-style-manager-actions">${action('all','全选(A)')}${action('builtIn','选择内置样式(B)')}</div>
+      <p>设置按推荐顺序排序时采用的优先级</p>
+      <div class="word-style-priority-actions">${action('up','上移(M)')}${action('down','下移(D)')}${action('last','置于最后(L)')}${action('priority','指定值(V)…')}</div>
+      <p>设置查看推荐的样式时是否显示该样式</p>
+      <div class="word-style-button-row">${action('show','显示(W)')}${action('used','使用前隐藏(U)')}${action('hide','隐藏(H)')}</div>`),
+    page('styleRestrict','限制(S)','选择一个或多个样式，设置文档受保护时是否可对这些样式进行格式更改',`
+      <div class="word-style-manager-actions">${action('visible','选择可见样式(V)')}${action('builtIn','选择内置样式(B)')}${action('all','全选(A)')}</div>
+      <p>设置所选样式的可用性</p><div class="word-style-button-row">${action('allow','允许(P)')}${action('restrict','限制(C)')}</div>
+      ${checkbox('仅限对允许的样式进行格式化(L)','stylesOnly',draft.protection.stylesOnly)}
+      ${checkbox('允许“自动格式化”覆盖格式化(U)','allowAutoFormat',draft.protection.allowAutoFormat)}
+      ${checkbox('阻止主题或方案切换(W)','lockTheme',draft.protection.lockTheme)}
+      ${checkbox('阻止切换到其他样式集(K)','lockStyleSet',draft.protection.lockStyleSet)}`),
+  ];
+
+  /**
+   * @brief 返回当前建议顺序下显示的样式。
+   * @returns {object[]} 筛选并排序后的样式。
+   */
+  function rows() {
+    /// 推荐筛选与样式窗格共用可见性及已使用的判断。
+    const styles=wordStyleCatalog(source,draft,layout.defaultTextFormat)
+      .filter(style=>!recommendedOnly||style.visibility==='show'||style.visibility==='used'&&usedStyles.has(style.id));
+    if (sort==='name') return styles.sort((a,b)=>a.label.localeCompare(b.label,'zh-CN'));
+    if (sort==='type') return styles.sort((a,b)=>b.type.localeCompare(a.type)||a.label.localeCompare(b.label,'zh-CN'));
+    return styles.sort((a,b)=>a.priority-b.priority||a.index-b.index);
+  }
+
+  /**
+   * @brief 更新页签内容、样式预览和可操作状态。
+   * @param {HTMLFormElement} root 管理样式的表单。
+   * @returns {void}
+   */
+  function paint(root) {
+    /// 所有页签都可通过键盘切换，重绘列表时保留所选样式及滚动位置。
+    const styles=rows();
+    if (![...selected].some(id=>styles.some(style=>style.id===id))) selected=new Set(styles.slice(0,1).map(style=>style.id));
+    const chosen=styles.filter(style=>selected.has(style.id));
+    for (const panel of root.querySelectorAll('[data-style-manager-page]')) {
+      const edit=panel.dataset.styleManagerPage==='styleEdit';
+      const recommend=panel.dataset.styleManagerPage==='styleRecommend';
+      $('[data-style-manager-sort]',panel).value=sort;
+      $('[data-style-manager-filter]',panel).checked=recommendedOnly;
+      const list=$('[data-style-manager-list]',panel);
+      const scroll=list.scrollTop;
+      list.innerHTML=styles.map(style=>{
+        const status=style.locked?'（受限）':style.visibility==='hide'?'（隐藏）':style.visibility==='used'?'（使用前隐藏）':'';
+        const icon=recommend?`${style.priority}　　`:edit?(style.type==='paragraph'?(style.outline==null?'↵ ':'¶ᵃ '):'ᵃ '):'　';
+        const picked=list.multiple?selected.has(style.id):chosen[0]?.id===style.id;
+        return option(icon+style.label+status,style.id,picked).replace('<option ',`<option data-visibility="${style.visibility}" `);
+      }).join('');
+      list.scrollTop=scroll;
+      for (const button of panel.querySelectorAll('[data-style-manager-action]')) {
+        const name=button.dataset.styleManagerAction;
+        button.disabled=name==='remove'?!chosen[0]?.custom:name==='restrict'?!chosen.some(style=>style.id!=='Normal'&&!style.locked):
+          ['modify','up','down','last','priority','show','used','hide','allow'].includes(name)&&!chosen.length;
+      }
+      if (edit) {
+        const style=styles.find(style=>style.id===list.value);
+        const format=style?.format||wordFontSettings(layout.defaultTextFormat);
+        $('[data-style-manager-preview-title]',panel).textContent=`${style?.label||''} 的预览:`;
+        const sample=$('[data-style-manager-preview]',panel);
+        sample.style.cssText=wordFontCssRules({...format,size:Math.min(format.size,21)},wordDesignFonts(layout)[1]);
+        sample.textContent=format.chinese||'+中文正文';
+        $('[data-style-manager-point]',panel).textContent=`${format.size}磅`;
+        const [label]=wordDesignSpacing(layout)||['默认'];
+        const align=({left:'左对齐',center:'居中',right:'右对齐',justify:'两端对齐'})[style?.align];
+        $('[data-style-manager-properties]',panel).textContent=`字体: （中文）${format.chinese||'+中文正文'}，（默认）${format.latin||'+西文正文'}，${format.size} 磅\n格式: ${align||'字符'}，段落间距: ${label}\n样式: ${style?.inGallery?'在样式库中显示':'沿用推荐设置'}`;
+      }
+    }
+    /// 自动格式化覆盖由格式限制开关控制。
+    root.elements.allowAutoFormat.disabled=!draft.protection.stylesOnly;
+  }
+
+  /**
+   * @brief 为管理页绑定一轮可撤销的编辑草稿。
+   * @param {HTMLFormElement} root 当前样式管理表单。
+   * @returns {void}
+   */
+  function bind(root) {
+    /// 将列表选择与明确提交的动作区分，切换页签时不会修改正文。
+    const update=(id,patch)=>{
+      draft.entries[id]={...draft.entries[id],...patch};
+      changed=true;
+    };
+    for (const panel of root.querySelectorAll('[data-style-manager-page]')) {
+      panel.onchange=event=>{
+        const element=event.target;
+        if (element.hasAttribute('data-style-manager-sort')) sort=element.value;
+        if (element.hasAttribute('data-style-manager-filter')) recommendedOnly=element.checked;
+        if (element.hasAttribute('data-style-manager-list')) selected=new Set([...element.selectedOptions].map(item=>item.value));
+        if (Object.hasOwn(draft.protection,element.name)) {
+          draft.protection[element.name]=element.checked;
+          changed=true;
+        }
+        paint(root);
+      };
+      panel.onclick=async event=>{
+        const command=event.target.closest('[data-style-manager-action]')?.dataset.styleManagerAction;
+        if (!command) return;
+        /// 选取、修改以及批量调整均以当前页列表的标识为准。
+        const available=rows();
+        const list=$('[data-style-manager-list]',panel);
+        const styles=available.filter(style=>[...list.selectedOptions].some(option=>option.value===style.id));
+        if (['all','builtIn','visible'].includes(command)) {
+          selected=new Set(available.filter(style=>command==='all'||command==='builtIn'&&!style.custom||
+            command==='visible'&&(style.visibility==='show'||style.visibility==='used'&&usedStyles.has(style.id))).map(style=>style.id));
+        } else if (command==='create'||command==='modify') {
+          const existing=command==='modify'?styles[0]:null;
+          const value=await editWordManagedStyle(existing,wordStyleCatalog(source,draft,layout.defaultTextFormat),families,layout);
+          if (!value) return;
+          const id=existing?.id||`WordStyle${crypto.randomUUID().replaceAll('-','')}`;
+          update(id,{...value,...(existing?{}:{created:true,priority:99})});
+          selected=new Set([id]);
+        } else if (command==='remove'&&styles[0]?.custom) {
+          const result=await pageOptionsDialog('管理样式',`<p>确认删除样式“${h(styles[0].label)}”。</p>`);
+          if (result) update(styles[0].id,{removed:true});
+        } else if (command==='priority'&&styles.length) {
+          const value=await pageOptionsDialog('设置优先级',numberField('优先级(P):','priority',styles[0].priority,1,99,1));
+          if (value) for (const style of styles) update(style.id,{priority:Number(value.priority)});
+        } else {
+          /// 批量操作适用于所有已选择的样式，正文作为文档的基础样式保持可用。
+          for (const style of styles) {
+            if (['up','down','last'].includes(command)) update(style.id,{priority:command==='last'?99:Math.max(1,Math.min(99,style.priority+(command==='up'?-1:1)))});
+            if (['show','used','hide'].includes(command)) update(style.id,{visibility:command});
+            if (command==='allow'||command==='restrict'&&style.id!=='Normal') update(style.id,{locked:command==='restrict'});
+          }
+        }
+        paint(root);
+      };
+    }
+    paint(root);
+  }
+  return {tabs,bind,paint,result:()=>changed?wordStyleManagement(draft):null};
+}
+
+/**
+ * @brief 在样式管理器内新建或修改一个段落或字符样式。
+ * @param {object|null} style 正在编辑的目录项。
+ * @param {object[]} styles 用于校验重名的其它样式。
+ * @param {string[]} families 可用字体家族。
+ * @param {object} layout 当前文档的主题布局。
+ * @returns {Promise<object|null>} 已确认的样式属性。
+ */
+async function editWordManagedStyle(style,styles,families,layout) {
+  /// 以原样式属性预填字段，让字体设置与实际正文使用同一格式模型。
+  const format=style?.format||wordFontSettings(layout.defaultTextFormat);
+  const labels=new Set(styles.filter(item=>item.id!==style?.id).map(item=>item.label.toLocaleLowerCase()));
+  const list='word-managed-style-fonts';
+  const propertyFields=field('名称(N):','styleLabel',style?.label||'样式 1',{required:true})+
+    field('样式类型(T):','styleType',style?.type||'paragraph',{options:[['paragraph','段落'],['character','字符']],disabled:Boolean(style)});
+  const visual=field('中文字体(T):','chinese',format.chinese||'+中文正文',{list})+
+    field('西文字体(F):','latin',format.latin||'+西文正文',{list})+
+    numberField('字号(S):','size',format.size,1,1638,.5)+
+    field('字体颜色(C):','color',format.color||'#000000',{type:'color'})+checkbox('自动','automatic',!format.color)+
+    `<div class="word-managed-style-emphasis">${checkbox('加粗','bold',format.bold)}${checkbox('倾斜','italic',format.italic)}
+      ${checkbox('下划线','underlined',format.underline&&format.underline!=='none')}</div>`+
+    field('对齐方式(G):','align',style?.align||'left',{options:[['left','左对齐'],['center','居中'],['right','右对齐'],['justify','两端对齐']]})+
+    `<datalist id="${list}">${[...new Set([...fonts,...families])].map(name=>option(name)).join('')}</datalist>`;
+  const content=group('属性',propertyFields)+group('格式',visual)+group('预览','<div class="word-managed-style-edit-preview" data-managed-style-edit-preview>示例文字 AaBbCcDd</div>')+
+    checkbox('添加到样式库(S)','addToGallery',style?.inGallery??true);
+  const read=values=>wordFontSettings({...format,...values,bold:Boolean(values.bold),italic:Boolean(values.italic),themeBody:true,
+    color:values.automatic?null:values.color,underline:values.underlined?(format.underline&&format.underline!=='none'?format.underline:'single'):'none'});
+  const values=await pageOptionsDialog(style?'修改样式':'根据格式设置创建新样式',content,root=>{
+    /// 预览和重名校验随真实字段变化，字符样式的段落控制随类型切换。
+    const refresh=()=>{
+      const name=valueOf(root,'styleLabel').trim().toLocaleLowerCase();
+      root.elements.styleLabel.setCustomValidity(name&&!labels.has(name)?'':'请输入一个不同的样式名称。');
+      root.elements.color.disabled=checked(root,'automatic');
+      root.elements.align.disabled=(style?.type||valueOf(root,'styleType'))==='character';
+      const preview=$('[data-managed-style-edit-preview]',root);
+      preview.style.cssText=wordFontCssRules(read(Object.fromEntries(new FormData(root))),wordDesignFonts(layout)[1]);
+      preview.style.textAlign=valueOf(root,'align');
+    };
+    root.oninput=refresh;
+    refresh();
+    root.elements.styleLabel.select();
+  },'word-managed-style-edit-dialog');
+  return values?{label:values.styleLabel.trim(),type:style?.type||values.styleType,font:read(values),align:values.align,
+    visibility:values.addToGallery?'show':'hide'}:null;
+}
+
+/**
  * @brief 在样式默认值页编辑文档级文字和段落格式。
  * @param {object} layout 文档当前的默认格式。
  * @param {number[]} spacing 段前、段后和行距倍数。
  * @param {string[]} families 本机字体列表。
  * @returns {Promise<object|null>} 确认后的正文属性、间距与应用目标。
  */
-export async function showWordStyleDefaults(layout,spacing,families) {
+export async function showWordStyleDefaults(layout,spacing,families,{source,usedStyles=new Set(),initial='styleDefaults',exportStyles}={}) {
   /// 使用 Word 的厘米缩进显示，文档模型继续以磅保存。
   const pointsPerCentimeter=72/2.54;
   const cm=points=>Number((points/pointsPerCentimeter).toFixed(2));
@@ -157,27 +369,38 @@ export async function showWordStyleDefaults(layout,spacing,families) {
     ${numberField('设置值(A):','line',line,.5,12,.01)}</div>`);
   const scope=`<div class="word-default-scope"><label><input type="radio" name="scope" value="document" checked>仅限此文档</label>
     <label><input type="radio" name="scope" value="template">基于该模板的新文档</label></div>`;
-  const values=await dialog('管理样式',tabPanels([['styleDefaults','设置默认值(F)',fontList+fontFields+positioning+spaces]])+scope,{
+  const manager=wordStyleManager(source,layout,usedStyles,families);
+  let defaultsChanged=false;
+  const values=await dialog('管理样式',tabPanels([...manager.tabs,['styleDefaults','设置默认值(F)',fontList+fontFields+positioning+spaces]],initial)+scope,{
     className:'office-native-dialog word-style-defaults-dialog',
+    leftActions:exportStyles?'<button type="button" data-managed-style-export>导出样式集(X)…</button>':'',
     setup(root) {
       /// 预设字号和行距回写数值输入，输入框状态随选项同步。
-      bindTabs(root);
-      root.oninput=event=>{
-        const name=event.target.name;
+      manager.bind(root);
+      bindTabs(root,()=>manager.paint(root));
+      const refresh=name=>{
         if (name==='sizeChoice') root.elements.size.value=valueOf(root,'sizeChoice');
         if (name==='lineMode'&&valueOf(root,'lineMode')!=='multiple') root.elements.line.value=valueOf(root,'lineMode');
         root.elements.firstLine.disabled=valueOf(root,'indentType')==='none';
         root.elements.color.disabled=checked(root,'automatic');
         root.elements.line.disabled=valueOf(root,'lineMode')!=='multiple';
       };
-      root.oninput({target:root.elements.line});
+      root.oninput=event=>{
+        if (!event.target.closest('[data-office-panel="styleDefaults"]')) return;
+        defaultsChanged=true;
+        refresh(event.target.name);
+      };
+      refresh();
+      /// 导出对话框使用当前草稿中的样式，留下同一窗口继续操作。
+      const exportButton=$('[data-managed-style-export]',root);
+      if (exportButton) exportButton.onclick=()=>exportStyles(manager.result()||layout.styleManagement);
     },
   });
   if (!values) return null;
   /// 转换字号、悬挂缩进与段落间距，主题字体由渲染器按照文档主题决定。
   const {left,right,firstLine,indentType,automatic,...format}=values;
-  return {scope:values.scope,spacing:{before:Number(values.before),after:Number(values.after),line:Number(values.line??values.lineMode)},
-    text:defaultTextFormatSettings({...format,color:automatic?null:format.color,left:Number(left)*pointsPerCentimeter,right:Number(right)*pointsPerCentimeter,
+  return {scope:values.scope,styleManagement:manager.result(),defaultsChanged,spacing:{before:Number(values.before),after:Number(values.after),line:Number(values.line??values.lineMode)},
+    text:defaultTextFormatSettings({...current,...format,color:automatic?null:format.color,left:Number(left)*pointsPerCentimeter,right:Number(right)*pointsPerCentimeter,
       firstLine:indentType==='none'?0:Number(firstLine)*pointsPerCentimeter*(indentType==='hanging'?-1:1)})};
 }
 
@@ -379,6 +602,105 @@ function pageOptionsDialog(title, body, setup, className = '', leftActions = '')
     nested.showModal();
     setup?.(root);
   });
+}
+
+/**
+ * @brief 编辑东亚文档网格使用的正文默认字体。
+ * @param {object} value 当前正文的字体和字距设置。
+ * @param {string[]} families 本机可用的字体家族。
+ * @param {string[]} theme 当前主题的西文与中文正文字体。
+ * @returns {Promise<object|null>} 当前子窗口已确认的字体设置。
+ */
+async function showWordGridFontDialog(value,families,theme) {
+  /// 字号、字形和两种主题字体采用原生窗口的默认显示。
+  const font=wordFontSettings(value);
+  const familyList=`<datalist id="word-grid-font-families">${[...new Set(['+中文正文','+西文正文',...fonts,...families])].map(name=>option(name)).join('')}</datalist>`;
+  const familiesFields=`${field('中文字体(T):','chinese',font.chinese||'+中文正文',{list:'word-grid-font-families'})}
+    ${field('西文字体(F):','latin',font.latin||'+西文正文',{list:'word-grid-font-families'})}${familyList}`;
+  const styles=font.bold?(font.italic?'bolditalic':'bold'):(font.italic?'italic':'regular');
+  const points=[...new Set(ribbonFontSizes)].sort((a,b)=>a-b);
+  /// 原生字形控件使用当前值和下方的列表，颜色栏从自动或本机调色板中选择。
+  const styleList=`<label class="dialog-field word-grid-font-style"><span>字形(Y):</span><output data-grid-font-style></output>
+    <select name="fontStyle" size="3" aria-label="字形(Y)">${fontStyles.map(([key,label])=>option(label,key,key===styles)).join('')}</select></label>`;
+  const colorField=(label,name,initial)=>`<div class="word-grid-font-color">${field(label,name+'Mode',initial?'custom':'auto',{
+    options:[['auto','自动'],['custom','其他颜色…']],
+  })}<input type="color" name="${name}" value="${initial||'#000000'}" aria-label="${label}"></div>`;
+  const basic=`<div class="word-grid-font-heading"><div>${familiesFields}</div>
+    <div>${styleList}</div>
+    <div>${numberField('字号(S):','size',font.size,1,1638,.5)}
+      ${field('常用字号','sizeChoice',font.size,{options:points.map(size=>[size,String(size)]),rows:3})}</div></div>`+
+    group('所有文字',`<div class="word-grid-font-appearance">
+      ${colorField('字体颜色(C):','color',font.color)}
+      ${field('下划线线型(U):','underline',font.underline||'none',{options:underlineChoices})}
+      ${colorField('下划线颜色(I):','underlineColor',font.underlineColor)}
+      ${field('着重号(·):','emphasis',font.emphasis||'none',{options:[['none','(无)'],['dot','•'],['comma','﹅'],['circle','○'],['underDot','下加点']]})}
+    </div>`)+group('效果',`<div class="office-two-columns"><div>${checkbox('删除线(K)','strike',font.strike)}
+      ${checkbox('双删除线(L)','doubleStrike',font.doubleStrike)}${checkbox('上标(P)','superscript',font.vertical==='superscript')}
+      ${checkbox('下标(B)','subscript',font.vertical==='subscript')}</div><div>${checkbox('小型大写字母(M)','smallCaps',font.smallCaps)}
+      ${checkbox('全部大写字母(A)','caps',font.caps)}${checkbox('隐藏(H)','hidden',font.hidden)}</div></div>`);
+  /// 声明高级页的步进边界，并让关闭的子选项保留本次输入。
+  const signedUnit=(name,title,points,choices)=>`<div class="word-grid-font-spacing-row">
+    ${field(title,name+'Mode',points?points>0?choices[1][0]:choices[2][0]:'normal',{options:choices})}
+    ${numberField(name==='spacing'?'磅值(B):':'磅值(Y):',name+'Points',Math.abs(points||0),0,name==='spacing'?100:1584,.05)}</div>`;
+  const scale=[50,66,80,90,100,110,125,150,200];
+  const advanced=group('字符间距',`<div class="word-grid-font-spacing-row word-grid-font-scale">
+    ${numberField('缩放(C):','scale',font.scale??100,1,600,1)}<span>%</span>
+    <select data-grid-font-scales aria-label="缩放预设">${scale.map(number=>option(number+'%',number,number===(font.scale||100))).join('')}</select></div>`+
+    signedUnit('spacing','间距(S):',font.letterSpacing,[['normal','标准'],['positive','加宽'],['negative','紧缩']])+
+    signedUnit('position','位置(P):',font.position,[['normal','标准'],['positive','提升'],['negative','降低']])+
+    `<div class="word-grid-font-spacing-row">${checkbox('为字体调整字间距(K):','hasKerning',font.kerning!==0)}
+      ${numberField('磅或更大(Q)','kerning',font.kerning||1,1,1638,.5)}</div>`+
+    checkbox('如果定义了文档网格，则对齐到网格(W)','snapToGrid',font.snapToGrid!==false))+
+    group('OpenType 功能',field('连字(L):','ligatures',font.ligatures||'standardContextual',{options:wordFontLigatures})+
+      field('数字间距(M):','numberSpacing',font.numberSpacing||'default',{options:[['default','默认'],['proportional','比例'],['tabular','表格式']]})+
+      field('数字形式(F):','numberForm',font.numberForm||'default',{options:[['default','默认'],['lining','对齐'],['oldStyle','旧式']]})+
+      field('样式集(T):','stylisticSet',font.stylisticSet||0,{options:[['0','默认'],...Array.from({length:20},(_,index)=>[String(index+1),`样式集 ${index+1}`])]})+
+      checkbox('使用上下文替换(A)','contextualAlternates',font.contextualAlternates));
+  /// 子窗口保存的显示单位与字体属性一一对应。
+  const read=values=>{
+    const signed=name=>values[name+'Mode']==='normal'?0:Number(values[name+'Points']||0)*(values[name+'Mode']==='negative'?-1:1);
+    return wordFontSettings({
+      ...values,themeBody:true,bold:values.fontStyle?.includes('bold'),italic:values.fontStyle?.includes('italic'),
+      color:values.colorMode==='custom'?values.color:null,underlineColor:values.underlineColorMode==='custom'?values.underlineColor:null,
+      ...Object.fromEntries(['strike','doubleStrike','smallCaps','caps','hidden','snapToGrid','contextualAlternates'].map(key=>[key,Boolean(values[key])])),
+      vertical:values.superscript?'superscript':values.subscript?'subscript':'baseline',
+      letterSpacing:signed('spacing'),position:signed('position'),kerning:values.hasKerning?Number(values.kerning||1):0,
+    });
+  };
+  const preview=group('预览','<div class="office-font-preview"><span data-grid-font-preview>等线</span></div>','word-grid-font-preview');
+  const form=await pageOptionsDialog('字体',tabPanels([['font','字体(N)',basic+preview],['fontAdvanced','高级(V)',advanced+preview]]),root=>{
+    /// 中西文字体、字号及 OpenType 选项修改后立即刷新同一段预览。
+    bindTabs(root);
+    const refresh=event=>{
+      const key=event?.target.name;
+      if (key==='sizeChoice') root.elements.size.value=valueOf(root,'sizeChoice');
+      if (key==='size'&&points.includes(Number(valueOf(root,'size')))) root.elements.sizeChoice.value=valueOf(root,'size');
+      if (event?.target.hasAttribute('data-grid-font-scales')) root.elements.scale.value=event.target.value;
+      $('.word-grid-font-scale',root).style.setProperty('--scale-digits',String(valueOf(root,'scale').length));
+      for (const [first,second] of [['strike','doubleStrike'],['superscript','subscript'],['smallCaps','caps']]) {
+        if (key===first&&checked(root,first)) root.elements[second].checked=false;
+        if (key===second&&checked(root,second)) root.elements[first].checked=false;
+      }
+      root.elements.color.hidden=valueOf(root,'colorMode')!=='custom';
+      root.elements.underlineColorMode.disabled=valueOf(root,'underline')==='none';
+      root.elements.underlineColor.hidden=root.elements.underlineColorMode.disabled||valueOf(root,'underlineColorMode')!=='custom';
+      for (const name of ['position','spacing']) root.elements[name+'Points'].disabled=valueOf(root,name+'Mode')==='normal';
+      root.elements.kerning.disabled=!checked(root,'hasKerning');
+      const sample=read(Object.fromEntries(new FormData(root)));
+      /// 保持预览框尺寸稳定，应用纸张正文使用的实际字体和字形。
+      $('[data-grid-font-style]',root).textContent=root.elements.fontStyle.selectedOptions[0]?.label||'常规';
+      for (const span of root.querySelectorAll('[data-grid-font-preview]')) {
+        span.style.cssText=wordFontCssRules({...sample,size:Math.min(30,sample.size)},theme);
+        span.style.transform=`scaleX(${(sample.scale||100)/100})`;
+        span.textContent=sample.chinese||theme[1]||'等线';
+      }
+    };
+    root.oninput=refresh;
+    refresh();
+    /// 将当前字号定位到列表的末行，附近字号仍可连续滚动。
+    root.elements.sizeChoice.scrollTop=Math.max(0,root.elements.sizeChoice.selectedIndex-2)*16;
+  },'word-grid-font-dialog','<button type="button" disabled>设为默认值(D)</button>');
+  return form?read(form):null;
 }
 
 /**
@@ -668,8 +990,10 @@ export async function showWordThemeFonts(layout,name,installed) {
 }
 
 export async function showPageSetupDialog(layout, { scopes = ['document', 'section', 'fromHere'], selectedScope = scopes[0], selectedTab = 'margins',
-  drawingGrid,showDrawingGrid=false } = {}) {
+  drawingGrid,showDrawingGrid=false,documentLayout=layout,fontDefaults=layout.defaultTextFormat,fontFamilies=[] } = {}) {
   const initialMargins = layout.margins || marginPresets.normal;
+  /// 文档网格以当前正文的默认字号为字符间距基准。
+  let characterSize=wordFontSettings(fontDefaults).size;
   const distance = (label, name, initial, max = 50) => numberField(label, name, initial / 10, 0, max);
   const orientation = layout.orientation || 'portrait';
   const margins = group('页边距', `<div class="office-two-columns">
@@ -698,7 +1022,8 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
   const grid=group('文字排列',gridDirection+numberField('栏数(C)','columns',layout.columns||1,1,3,1))+
     group('网格', `<div class="office-two-columns">${pageGridTypes.map(([key, label]) => `<label class="office-grid-choice"><input type="radio" name="documentGrid" value="${key}" ${key === gridType ? 'checked' : ''}>${h(label)}</label>`).join('')}</div>`) +
     group('字符数',`<div class="office-two-columns">${numberField('每行(E)','gridCharacters','',1,999,1)}
-      ${numberField('间距(I)（磅）','gridCharacterPitch',roundPoints(10.5+(layout.gridCharacterSpace||0)),0.5,110.5)}</div>`) +
+      ${numberField('间距(I)（磅）','gridCharacterPitch',roundPoints(Math.max(.5,characterSize+(layout.gridCharacterSpace||0))),.5,characterSize+100)}</div>
+      <div class="office-grid-default-spacing">${checkbox('使用默认间距(A)','gridDefaultSpacing',layout.gridDefaultSpacing===true)}</div>`) +
     group('行',`<div class="office-two-columns">${numberField('每页(R)','gridLines','',1,999,1)}
       ${numberField('间距(T)（磅）','gridLinePitch',roundPoints((layout.gridLinePitch??5.5)*72/25.4),roundPoints(2*72/25.4),roundPoints(25*72/25.4))}</div>`);
   const initial = tabPanels([['margins', '页边距', margins], ['paper', '纸张', paper], ['pageLayout', '布局', pageLayout], ['documentGrid', '文档网格', grid]],selectedTab);
@@ -706,7 +1031,8 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
   const preview = group('预览', '<div class="office-paper-preview"><div data-paper-sample><span></span></div><div data-paper-sample hidden><span></span></div></div>') +
     `<div class="office-page-scope">${field('应用于(Y)', 'applyTo', selectedScope, { options: scopeOptions.length ? scopeOptions : [pageScopeOptions[0]] })}
     <div data-page-suboptions="pageLayout" ${selectedTab==='pageLayout'?'':'hidden'}><button type="button" data-line-numbers>行号(N)…</button><button type="button" data-section-border>边框(B)…</button></div>
-    <div data-page-suboptions="documentGrid" ${selectedTab==='documentGrid'?'':'hidden'}><button type="button" data-page-drawing-grid>绘图网格(W)…</button></div></div>
+    <div data-page-suboptions="documentGrid" ${selectedTab==='documentGrid'?'':'hidden'}><button type="button" data-page-drawing-grid>绘图网格(W)…</button>
+      <button type="button" data-page-grid-font>字体设置(F)…</button></div></div>
     <input type="hidden" name="setDefault" value="">`;
   let childValues={};
   let changedGridLines=false;
@@ -726,6 +1052,7 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
         const changed=event?.target.name;
         if (['gridLines','gridLinePitch'].includes(changed)) changedGridLines=true;
         if (['gridCharacters','gridCharacterPitch'].includes(changed)) changedGridCharacters=true;
+        if (changed==='gridDefaultSpacing') changedGridCharacters=true;
         /// 用户在文档网格切换文字排列时，同步本机 Word 使用的纸张方向。
         if (changed==='gridTextDirection') {
           changedTextDirection=true;
@@ -768,9 +1095,13 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
         const gridHasLines=lineGrid(selected);
         const gridHasChars=characterGrid(selected);
         root.elements.gridLinePitch.disabled=root.elements.gridLines.disabled=!gridHasLines;
-        root.elements.gridCharacterPitch.disabled=root.elements.gridCharacters.disabled=!gridHasChars;
+        /// 原生默认间距锁定磅值输入，每行字数仍可由键盘或步进按钮修改。
+        const defaultSpacing=checked(root,'gridDefaultSpacing');
+        root.elements.gridDefaultSpacing.disabled=root.elements.gridCharacters.disabled=!gridHasChars;
+        root.elements.gridCharacterPitch.disabled=!gridHasChars||defaultSpacing;
         syncPitch(root,'gridLines','gridLinePitch',bodyHeight,event);
-        syncPitch(root,'gridCharacters','gridCharacterPitch',bodyWidth,event);
+        if (defaultSpacing) root.elements.gridCharacterPitch.value=String(characterSize);
+        if (!(defaultSpacing&&changed==='gridCharacters')) syncPitch(root,'gridCharacters','gridCharacterPitch',bodyWidth,event);
         const twoSamples=selected.multiplePages!=='normal';
         samples[1].hidden=!twoSamples;
         const stack=splitSheets(selected)&&selected.orientation!=='landscape';
@@ -801,6 +1132,18 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
         const result=await showDrawingGridDialog(previous?.settings||drawingGrid,previous?.visible??showDrawingGrid,layout);
         if (result) childValues.drawingGridChoice=result;
       };
+      $('[data-page-grid-font]',root).onclick=async()=>{
+        /// 字体子窗口使用同一份草稿，返回时保留已有的字距偏移。
+        const value=await showWordGridFontDialog(childValues.defaultTextFormat||fontDefaults,fontFamilies,wordDesignFonts(documentLayout)[1]);
+        if (!value) return;
+        const offset=Number(valueOf(root,'gridCharacterPitch'))-characterSize;
+        childValues.defaultTextFormat=defaultTextFormatSettings({...documentLayout.defaultTextFormat,...value});
+        characterSize=value.size;
+        root.elements.gridCharacterPitch.max=String(characterSize+100);
+        root.elements.gridCharacterPitch.value=String(roundPoints(Math.max(.5,characterSize+offset)));
+        changedGridCharacters=true;
+        refresh();
+      };
       $('[data-page-default]', root).onclick = () => {
         root.elements.setDefault.value = 'true';
         root.requestSubmit($('.dialog-actions [type="submit"]', root));
@@ -823,7 +1166,9 @@ export async function showPageSetupDialog(layout, { scopes = ['document', 'secti
     verticalAlign: values.verticalAlign, documentGrid: values.documentGrid,
     ...(changedTextDirection?{textDirection:values.gridTextDirection}:{}),
     gridLinePitch: changedGridLines&&values.gridLinePitch ? Number(values.gridLinePitch)*25.4/72 : (layout.gridLinePitch??5.5),
-    gridCharacterSpace:changedGridCharacters&&values.gridCharacterPitch ? roundPoints(Number(values.gridCharacterPitch)-10.5) : (layout.gridCharacterSpace||0),
+    gridCharacterSpace:values.gridDefaultSpacing?0:changedGridCharacters&&values.gridCharacterPitch
+      ?roundPoints(Number(values.gridCharacterPitch)-characterSize):(layout.gridCharacterSpace||0),
+    gridDefaultSpacing:Boolean(values.gridDefaultSpacing??layout.gridDefaultSpacing),
     ...childValues,
   };
 }

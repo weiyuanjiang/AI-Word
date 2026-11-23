@@ -150,7 +150,8 @@ export function normalizeLayout(layout = {}) {
   for (const field of ['headerDistance','footerDistance']) if (next[field]!=null) next[field]=clamp(Number(next[field])||0,0,height/3);
   if (next.verticalAlign!=null && !['top','center','justify','bottom'].includes(next.verticalAlign)) next.verticalAlign='top';
   if (next.gridLinePitch!=null) next.gridLinePitch=clamp(Number(next.gridLinePitch)||5,2,25);
-  if (next.gridCharacterSpace!=null) next.gridCharacterSpace=clamp(Number(next.gridCharacterSpace)||0,-10,100);
+  /// 字符间距是相对于正文基准字号的偏移，保留大字号下的合法负偏移。
+  if (next.gridCharacterSpace!=null) next.gridCharacterSpace=clamp(Number(next.gridCharacterSpace)||0,-1637.5,100);
   /// 恢复存档中的绘图网格配置，沿用默认选项补齐早期文件中的字段。
   if (next.drawingGrid) next.drawingGrid=drawingGridSettings(next.drawingGrid);
   /// 文档默认文字属性同时供编辑器与 DOCX 样式使用。
@@ -175,21 +176,58 @@ export function drawingGridSettings(value) {
   }));
 }
 
+/** @brief 字体高级设置所用的 Word 原生连字值和界面名称。 */
+export const wordFontLigatures=[
+  ['none','无'],['standard','仅标准'],['standardContextual','标准和上下文'],
+  ['standardHistorical','标准和历史'],['standardDiscretional','标准和任意'],
+  ['standardContextualHistorical','标准、上下文和历史'],['standardContextualDiscretional','标准、上下文和任意'],['all','所有'],
+];
+
 /**
- * @brief 将默认正文字体、颜色和缩进转换为可写入文档的格式。
- * @param {object} value 当前文档或对话框提供的格式。
- * @returns {object} 已校验的正文字体和段落字段。
+ * @brief 将字符外观和高级选项校验为可用于渲染与 DOCX 的字体设置。
+ * @param {object} value 当前文档或字体窗口的值。
+ * @returns {object} 保留显式开关和度量设置的字体对象。
  */
-export function defaultTextFormatSettings(value) {
-  /// 空字体沿用当前主题，数字使用磅值并保留负缩进。
+export function wordFontSettings(value) {
+  /// 空字体使用主题值，字号采用 Word 支持的半磅精度。
   const font=key=>{
     const name=String(value?.[key]||'').trim().slice(0,80);
     return /^[\p{L}\p{N}\p{M} ._()@-]+$/u.test(name)?name:'';
   };
+  const format={
+    chinese:font('chinese'),latin:font('latin'),size:Math.round(clamp(Number(value?.size)||11,1,1638)*2)/2,
+    color:colorIsValid(value?.color)?value.color:null,
+  };
+  /// 将兼容的布尔值、数值与枚举按已提交的项目单独保存。
+  for (const key of ['bold','italic','strike','doubleStrike','smallCaps','caps','hidden','snapToGrid','contextualAlternates','themeBody']) {
+    if (typeof value?.[key]==='boolean') format[key]=value[key];
+  }
+  const ranges={letterSpacing:[-100,100],position:[-1584,1584],scale:[1,600],kerning:[0,1638],stylisticSet:[0,20]};
+  for (const [name,[minimum,maximum]] of Object.entries(ranges)) {
+    const number=Number(value?.[name]);
+    if (value?.[name]!=null&&Number.isFinite(number)) format[name]=clamp(number,minimum,maximum);
+  }
+  const variants={underline:undefined,vertical:['baseline','superscript','subscript'],emphasis:['none','dot','comma','circle','underDot'],
+    ligatures:wordFontLigatures.map(([key])=>key),numberSpacing:['default','proportional','tabular'],numberForm:['default','lining','oldStyle']};
+  /// 下划线值由线型模块解析，基础模型约束字段长度与名称语法。
+  for (const [key,choices] of Object.entries(variants)) {
+    const candidate=value?.[key];
+    if (choices?choices.includes(candidate):/^[a-zA-Z]{1,25}$/.test(candidate||'')) format[key]=candidate;
+  }
+  if (Object.hasOwn(value||{},'underlineColor')) format.underlineColor=colorIsValid(value.underlineColor)?value.underlineColor:null;
+  return format;
+}
+
+/**
+ * @brief 将正文默认文字与段落设置转换为可写入文档的格式。
+ * @param {object} value 当前文档或对话框提供的格式。
+ * @returns {object} 已校验的正文字体和段落字段。
+ */
+export function defaultTextFormatSettings(value) {
+  /// 缩进、首行位置与对齐属于段落属性，保留原有字符选项。
   const point=key=>clamp(Number(value?.[key])||0,-1584,1584);
   return {
-    chinese:font('chinese'),latin:font('latin'),size:clamp(Number(value?.size)||11,1,1638),
-    color:colorIsValid(value?.color)?value.color:null,
+    ...wordFontSettings(value),
     left:point('left'),right:point('right'),firstLine:point('firstLine'),
     align:['left','center','right','justify'].includes(value?.align)?value.align:'left',
   };

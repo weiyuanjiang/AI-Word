@@ -60,6 +60,14 @@ export function readPageSettings(settings) {
   const multiplePages = on(child(settings,'bookFoldRevPrinting')) ? 'reverseBook' :
     on(child(settings,'bookFoldPrinting')) ? 'book' : on(child(settings,'printTwoOnOne')) ? 'two' :
     on(child(settings,'mirrorMargins')) ? 'mirror' : 'normal';
+  /// 样式保护独立于只读、表单等编辑保护的类型。
+  const protection=child(settings,'documentProtection');
+  const styleProtection={
+    stylesOnly:['true','1','on'].includes(attr(protection,'enforcement'))&&['true','1','on'].includes(attr(protection,'formatting')),
+    allowAutoFormat:Boolean(on(child(settings,'autoFormatOverride'))),
+    lockTheme:Boolean(on(child(settings,'styleLockTheme'))),
+    lockStyleSet:Boolean(on(child(settings,'styleLockQFSet'))),
+  };
   return {
     multiplePages,
     bookFoldPages:float(val(settings,'bookFoldPrintingSheets')) || 0,
@@ -70,6 +78,7 @@ export function readPageSettings(settings) {
     hyphenateCaps:!on(child(settings,'doNotHyphenateCaps')),
     hyphenLimit:float(val(settings,'consecutiveHyphenLimit'))||0,
     nativeCompatibility:nativeElement(child(settings,'compat')),
+    ...(Object.values(styleProtection).some(Boolean)?{styleProtection}:{}),
   };
 }
 
@@ -86,6 +95,11 @@ export function writePageSettings(layout,notes='') {
   const defaults=compatibilityMode ? [] : [makeProperty('compatSetting',{
     name:'compatibilityMode', uri:'http://schemas.microsoft.com/office/word', val:noColumnBalance(layout)?12:15,
   })];
+  /// 将样式限制写为 Word 可识别的文档保护，正文编辑继续由应用编辑器处理。
+  const protection=layout.styleManagement?.protection;
+  const formatProtection=(protection?.stylesOnly?'<w:documentProtection w:edit="none" w:formatting="1" w:enforcement="1"/>':'')+
+    (protection?.allowAutoFormat?'<w:autoFormatOverride/>':'')+
+    (protection?.lockTheme?'<w:styleLockTheme/>':'')+(protection?.lockStyleSet?'<w:styleLockQFSet/>':'');
   return (layout.multiplePages==='mirror' ? '<w:mirrorMargins/>' : '') +
     (layout.gutterPosition==='top' ? '<w:gutterAtTop/>' : '') +
     (layout.hyphens ? '<w:autoHyphenation/>' : '') +
@@ -96,7 +110,7 @@ export function writePageSettings(layout,notes='') {
     (layout.multiplePages==='book' ? '<w:bookFoldPrinting/>' : '') +
     (layout.multiplePages==='reverseBook' ? '<w:bookFoldRevPrinting/>' : '') +
     (isBookFold(layout)&&layout.bookFoldPages>0 ? `<w:bookFoldPrintingSheets w:val="${layout.bookFoldPages}"/>` : '') +
-    notes+nativeXml(makeProperty('compat',native?.attributes,[...compat,...defaults]));
+    formatProtection+notes+nativeXml(makeProperty('compat',native?.attributes,[...compat,...defaults]));
 }
 
 function readBorder(node) {

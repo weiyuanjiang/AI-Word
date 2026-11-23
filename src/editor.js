@@ -962,6 +962,17 @@ export function createEditor(element, content, callbacks) {
         return true;
       },
       handleDOMEvents:{
+        /** @brief 在编辑器的默认快捷键处理前实施当前文档的格式限制。 */
+        keydown(view,event) {
+          /// 只拦截会直接改写字符及列表格式的快捷键，其他输入继续进入既有处理。
+          if (!callbacks.restrictStyles?.()||(!event.ctrlKey&&!event.metaKey)||event.altKey) return false;
+          const key=event.key.toLowerCase();
+          const mark=!event.shiftKey&&['b','i','u'].includes(key);
+          const list=event.shiftKey&&['7','8','&','*'].includes(key);
+          if (!mark&&!list) return false;
+          event.preventDefault();
+          return true;
+        },
         /** @brief 鼠标选择完成后按本地词边界扩展正文选择。 */
         mouseup(view,event) {
           if(event.button!==0||!callbacks.editPreferences?.().selectWholeWord) return false;

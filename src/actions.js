@@ -32,6 +32,8 @@ import { wordTextEffect } from './word-text-effects.js';
 import { normalizeNoteSettings, noteFormats, notePositions, wordNoteLabel } from './word-notes.js';
 import { referenceIndexActions } from './reference-index.js';
 import { createQuickStyle, quickStyleChoices, quickStyleDefinition } from './word-quick-styles.js';
+import { wordNormalFont } from './word-font-properties.js';
+import { wordStyleChoices, wordStyleManagement } from './word-style-management.js';
 
 const numberInput = (min,max,step=1) => ({ type:'number',min,max,step });
 const headingMarkup = (label, content) => `<div class="pane-heading">${label}${close('closePane')}</div>${content}`;
@@ -146,8 +148,14 @@ export function renderSidePane(app, root) {
   const panes = {
     comments: () => ['批注',button('新建批注','newComment',null,'MessageSquarePlus')+(noteTable('comment')||'<p>此文档暂无批注。</p>')],
     notes: () => ['脚注和尾注',button('插入脚注','footnote',null,'FilePlus2')+(noteTable('footnote')||'<p>此文档暂无脚注或尾注。</p>')],
-    styles: () => ['样式',quickStyleChoices(state.document.nativeStyles,true).map(({key,label})=>
-      `<div class="side-card">${button(label,'style',key,'Type')}</div>`).join('')],
+    styles: () => {
+      /// 窗格显示可用的推荐样式，并通过独立命令打开原有管理窗口。
+      const {nativeStyles,layout}=state.document;
+      const styles=layout.styleManagement?wordStyleChoices(nativeStyles,layout.styleManagement,editor.state.doc):quickStyleChoices(nativeStyles,true);
+      const list=styles.map(({key,label,blocked})=>
+        `<div class="side-card"><button type="button" data-action="style" data-arg="${h(key)}"${blocked?' disabled':''}>${icon('Type')}${h(label)}</button></div>`).join('');
+      return ['样式',button('管理样式','manageStyles',null,'Settings')+list];
+    },
     clipboard: () => ['剪贴板',`<div class="side-card">${button('粘贴','clipboard','paste','Clipboard')}${button('只保留文本','pasteText',null,'ClipboardType')}</div>`],
     revisions: () => ['审阅窗格',visibleRevisions(state,editor).map(revisionCard).join('')||'<p>此文档暂无符合显示条件的修订。</p>'],
     comparisonSources: () => ['源文档',wordComparisonSources(app)],
@@ -800,18 +808,32 @@ export function createActions(app) {
   function formatStyle(value) {
     if (!app.isEditable()) return;
     /// 字符样式写入文字标识，标题和其他段落样式写入段落标识。
-    const style=quickStyleDefinition(value,state.document.nativeStyles);
-    if (style?.run) {
-      ed().chain().focus().setMark('textStyle',{wordRunStyleId:style.id}).run();
+    const {nativeStyles,layout}=state.document;
+    const managed=layout.styleManagement;
+    const style=managed?wordStyleChoices(nativeStyles,managed,ed().state.doc,true).find(item=>item.key===value):quickStyleDefinition(value,nativeStyles);
+    if (!style) return;
+    if (style.blocked) return notify('此样式受当前文档的格式限制。');
+    if (style.type==='character'||style.run) {
+      const id=style.id==='DefaultParagraphFont'?null:style.id;
+      ed().chain().focus().setMark('textStyle',{wordRunStyleId:id}).removeEmptyTextStyle().run();
       return;
     }
+    /// 修改过的段落样式接管导入时按样式计算的段落字体和对齐。
+    const applied=managed?.entries?.[style.id];
+    const properties=applied?{...(applied.align?{textAlign:null,wordDistributed:false}:{}),
+      ...(applied.font?{wordParagraphFontSize:null,wordParagraphFonts:null}:{})}:{};
     if (/^h[1-6]$/.test(value)) {
-      ed().chain().focus().setHeading({level:Number(value.slice(1))}).updateAttributes('heading',{ paragraphStyle:null,wordStyleId:null,wordOutlineLevel:null }).run();
-    } else if (style) {
+      ed().chain().focus().setHeading({level:Number(value.slice(1))}).updateAttributes('heading',{
+        paragraphStyle:null,wordStyleId:null,wordOutlineLevel:null,...properties,
+      }).run();
+    } else {
+      const quick=quickStyleDefinition(value);
+      /// 高级标题样式通过大纲级别保留导航和目录行为。
       ed().chain().focus().setParagraph().updateAttributes('paragraph',{
-        paragraphStyle:style.node||['normal','compact'].includes(value)?null:value,
+        paragraphStyle:quick?.id&&!quick.node&&!['normal','compact'].includes(value)?value:null,
         spaceAfter:value==='compact'?0:null,lineHeight:value==='compact'?1:null,
-        wordStyleId:value==='normal'?null:style.id,wordOutlineLevel:null,lineSpacingPoints:null,lineSpacingRule:null,
+        wordStyleId:value==='normal'?null:style.id,wordOutlineLevel:Number.isInteger(style.outline)?style.outline+1:null,
+        lineSpacingPoints:null,lineSpacingRule:null,...properties,
       }).run();
     }
   }
@@ -823,6 +845,9 @@ export function createActions(app) {
     if (!app.isEditable()) return;
     const label=await prompt('根据格式设置创建新样式','名称(N):','样式 1',{required:true});
     if (!label||ed()!==editor||!app.isEditable()) return;
+    /// 草稿创建的样式与导入样式共享命名空间。
+    if (state.document.layout.styleManagement&&wordStyleChoices(state.document.nativeStyles,state.document.layout.styleManagement,editor.state.doc,true)
+      .some(style=>style.label.toLocaleLowerCase()===label.trim().toLocaleLowerCase())) return notify('请输入一个新的样式名称。');
     const definition=createQuickStyle(state.document.nativeStyles,label,editor);
     if (!definition) { notify('请输入一个新的样式名称。'); return; }
     /// 应用新定义并更新文档格式及样式窗格。
@@ -908,16 +933,28 @@ export function createActions(app) {
   }
 
   async function pageSetup(tab) {
-    const layout=state.document.layout;
+    /// 记录本轮对话框的文档与编辑器，并使用正文实际继承的字体。
+    const document=state.document;
+    const editor=ed();
+    const layout=document.layout;
     const current=app.currentLayout?.() ?? layout;
     const values=await showPageSetupDialog(current,{
       selectedTab:['pageLayout','paper','documentGrid'].includes(tab)?tab:'margins', selectedScope:(app.sectionCount?.()||1)>1?'section':'document',
       drawingGrid:current.drawingGrid||state.prefs.drawingGrid,showDrawingGrid:state.prefs.grid,
+      documentLayout:layout,fontDefaults:{...wordNormalFont(document.nativeStyles),...layout.defaultTextFormat,
+        ...layout.styleManagement?.entries?.Normal?.font},fontFamilies:state.installedFonts||[],
     });
-    if (!values) return;
+    if (!values||ed()!==editor||state.document!==document||!app.isEditable()) return;
     /// 统一提交页面属性和已确认的绘图网格子窗口配置。
     const {top,right,bottom,left,setDefault,applyTo,drawingGridChoice,...format}=values;
     const patch={...format,margins:{ top:top*10,right:right*10,bottom:bottom*10,left:left*10 }};
+    /// 页面网格字体也更新已存在的正文样式覆盖，两个入口共享当前正文的字号与字符间距。
+    const management=layout.styleManagement;
+    if (patch.defaultTextFormat&&management?.entries?.Normal?.font) {
+      patch.styleManagement=wordStyleManagement({...management,entries:{...management.entries,
+        Normal:{...management.entries.Normal,font:patch.defaultTextFormat},
+      }});
+    }
     if (drawingGridChoice) {
       patch.drawingGrid=drawingGridChoice.settings;
       state.prefs.grid=drawingGridChoice.visible;

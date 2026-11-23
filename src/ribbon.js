@@ -99,7 +99,8 @@ function home(ctx) {
     active:key==='distributed' ? Boolean(paragraphAttrs.wordDistributed) : !paragraphAttrs.wordDistributed && (paragraphAttrs.textAlign || 'left')===key });
   /// 宽屏显示同一组样式预览，折叠状态从独立图标展开整个图库。
   const activeStyle=activeQuickStyle(editor);
-  const gallery = `<div class="style-gallery">${wordQuickStyles.slice(0,4).map(style=>quickStyleTile(style,activeStyle,disabled)).join('')}${smenu('ChevronDown','更多样式','styles')}</div><div class="style-collapsed">${menu('Paintbrush','样式','styles')}</div>`;
+  const galleryStyles=ctx.ribbonStyles||wordQuickStyles.slice(0,4);
+  const gallery = `<div class="style-gallery">${galleryStyles.map(style=>quickStyleTile(style,activeStyle,disabled||style.blocked)).join('')}${smenu('ChevronDown','更多样式','styles')}</div><div class="style-collapsed">${menu('Paintbrush','样式','styles')}</div>`;
   return [
     group('剪贴板', splitTool('Clipboard','粘贴','clipboard','paste',{arg:'paste',large:true,disabled:!editor.isEditable}) +
       column(small('Scissors','剪切','clipboard',{arg:'cut',disabled:noSelection||!editor.isEditable}),

@@ -9,6 +9,7 @@ import { copyPositionedColumnPages } from './column-layout.js';
 import { columnDefinition, noColumnBalance } from './column-settings.js';
 import { asianGridRuns, borderCss, borderForPage, characterGrid, lineGrid, numberedLines, wordInlineLayoutRuns, wordSectionFlow } from './page-appearance.js';
 import { wordDesignRules } from './word-design.js';
+import { wordManagedStyleRules } from './word-style-management.js';
 import { wordReviewNotes,wordReviewStoryLayout } from './word-reference-comparison.js';
 
 const quoteCss = value => `"${String(value).replace(/["\\]/g, character => `\\${character}`).replace(/\r?\n/g, '\\a ').replace(/[\u0000-\u0008\u000b-\u001f]/g, '')}"`;
@@ -58,7 +59,9 @@ function pageRules(name, source) {
 
 function applyPrintGrid(element,layout) {
   if (lineGrid(layout)) element.style.lineHeight=`${layout.gridLinePitch||5}mm`;
-  if (!characterGrid(layout)) return;
+  /// 正文的字体选项决定是否沿字符网格对齐，行网格继续参与分页。
+  const font=layout.styleManagement?.entries?.Normal?.font||layout.defaultTextFormat;
+  if (!characterGrid(layout)||font?.snapToGrid===false) return;
   const spacing=`${layout.gridCharacterSpace||0}pt`;
   if (layout.documentGrid==='linesAndChars') {
     element.style.letterSpacing=spacing;
@@ -373,7 +376,8 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     ${objectStyles}
     ${importedWordStyles}
     ${tableDesignStyles}
-    ${wordDesignRules(layout,'.document')}`;
+    ${wordDesignRules(layout,'.document')}
+    ${wordManagedStyleRules('.document',layout.styleManagement)}`;
   return { html: output.body.innerHTML, css };
 }
 

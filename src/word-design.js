@@ -5,6 +5,7 @@ import presets from './word-design-presets.json';
 import { defaultTextFormatSettings, escapeHtml as h, fontName, normalizeWordThemeScheme } from './model.js';
 import { icon, menuItems } from './ui.js';
 import { tableStyleTheme } from './word-table-styles.js';
+import { wordFontCssRules, writeWordFontProperties } from './word-font-properties.js';
 
 /** @brief Office 主题和样式部件的命名空间。 */
 const drawingNamespace='http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -181,11 +182,8 @@ export function wordDesignRules(layout,root) {
   let defaults='';
   if (layout.defaultTextFormat) {
     const format=defaultTextFormatSettings(layout.defaultTextFormat);
-    const font=[format.latin,format.chinese].map(name=>name&&JSON.stringify(fontName(name))).filter(Boolean);
-    const families=font.length?`font-family:${[...font,fontRule(1),'sans-serif'].join(',')};`:'';
-    defaults=`${root} p:not([data-paragraph-style]):is(:not([data-word-style-id]),[data-word-style-id="Normal"]){${families}font-size:${format.size}pt;`+
-      `margin-inline-start:${format.left}pt;margin-inline-end:${format.right}pt;text-indent:${format.firstLine}pt;text-align:${format.align};`+
-      (format.color?`color:${format.color}`:'')+'}';
+    defaults=`${root} p:not([data-paragraph-style]):is(:not([data-word-style]),[data-word-style="Normal"]){${wordFontCssRules(format,fonts[1])};`+
+      `margin-inline-start:${format.left}pt;margin-inline-end:${format.right}pt;text-indent:${format.firstLine}pt;text-align:${format.align}}`;
   }
   /// 表格样式、标题和正文使用相同的主题配色。
   return `${root}{font-family:${fontRule(1)},sans-serif;${tableTheme}}${headings}{font-family:${fontRule(0)},sans-serif;color:${headingColors[4]}}`+
@@ -297,19 +295,12 @@ export function applyWordDesignStyles(root,layout) {
       const paragraph=childOrAppend(normal,'pPr');
       const run=childOrAppend(normal,'rPr');
       const indentation=childOrAppend(paragraph,'ind');
-      const fonts=childOrAppend(run,'rFonts');
       const attribute=(node,name,value)=>node.setAttributeNS(wordNamespace,'w:'+name,String(value));
       for (const name of ['left','right']) attribute(indentation,name,Math.round(format[name]*20));
       indentation.removeAttributeNS(wordNamespace,format.firstLine<0?'firstLine':'hanging');
       attribute(indentation,format.firstLine<0?'hanging':'firstLine',Math.round(Math.abs(format.firstLine)*20));
       attribute(childOrAppend(paragraph,'jc'),'val',format.align==='justify'?'both':format.align);
-      attribute(childOrAppend(run,'sz'),'val',Math.round(format.size*2));
-      attribute(childOrAppend(run,'color'),'val',format.color?format.color.slice(1).toUpperCase():'auto');
-      for (const [key,name] of [['ascii',format.latin],['hAnsi',format.latin],['eastAsia',format.chinese]]) {
-        if (!name) continue;
-        fonts.removeAttributeNS(wordNamespace,key+'Theme');
-        attribute(fonts,key,fontName(name));
-      }
+      writeWordFontProperties(run,format);
     }
   }
 }

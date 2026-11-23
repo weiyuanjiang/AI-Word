@@ -49,6 +49,7 @@ import { bindRibbonTips, previewRibbonCommand } from './ribbon-preview.js';
 import { wordQuickAccessCommands, wordQuickAccessOrder, wordQuickAccessVisible, wordShortcutCommands, wordShortcutKey } from './word-ui-preferences.js';
 import { importWordPdf } from './word-pdf-import.js';
 import { activeQuickStyle, quickCustomStyleRules, quickStyleChoices } from './word-quick-styles.js';
+import { wordManagedStyleRules, wordStyleChoices, wordUsedStyles } from './word-style-management.js';
 
 const desktop = window.desktop;
 const { renderBackstage, renderRecent } = fileScreens;
@@ -192,6 +193,9 @@ function context() {
   const comments=state.document.notes.filter(note=>note.kind==='comment');
   /// 从文档结构与应用状态生成选项卡的禁用条件和当前值。
   const referenceState=ribbonReferences(editor.state.doc);
+  /// 开始选项卡显示当前文档的推荐样式和格式限制。
+  const management=state.document.layout.styleManagement;
+  const ribbonStyles=state.tab==='home'&&management?wordStyleChoices(state.document.nativeStyles,management,editor.state.doc).slice(0,4):null;
   state.reviewAuthors=[...new Set([...referenceState.authors,...comments.map(note=>note.author).filter(Boolean)])];
   return { editor,prefs:state.prefs,mode:state.mode,tracking:state.tracking,mergeCount:state.merge.records.length,recipient:state.merge.index,
     mergeKind:state.merge.kind,mergePreview:state.merge.preview,mergeHighlighted:state.merge.highlighted,
@@ -200,7 +204,7 @@ function context() {
     split:state.split,comparison:state.comparison,windowCount:state.windows.length,editingHeader:state.headerStory?.kind,
     storyLayout:state.headerStory ? sections()[state.headerStory.section]?.layout : null,macroStatus:state.macroStatus,objectGroup:state.objectGroup,
     ribbonColors:state.ribbonColors,nativeLayoutAvailable:Boolean(state.document.path || state.document.source),smartArt:smartArtRibbonState(app),
-    designLayout:state.document.layout,commentCount:comments.length,selectedComment:comments.some(note=>note.id===state.comment),
+    designLayout:state.document.layout,ribbonStyles,commentCount:comments.length,selectedComment:comments.some(note=>note.id===state.comment),
     inkTool:state.inkTool||'select',inkPens:state.inkPens,inkHidden:state.inkHidden,contentDesignMode:state.contentDesignMode,
     modelPanZoom:Boolean(state.modelPan&&state.modelPan===editor.state.selection.node?.attrs.objectId) };
 }
@@ -480,7 +484,10 @@ function findLocation(command) {
 function syncPage() {
   /// 同一份文档在主编辑区和拆分编辑区共用设计方案。
   const scope='#workspace .document';
-  const design=wordDesignRules(state.document.layout,scope)+quickCustomStyleRules(state.document.nativeStyles,scope);
+  const {layout:designLayout,nativeStyles}=state.document;
+  const design=wordDesignRules(designLayout,scope)+quickCustomStyleRules(nativeStyles,scope)+wordManagedStyleRules(scope,designLayout.styleManagement);
+  /// 网格基准采用实际的正文样式，文档默认字体提供缺省值。
+  const gridFont=designLayout.styleManagement?.entries?.Normal?.font||designLayout.defaultTextFormat;
   if (designStyles.textContent!==design) designStyles.textContent=design;
   const active = activeSection();
   visibleSection=active.index;
@@ -510,7 +517,8 @@ function syncPage() {
     sheet.style.setProperty('--page-vertical-align',({center:'center',bottom:'flex-end',justify:'space-between'})[layout.verticalAlign]||'flex-start');
     sheet.style.setProperty('--grid-pitch',`${layout.gridLinePitch||5}mm`);
     sheet.style.setProperty('--grid-character-space',`${layout.gridCharacterSpace||0}pt`);
-    sheet.style.setProperty('--grid-character-pitch',`${characterGrid(layout)?10.5+(layout.gridCharacterSpace||0):15.6}pt`);
+    /// 网格基准字号随正文默认字体更新。
+    sheet.style.setProperty('--grid-character-pitch',`${characterGrid(layout)?Math.max(.5,(gridFont?.size||11)+(layout.gridCharacterSpace||0)):15.6}pt`);
     /// 参考线拖动与页面背景按相同网格单位计算坐标。
     sheet.style.setProperty('--drawing-grid-width',`${gridWidth*drawing.verticalEvery}px`);
     sheet.style.setProperty('--drawing-grid-height',`${gridHeight*drawing.horizontalEvery}px`);
@@ -523,7 +531,7 @@ function syncPage() {
   for (const pane of [canvas,lowerCanvas]) {
     pane.className = `canvas ${state.mode}-mode${state.prefs.grid?' grid':''}${layout.hyphens?' hyphens':''}`;
     pane.classList.toggle('layout-grid-lines',lineGrid(layout));
-    pane.classList.toggle('layout-grid-chars',layout.documentGrid==='linesAndChars');
+    pane.classList.toggle('layout-grid-chars',layout.documentGrid==='linesAndChars'&&gridFont?.snapToGrid!==false);
     pane.classList.toggle('hide-page-space',compactPages);
   }
   $('#ruler').hidden = !state.prefs.ruler || state.mode === 'web';
@@ -601,7 +609,9 @@ function schedulePagination() {
       prose.style.textOrientation=flow?.textOrientation||'';
       if (flow) prose.dataset.wordFlow='vertical';
       else delete prose.dataset.wordFlow;
-      const singleCount=paginateEditor(view,paged?metrics:null,layout.documentGrid==='snapToChars',{sections:layouts,mixed:vertical&&!flow});
+      /// 文档的正文样式与分页使用同一项字符网格开关。
+      const gridFont=state.document.layout.styleManagement?.entries?.Normal?.font||state.document.layout.defaultTextFormat;
+      const singleCount=paginateEditor(view,paged?metrics:null,layout.documentGrid==='snapToChars'&&gridFont?.snapToGrid!==false,{sections:layouts,mixed:vertical&&!flow});
       const count=paginateColumns(view,layouts,multi?metrics:null)??singleCount;
       region.classList.toggle('page-segmented',count>1);
       sheet.style.minHeight = count>1 ? `${height*count+metrics.gap*(count-1)}px` : '';
@@ -968,6 +978,7 @@ function mountEditor(content,mount,region) {
     allowTextDrag:()=>state.prefs.allowTextDrag!==false,
     /// 编辑器在每次输入和超链接操作时读取当前设置。
     editPreferences:()=>state.prefs,
+    restrictStyles:()=>Boolean(styleProtection()?.stylesOnly),
   });
   try { instance.state.doc.check(); } catch (error) { instance.destroy(); throw error; }
   mount.replaceChildren(instance.options.element);
@@ -1335,7 +1346,8 @@ function updateSectionLayouts(patch,index) {
   const list=sections();
   const document=editor.state.doc;
   const transaction=editor.state.tr;
-  const globalOptions=new Set(['multiplePages','bookFoldPages','gutterPosition','evenAndOdd']);
+  /// 正文样式和页面装订选项在各节共享。
+  const globalOptions=new Set(['multiplePages','bookFoldPages','gutterPosition','evenAndOdd','defaultTextFormat','styleManagement']);
   const allSections=Object.fromEntries(Object.entries(patch).filter(([key])=>globalOptions.has(key)));
   list.forEach((section,i)=>{
     const changes=index==null||index===i?patch:allSections;
@@ -1692,7 +1704,9 @@ function popupContent(key) {
     const record={style:a.bulletStyle || 'disc',symbol:a.bulletSymbol || null,alignment:a.listAlign || 'left',image:a.bulletImage || null,font:a.bulletFont || null};
     if (!documentBullets.some(item=>JSON.stringify(item)===JSON.stringify(record))) documentBullets.push(record);
   });
+  const management=state.document.layout.styleManagement;
   const listState={ ...paragraphState,listActive:bulletList||orderedList,orderedList,listLevel,
+    ribbonStyles:key==='styles'&&management?wordStyleChoices(state.document.nativeStyles,management,editor.state.doc):null,
     activeQuickStyle:key==='styles'?activeQuickStyle(editor):null,canEdit:isEditable(),
     undoCount:key==='undoHistory'&&editor?undoDepth(editor.state):0,
     bulletStyle:bulletList ? editor.getAttributes('bulletList').bulletStyle || 'disc' : 'none',
@@ -1798,7 +1812,7 @@ function commitRibbonFont(input) {
   const size = input.dataset.change === 'fontSize';
   const parsed = size ? fontSizePoints(value) : value;
   const previous = input.dataset.originalValue;
-  if (!parsed || /[;{}\r\n]/.test(value) || value === previous) {
+  if (styleProtection()?.stylesOnly||!parsed || /[;{}\r\n]/.test(value) || value === previous) {
     input.value = previous;
     return;
   }
@@ -1901,6 +1915,85 @@ async function editThemeScheme(kind) {
   setLayout({[kind]:'',[key]:scheme,applyTo:'document'});
 }
 
+/**
+ * @brief 读取文档当前应用的样式保护。
+ * @returns {object|undefined} 限制直接格式和设计更改的选项。
+ */
+function styleProtection() {
+  /// 所有视图读取同一份文档级设置，使撤消和切换文档即时生效。
+  return state.document.layout.styleManagement?.protection;
+}
+
+/** @brief 列出可为当前选区直接改变文字、段落和列表格式的命令。 */
+const directWordFormatting=new Set([
+  'mark','underlineStyle','underlineColor','textEffect','align','listDepth','bulletList','orderedList','bulletStyle','numberingStyle',
+  'defineBullet','defineNumbering','setNumberingValue','listLevel','multilevelStyle','defineMultilevel','applyBulletRecord',
+  'setFont','setFontSize','growFont','shrinkFont','fontDialog','paragraphDialog','paragraphValue','clearFormat','formatPainter',
+  'fontColor','highlight','shade','shadeText','paragraphBorder','paragraphBorderDialog','characterBorder','characterScale','twoLines',
+  'fitText','mergeCharacters','verticalMix','textDirection','textDirectionDialog','indent','paragraphSpacing','newQuickStyle',
+]);
+
+/**
+ * @brief 根据保护选项拦截指定的格式或设计操作。
+ * @param {string} action 需要执行的命令。
+ * @param {string} [value] 命令的选项。
+ * @returns {boolean} 当前文档是否限制该命令。
+ */
+function wordStyleCommandRestricted(action,value) {
+  /// 样式、主题和样式集使用各自的开关，普通内容编辑保持可用。
+  const protection=styleProtection();
+  if (!protection) return false;
+  const designKey=action==='designPreset'?String(value).split(',')[0]:null;
+  if (protection.lockTheme&&(designKey?.startsWith('theme')||['browseTheme','resetTheme','customThemeColors','customThemeFonts'].includes(action))) return true;
+  if (protection.lockStyleSet&&(designKey==='wordStyleSet'||action==='resetStyleSet')) return true;
+  return protection.stylesOnly&&(directWordFormatting.has(action)||(action==='customColor'&&directWordFormatting.has(value)));
+}
+
+/**
+ * @brief 根据文档格式保护决定是否粘贴原有格式。
+ * @param {string} [action] 剪贴板按钮提交的粘贴方式。
+ * @returns {boolean} 粘贴内容是否应去掉源格式。
+ */
+function useWordPlainPaste(action='paste') {
+  /// 直接格式受限时也检测显式的保留源格式命令。
+  const protection=styleProtection();
+  return (action==='paste'&&state.prefs.pastePlain)||Boolean(protection?.stylesOnly&&!protection.allowAutoFormat);
+}
+
+/**
+ * @brief 从设计或样式窗格进入管理样式，并提交同一轮设置。
+ * @param {string} initial 首次显示的管理页签。
+ * @returns {Promise<void>} 设置应用到当前文档后的结果。
+ */
+async function manageWordStyles(initial) {
+  /// 保存样式部件和当前文档的标识，避免向其他窗口提交草稿。
+  const current=state.document;
+  if (!isEditable()) return;
+  const {layout,nativeStyles,nativeTheme}=current;
+  const [,after,line,before]=wordDesignSpacing(layout)||['默认',8,1.16,0];
+  const values=await wordDialogs.showWordStyleDefaults(layout,[before||0,after,line],state.installedFonts||[],{
+    source:nativeStyles,usedStyles:wordUsedStyles(editor.state.doc),initial,
+    exportStyles:styleManagement=>fileTask(async()=>{
+      /// 打包独立样式模板，文件对话框用本机路径保存草稿。
+      const template=makeDocument(current.title,[paragraph()],{...layout,styleManagement});
+      const bytes=writeStyleSetFile(writeDocx({...template,nativeStyles,nativeTheme}));
+      if (await desktop.saveDesignFile('styleSet',current.title,bytes)) notify('已保存样式集。');
+    }),
+  });
+  if (!values||current!==state.document||!isEditable()) return;
+  const patch={};
+  if (values.defaultsChanged) Object.assign(patch,{paragraphSpacing:'custom',customSpacing:values.spacing,defaultTextFormat:values.text});
+  if (values.styleManagement) patch.styleManagement=values.styleManagement;
+  if (!Object.keys(patch).length) return;
+  /// 全部页签组成一项可撤消的排版操作，模板选项另存新文档的初始值。
+  setLayout({...patch,applyTo:'document'});
+  if (values.scope==='template') {
+    state.defaultLayout={...state.defaultLayout,...patch};
+    persistPreferences();
+  }
+  updatePane();
+}
+
 const commands = {
   /**
    * @brief 应用文档级设计图库方案并同步功能区。
@@ -1977,21 +2070,10 @@ const commands = {
     const bytes=writeStyleSetFile(writeDocx({...template,nativeStyles:current.nativeStyles,nativeTheme:current.nativeTheme}));
     if (await desktop.saveDesignFile('styleSet',current.title,bytes)) notify('已保存样式集。');
   }),
-  /** @brief 编辑整份文档默认的段前距、段后距和行距。 */
-  customDocumentSpacing:async()=>{
-    /// 预填当前方案的值，并以同一文档为应用目标。
-    const current=state.document;
-    const [,after,line,before]=wordDesignSpacing(current.layout)||['默认',8,1.16,0];
-    const values=await wordDialogs.showWordStyleDefaults(current.layout,[before||0,after,line],state.installedFonts||[]);
-    if (!values||current!==state.document||!isEditable()) return;
-    /// 正文与段距以一个设计事务应用，模板范围将相同设置保存为新文档默认值。
-    const patch={paragraphSpacing:'custom',customSpacing:values.spacing,defaultTextFormat:values.text};
-    setLayout({...patch,applyTo:'document'});
-    if (values.scope==='template') {
-      state.defaultLayout={...state.defaultLayout,...patch};
-      persistPreferences();
-    }
-  },
+  /** @brief 设计菜单打开管理样式的文档默认值页签。 */
+  customDocumentSpacing:()=>manageWordStyles('styleDefaults'),
+  /** @brief 样式窗格打开管理样式的编辑页签。 */
+  manageStyles:()=>manageWordStyles('styleEdit'),
   ...editorActions,
   customColor:async key=>{
     if (!['tableShade','pictureBorder'].includes(key)) return editorActions.customColor(key);
@@ -2153,7 +2235,7 @@ const commands = {
   redo: () => { if (isEditable()) editor.chain().focus().redo().run(); },
   clipboard:async action=>{
     if (action!=='copy'&&!isEditable()) return;
-    if (action==='paste'&&state.prefs.pastePlain) return commands.pasteText();
+    if (['paste','pasteSource'].includes(action)&&useWordPlainPaste(action)) return commands.pasteText();
     editor.commands.focus();
     await desktop.clipboard(action==='pasteSource'?'paste':action);
   },
@@ -2253,7 +2335,9 @@ const commands = {
   /** @brief 从当前文档的样式列表选择要应用的样式。 */
   applyStyles: async () => {
     /// 应用对话框与样式图库使用同一份文档样式。
-    const styles=quickStyleChoices(state.document.nativeStyles,true).map(({key,label})=>[key,label]);
+    const {nativeStyles,layout}=state.document;
+    const styles=(layout.styleManagement?wordStyleChoices(nativeStyles,layout.styleManagement,editor.state.doc,true):quickStyleChoices(nativeStyles,true))
+      .filter(style=>!style.blocked).map(({key,label})=>[key,label]);
     const value=await prompt('应用样式','样式名(N):',activeQuickStyle(editor),{options:styles});
     if (value) commands.style(value);
   },
@@ -2265,6 +2349,12 @@ const commands = {
 };
 
 async function dispatch(action,arg,target) {
+  /// 编辑命令和快捷方式经由同一检查，直接格式受限时保持当前选区。
+  if (wordStyleCommandRestricted(action,arg)) {
+    notify('此文档的格式设置受样式限制。');
+    if (editor && !workspace.hidden && popup.hidden) syncRibbon();
+    return;
+  }
   try { await commands[action]?.(arg,target); } catch (error) { report(error); }
   if (action!=='tab' && action!=='collapseRibbon' && editor && !workspace.hidden && popup.hidden) syncRibbon();
 }
@@ -2533,7 +2623,7 @@ document.addEventListener('keydown',event => {
     /// 改写与 Insert 粘贴分别处理，后者启用时优先。
     stop(); setPreference('overtype',!state.prefs.overtype); return;
   }
-  if (mod&&!event.shiftKey&&!event.altKey&&key==='v'&&inText&&state.prefs.pastePlain) {
+  if (mod&&!event.shiftKey&&!event.altKey&&key==='v'&&inText&&useWordPlainPaste()) {
     stop(); void dispatch('pasteText'); return;
   }
   if (mod&&!event.shiftKey&&!event.altKey && inText && alignment[key]) { stop(); void dispatch('align',alignment[key]); return; }

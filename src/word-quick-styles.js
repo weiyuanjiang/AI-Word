@@ -92,7 +92,8 @@ export function quickStyleDefinition(key,source) {
  */
 export function activeQuickStyle(editor) {
   /// 字符样式优先高亮，未设置时显示段落所用的样式。
-  const character=styleKeys.get(editor?.getAttributes('textStyle').wordRunStyleId);
+  const characterId=editor?.getAttributes('textStyle').wordRunStyleId;
+  const character=styleKeys.get(characterId)||characterId;
   const heading=editor?.getAttributes('heading').level;
   const paragraph=editor?.getAttributes('paragraph')||{};
   return character || (heading?`h${heading}`:null) || paragraph.paragraphStyle ||

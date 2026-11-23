@@ -171,10 +171,11 @@ export function menuContent(name,state,layout=state.document.layout,selection={}
   if (name === 'insertTable') return tableGrid(selection);
   if (name==='styles') {
     /// 样式菜单按文档样式顺序显示预览，底部指令处理创建、清除和应用操作。
-    const tiles=quickStyleChoices(state.document.nativeStyles).map(style=>
-      quickStyleTile(style,selection.activeQuickStyle,!selection.canEdit));
+    const tiles=(selection.ribbonStyles||quickStyleChoices(state.document.nativeStyles)).map(style=>
+      quickStyleTile(style,selection.activeQuickStyle,!selection.canEdit||style.blocked));
     const commands=[entry('创建样式(S)','newQuickStyle',null,'Type'),
-      entry('清除格式(C)','clearFormat',null,'Eraser'),entry('应用样式(A)…','applyStyles',null,'Type')]
+      entry('清除格式(C)','clearFormat',null,'Eraser'),entry('应用样式(A)…','applyStyles',null,'Type'),
+      entry('管理样式(M)…','manageStyles',null,'Settings')]
       .map(command=>({...command,disabled:!selection.canEdit}));
     return `<div class="word-quick-style-grid">${tiles.join('')}</div><div class="word-quick-style-commands">${menuItems(commands)}</div>`;
   }
