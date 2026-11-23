@@ -412,6 +412,8 @@ body.dark .ribbon[data-ribbon-tab='layout'] .r-group { border-right-color: var(-
 .r-layout-arrange { width: 332px; padding-inline: 6px 4px; }
 :is(.r-layout-page,.r-layout-genko,.r-layout-arrange) .group-content { gap:0; }
 .r-layout-page .r-tool.large { min-width: 50px; width: 50px; padding-inline: 0; }
+/** @brief 页面设置各命令的标题保持在同一行。 */
+.r-layout-page .r-tool.large .tool-label { white-space:nowrap; }
 .r-layout-page .r-tool[data-menu='writingDirection'] { min-width: 54px; width: 54px; }
 .r-layout-page .r-tool[data-menu='margins'] { min-width:42px; width:42px; }
 .r-layout-page .r-tool[data-menu='orientation'] { min-width:56px; width:56px; }
