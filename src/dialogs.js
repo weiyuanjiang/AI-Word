@@ -6,6 +6,8 @@ import { borderCss, characterGrid, lineGrid } from './page-appearance.js';
 import { chineseFontSizes, ribbonFontSizes } from './font-picker.js';
 import { cssUnderlineStyle, underlineChoices, wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import './office-dialogs.css';
+/** @brief 本机设置和配置导入消息使用发布包名称。 */
+import { productName } from '../package.json';
 import {trustShield} from './word-trust-ui.js';
 import { wordDesignFonts, wordDesignPalette, wordDesignSpacing } from './word-design.js';
 import { wordFontCssRules } from './word-font-properties.js';
@@ -1616,7 +1618,7 @@ export async function showOptions(state,initialPage,chooseFolder,openTrustCenter
           ['feature','在屏幕提示中显示功能说明'],['label','不在屏幕提示中显示功能说明'],['none','不显示屏幕提示'],
         ]})) +
       optionsSection('对 Microsoft Office 进行个性化设置', field('用户名(U)', 'author', prefs.author || '作者') +
-        field('缩写(I)','authorInitials',prefs.authorInitials||'')+field('Office 主题(T)', 'theme', prefs.theme, { options: userThemes })) +
+        field('缩写(I)','authorInitials',prefs.authorInitials||'')+field('应用主题(T)', 'theme', prefs.theme, { options: userThemes })) +
       optionsSection('启动选项', checkbox('此应用程序启动时显示开始屏幕', 'startScreen', prefs.startScreen !== false)),
     '显示': () =>
       optionsSection('页面显示选项',checkbox('在页面视图中显示页面间空白(W)','pageWhiteSpace',prefs.pageWhiteSpace!==false)+
@@ -1699,7 +1701,8 @@ export async function showOptions(state,initialPage,chooseFolder,openTrustCenter
       else prefs[input.name] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? Number(input.value) : input.value;
     }
   }
-  const result = await dialog('Word 选项', `<div class="dialog-split"><nav class="option-list" aria-label="Word 选项类别">${names.map((name,index) =>
+  /// 设置对话框及其辅助技术名称均使用当前产品名称。
+  const result = await dialog(`${productName} 选项`, `<div class="dialog-split"><nav class="option-list" aria-label="${h(productName)} 选项类别">${names.map((name,index) =>
     `${['自定义功能区'].includes(name) ? '<div class="options-divider"></div>' : ''}<button type="button" data-option="${index}">${name}</button>`).join('')}</nav><div class="option-body"></div></div>`, {
     className: 'office-native-dialog options-dialog',
     setup(root) {
@@ -1820,7 +1823,8 @@ export async function showOptions(state,initialPage,chooseFolder,openTrustCenter
           /// 文件只包含此应用的本地界面设置，读取后先校对字段再应用。
           if(file.size>65536) throw new Error('配置文件过大。');
           const config=JSON.parse(await file.text());
-          if(config.version!==1||!config.preferences||!input.isConnected) throw new Error('请选择 Word Electron 导出的界面配置。');
+          /// 配置格式保持原有版本，提示使用当前产品名称。
+          if(config.version!==1||!config.preferences||!input.isConnected) throw new Error(`请选择 ${productName} 导出的界面配置。`);
           const next=wordUiPreferences(config.preferences,customizableTabs.map(([key])=>key),quickChoices.map(([key])=>key));
           Object.assign(prefs,next);
           for(const key of Object.keys(tabVisibility)) tabVisibility[key]=!next.hiddenRibbonTabs.includes(key);

@@ -1,6 +1,8 @@
 /** @file word-model-package.js
  *  @brief 读取和保存 Microsoft Word 原生的 DrawingML 三维模型与备用预览。
  */
+/** @brief 三维预览的生成器信息随应用版本更新。 */
+import { productName, version } from '../package.json';
 import {R,attr,child,children,esc,float} from './word-xml.js';
 import {objectSize,objectTransform,wrapDrawing} from './word-objects.js';
 import {normalizeModelAppearance,normalizeModelBounds,normalizeModelView,wordModelLimit} from './word-model-3d.js';
@@ -176,8 +178,8 @@ export function writeWordModel3D(attrs,id,writer) {
   const lights='<am3d:ambientLight><am3d:clr><a:scrgbClr r="55000" g="55000" b="55000"/></am3d:clr><am3d:illuminance n="550000" d="1000000"/></am3d:ambientLight>'+
     '<am3d:ptLight rad="0"><am3d:clr><a:scrgbClr r="100000" g="84000" b="68000"/></am3d:clr><am3d:intensity n="11000000" d="1000000"/><am3d:pos x="-24000000" y="68000000" z="49000000"/></am3d:ptLight>'+
     '<am3d:ptLight rad="0"><am3d:clr><a:scrgbClr r="68000" g="81000" b="100000"/></am3d:clr><am3d:intensity n="6200000" d="1000000"/><am3d:pos x="37000000" y="24000000" z="47000000"/></am3d:ptLight>';
-  /// 固定灯光参数保证文件在两端打开时都有可辨认的模型表面。
-  const raster=imageId?`<am3d:raster rName="Word Electron" rVer="0.6"><am3d:blip r:embed="${imageId}"/></am3d:raster>`:'';
+  /// 为备用预览记录生成器名称和主、次版本，保留三维绘图属性的格式。
+  const raster=imageId?`<am3d:raster rName="${esc(productName)}" rVer="${esc(version.split('.').slice(0,2).join('.'))}"><am3d:blip r:embed="${imageId}"/></am3d:raster>`:'';
   /// 单独保留自动调整开关，其他摄影机属性都位于标准 DrawingML 元素中。
   const viewSettings=attrs.modelView?.fit===false?`<am3d:extLst><a:ext uri="${modelSettingsExt}"><we:view xmlns:we="${modelSettingsNamespace}" fit="0"/></a:ext></am3d:extLst>`:'';
   const graphic=`<a:graphic xmlns:a="${drawingNamespace}"><a:graphicData uri="${modelNamespace}">

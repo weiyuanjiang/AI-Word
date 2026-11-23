@@ -1,4 +1,6 @@
 import { Selection } from '@tiptap/pm/state';
+/** @brief 本机宏命令的确认窗口使用当前编辑器名称。 */
+import { productName } from '../package.json';
 import { Mapping, Step } from '@tiptap/pm/transform';
 import { checkbox, dialog, field } from './dialogs.js';
 import { escapeHtml as h } from './model.js';
@@ -232,7 +234,8 @@ export function createMacroTools({ state, currentEditor, isEditable, desktop, no
       if (values) remember(await desktop.storeMacro({ ...selected,...values }));
     }
     if (result.operation==='delete') {
-      const response=await dialog('Microsoft Word',`<p>是否删除宏“${h(selected.name)}”？</p>`,{accept:'删除'});
+      /// 本机宏删除确认由应用自身呈现。
+      const response=await dialog(productName,`<p>是否删除宏“${h(selected.name)}”？</p>`,{accept:'删除'});
       if (response) remember(await desktop.removeMacro(selected.id));
     }
   }

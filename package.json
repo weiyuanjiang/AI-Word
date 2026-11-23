@@ -1,9 +1,9 @@
 {
-  "name": "word-electron",
-  "productName": "Word Electron",
-  "version": "0.6.2",
-  "description": "Electron word processor with a Chinese Word-style interface",
-  "author": "Word Electron",
+  "name": "ai-word",
+  "productName": "AI-Word",
+  "version": "0.6.3",
+  "description": "AI-Word 本地文档编辑器",
+  "author": "AI-Word",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
@@ -25,11 +25,11 @@
       "!node_modules/**/*"
     ],
     "win": {
-      "icon": "public/word.ico",
+      "icon": "public/ai-word.ico",
       "signExecutable": false,
       "target": "portable"
     },
-    "artifactName": "Word-Electron-${version}-${arch}.${ext}"
+    "artifactName": "AI-Word-${version}-${arch}.${ext}"
   },
   "dependencies": {
     "@tiptap/core": "3.35.0",

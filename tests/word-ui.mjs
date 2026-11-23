@@ -51,8 +51,22 @@ try {
   /// 检查启动页导航图标和空白文档的默认外观。
   await page.locator('[data-action="new"][data-arg="0"]').first().waitFor();
   assert.equal(await page.locator('.backstage-nav [data-arg="home"] svg').count(), 1);
+  /// 检查两个进程使用相同的产品名称，并确保测试目录与会话隔离。
+  assert.equal(await page.title(), 'AI-Word');
+  assert.equal(await application.evaluate(({app})=>app.getName()), 'AI-Word');
+  assert.equal(await application.evaluate(({app})=>app.getPath('userData')), dataDirectory);
+  /// 从帐户页打开关于窗口并等待实际加载的产品 Logo。
+  await page.locator('.backstage-nav [data-arg="account"]').click();
+  await page.getByRole('button',{name:'关于 AI-Word',exact:true}).click();
+  const about = page.getByRole('dialog',{name:'关于 AI-Word',exact:true});
+  await about.waitFor();
+  await page.waitForFunction(()=>document.querySelector('#dialog img[src="./ai-word-logo.png"]')?.naturalWidth>0);
+  await about.getByRole('button',{name:'关闭',exact:true}).last().click();
+  /// 返回启动页并验证新文档的任务栏标题带有产品名。
+  await page.locator('.backstage-nav [data-arg="home"]').click();
   await page.locator('[data-action="new"][data-arg="0"]').first().click();
   await page.locator('.document').waitFor();
+  assert.match(await page.title(), / - AI-Word$/);
   assert.equal(await page.locator('#navigation').isHidden(), true);
   assert.equal(await page.locator('#zoom').inputValue(), '100');
   assert.equal(await page.locator('[data-change="fontSize"]').inputValue(), '11');
@@ -148,6 +162,8 @@ try {
   assert.match(await documentPart('word/document.xml'), /<w:u w:val="double"\/>/);
   assert.match(await documentPart('word/numbering.xml'), /<w:lvlText w:val="■"\/>/);
   assert.match(await documentPart('word/styles.xml'), /<w:sz w:val="22"\/>/);
+  /// 对外保存的文档包以当前产品名称标记其生成器。
+  assert.match(await documentPart('docProps/app.xml'), /<Application>AI-Word<\/Application>/);
 
   /// 切换为大写字母编号并验证再次保存的编号格式。
   await page.locator('[data-menu="numberingStyles"]').click();
@@ -162,6 +178,17 @@ try {
   await page.locator('[data-action="openRecent"]').first().click();
   await page.locator('.document ol[type="A"]').waitFor();
   assert.equal(await page.locator('.document u[data-word-underline="double"]').count(), 1);
+  /// 当前名称生成的文档重新打开后继续绑定原保存路径。
+  assert.equal(await page.locator('#doc-title-text').textContent(), 'format-check.docx');
+  /// 用旧生成器名称构造同格式样本，验证升级后也可直接保存到原文件。
+  await page.locator('[data-action="tab"][data-arg="file"]').click();
+  await page.locator('[data-action="closeDocument"]').click();
+  const legacyParts = unzipSync(new Uint8Array(await readFile(documentPath)));
+  legacyParts['docProps/app.xml'] = strToU8(strFromU8(legacyParts['docProps/app.xml']).replace('<Application>AI-Word</Application>', '<Application>Word Electron</Application>'));
+  await writeFile(documentPath,zipSync(legacyParts));
+  await page.locator('[data-action="openRecent"]').first().click();
+  await page.locator('.document ol[type="A"]').waitFor();
+  assert.equal(await page.locator('#doc-title-text').textContent(), 'format-check.docx');
   /// 为新文档启用跳过 Backstage 后，Ctrl+S 直接打开默认格式的保存对话框。
   await page.locator('[data-action="tab"][data-arg="file"]').click();
   await page.locator('[data-action="closeDocument"]').click();

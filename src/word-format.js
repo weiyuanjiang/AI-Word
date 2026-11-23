@@ -1,4 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+/** @brief DOCX 应用属性记录文档生成时使用的产品名称。 */
+import { productName } from '../package.json';
 import { colorIsValid, dimensions, effectiveMargins, makeDocument, normalizeLayout, paragraph, textNode } from './model.js';
 import { decodedField, fieldName, foldFields, inlineText, isSupportedField, isWordReferenceMark, mergeFieldName, mergedCharacterText } from './word-fields.js';
 import { collectTocResult, markTocTabs, tocFieldEnd, tocFieldStart, wordDirectoryInstruction, wordDirectorySettings } from './word-toc.js';
@@ -776,7 +778,8 @@ export function readDocx(bytes, title) {
   const layout=normalizeLayout({ ...sections.at(-1), watermark:metadata.watermark, theme:metadata.theme||(customTheme?'custom':'office'), wordStyleSet,
     themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,drawingGrid,defaultTextFormat,gridDefaultSpacing,styleManagement,noteSettings,
     editRestriction:pageSettings.editRestriction });
-  const own = child(read('docProps/app.xml'), 'Application')?.textContent === 'Word Electron';
+  /// 识别两个发布名称生成的文档，以保留原路径上的保存流程。
+  const own = [productName, 'Word Electron'].includes(child(read('docProps/app.xml'), 'Application')?.textContent);
   const vba = readVbaPackage({ parts, read, documentPart, relationships, readRelationships, relationshipPart, normalizeTarget });
   const nativeStyles = styleRoot ? new XMLSerializer().serializeToString(styleRoot) : null;
   const nativeTheme=themeRoot?new XMLSerializer().serializeToString(themeRoot):null;
@@ -1326,7 +1329,8 @@ export function writeDocx(document, content = document.content, format = documen
       'application/vnd.openxmlformats-officedocument.customXmlProperties+xml');
   }
   outputRelationships('word/document.xml', mainScope);
-  xml('docProps/app.xml', '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Word Electron</Application></Properties>', 'application/vnd.openxmlformats-officedocument.extended-properties+xml');
+  /// 标注生成文档的产品名称，重新打开时可识别本应用保存的文档。
+  xml('docProps/app.xml', `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>${esc(productName)}</Application></Properties>`, 'application/vnd.openxmlformats-officedocument.extended-properties+xml');
   /// 核心文档属性在匿名保存时保留标题并省略创建人。
   xml('docProps/core.xml', `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${esc(document.title)}</dc:title>${removePersonalInfo?'':'<dc:creator>作者</dc:creator>'}</cp:coreProperties>`, 'application/vnd.openxmlformats-package.core-properties+xml');
   /// 将设计图库的选中项与已有布局数据写入同一个自定义属性。

@@ -134,7 +134,8 @@ try {
   await page.locator('[data-chart-family="scatter"]').click();
   await page.locator('[data-chart-subtype="scatter-smoothMarker"]').click();
   await accept();
-  await page.getByRole('dialog',{name:'Microsoft Word 中的图表'}).waitFor();
+  /// 等待当前应用的图表数据窗口打开。
+  await page.getByRole('dialog',{name:'AI-Word 中的图表'}).waitFor();
   await page.locator('.word-chart-sheet input[aria-label="B2"]').fill('12.5');
   await page.locator('#dialog [name="title"]').fill('月度变化');
   await accept();

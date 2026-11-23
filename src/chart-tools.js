@@ -3,6 +3,8 @@
  * @brief 实现插入图表图库和图表数据、类型及显示命令。
  */
 import { NodeSelection } from '@tiptap/pm/state';
+/** @brief 图表数据窗口使用当前编辑器名称。 */
+import { productName } from '../package.json';
 import { chartCategories, chartLimits, chartPalettes, chartStyles, chartSubtypes, comboPlotTypes, defaultChartSubtype, normalizeChartModel, numericChartCategories, sampleChartModel } from './chart-model.js';
 import { chartPreviewImage } from './chart-preview.js';
 import { chartCategoryIcon, chartElementIcon, chartTypeIcon } from './chart-icons.js';
@@ -463,7 +465,8 @@ async function showChartData(model,onMapChange) {
     showMapDataWindow(dataBody,options.setup);
     return null;
   }
-  const result=await dialog('Microsoft Word 中的图表',dataBody,options);
+  /// 在本应用的图表数据对话框中提交工作表修改。
+  const result=await dialog(`${productName} 中的图表`,dataBody,options);
   if (!result) return null;
   /// 将确认的表格转换回统一图表模型，空白数值继续保持为空。
   return normalizeChartModel({...model,...chartData(),title:result.title,showLegend:Boolean(result.showLegend)});
@@ -487,8 +490,10 @@ function showMapDataWindow(body,setup) {
   const sheet=document.createElement('section');
   sheet.className='word-map-data-window';
   sheet.setAttribute('role','dialog');
-  sheet.setAttribute('aria-label','Microsoft Word 中的图表');
-  sheet.innerHTML=`<header><span>Microsoft Word 中的图表 -</span><button type="button" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" fill="none" stroke="currentColor"/></svg></button></header>
+  /// 浮动工作表的可见标题与辅助技术名称描述同一个图表窗口。
+  const windowTitle=`${productName} 中的图表`;
+  sheet.setAttribute('aria-label',windowTitle);
+  sheet.innerHTML=`<header><span>${h(windowTitle)} -</span><button type="button" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" fill="none" stroke="currentColor"/></svg></button></header>
     <div class="word-map-workbook">${body}</div>`;
   document.body.appendChild(sheet);
   mapDataWindow=sheet;

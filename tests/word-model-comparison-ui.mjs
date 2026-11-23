@@ -87,7 +87,8 @@ async function comparisonFixture(next) {
     '_rels/.rels':strToU8(`<Relationships xmlns="${packageRels}"><Relationship Id="rId1" Type="${relationships}/officeDocument" Target="word/document.xml"/></Relationships>`),
     'word/document.xml':strToU8(`<w:document xmlns:w="${word}" xmlns:r="${relationships}" xmlns:wp="${wp}" xmlns:a="${a}" xmlns:pic="${pic}"><w:body>${body}<w:sectPr/></w:body></w:document>`),
     'word/_rels/document.xml.rels':strToU8(`<Relationships xmlns="${packageRels}"><Relationship Id="rId1" Type="${relationships}/image" Target="media/photo.png"/></Relationships>`),
-    'word/media/photo.png':await readFile(next?'public/word-mark-32.png':'public/word-mark-16.png'),
+    /// 使用不同像素尺寸的产品图标构造可比较的两张图片。
+    'word/media/photo.png':await readFile(next?'public/ai-word-icon-32.png':'public/ai-word-icon-16.png'),
   });
 }
 
@@ -330,7 +331,8 @@ try {
   await category('format').first().getByRole('button',{name:'接受',exact:true}).click();
   assert.equal(await result.locator('#editor table').count(),1);
   assert.match(await result.locator('#editor table').textContent(),/新增列/);
-  assert.equal(await result.locator('#editor [data-word-object="image"] .word-object-content > img').getAttribute('src'),`data:image/png;base64,${(await readFile('public/word-mark-16.png')).toString('base64')}`);
+  /// 恢复后的图片保持原始版本的字节内容。
+  assert.equal(await result.locator('#editor [data-word-object="image"] .word-object-content > img').getAttribute('src'),`data:image/png;base64,${(await readFile('public/ai-word-icon-16.png')).toString('base64')}`);
   assert.equal(await result.locator('#editor em').first().textContent(),'格式测试保留文字');
 
   /// 重开比较文档后，各类修订、原始样式和成对结构仍可独立审阅。

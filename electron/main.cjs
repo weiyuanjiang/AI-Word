@@ -1,10 +1,12 @@
 const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, protocol, screen, shell } = require('electron');
-const { constants: fileConstants } = require('node:fs');
+const { constants: fileConstants, mkdirSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { execFile, spawn } = require('node:child_process');
+/** @brief 应用窗口使用发布包中的产品名称。 */
+const { productName } = require('../package.json');
 const { makeNativeSmartArt } = require('./smart-art-native.cjs');
 const { openInstalledWord, readWordZone, strongestWordZone, wordZoneId, wordZoneFromId, writeWordZone } = require('./word-vba.cjs');
 const { readWordLayout } = require('./word-layout.cjs');
@@ -46,8 +48,16 @@ let focusedWindow;
 let pairedWindows;
 let installedFontList;
 
-app.setName('Word Electron');
+/** @brief 更新产品名称，原有的任务栏标识与本地数据目录继续承载用户数据。 */
+app.setName(productName);
 app.setAppUserModelId('local.word.electron');
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  /// 保留已有设置、最近文档、恢复文件和 Chromium 存储，显式指定的数据目录由 Electron 使用。
+  const userData = path.join(app.getPath('appData'), 'Word Electron');
+  mkdirSync(userData, { recursive: true });
+  app.setPath('userData', userData);
+  app.setPath('sessionData', userData);
+}
 app.once('will-quit',()=>nativeSmartArt.stop());
 protocol.registerSchemesAsPrivileged([{ scheme: 'wordapp', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 
@@ -102,7 +112,8 @@ function windowDetails(context) {
   const group = context.group;
   const members = [...(group?.views || [])];
   const position = members.indexOf(context) + 1;
-  const title = group?.document.title || 'Word';
+  /// 未关联文档的窗口使用产品名称作为系统标题。
+  const title = group?.document.title || productName;
   return { id: context.id, title: members.length > 1 ? `${title}:${position}` : title, document: Boolean(group), viewCount: members.length };
 }
 
@@ -485,8 +496,8 @@ function registerHandlers() {
   handle('app:export-ui-preferences',async(context,value)=>{
     if (typeof value!=='string'||Buffer.byteLength(value)>65536) throw new Error('功能区配置超出导出范围。');
     /// 使用系统保存对话框和既有的原子写入流程。
-    const result=await dialog.showSaveDialog(context.window,{title:'导出功能区配置',defaultPath:'Word 功能区.json',
-      filters:[{name:'Word Electron 界面设置',extensions:['json']}]});
+    const result=await dialog.showSaveDialog(context.window,{title:'导出功能区配置',defaultPath:`${productName} 功能区.json`,
+      filters:[{name:`${productName} 界面设置`,extensions:['json']}]});
     if(result.canceled) return false;
     const filename=/\.json$/i.test(result.filePath)?result.filePath:result.filePath+'.json';
     await atomicWrite(filename,Buffer.from(value,'utf8'));
@@ -745,7 +756,8 @@ function registerHandlers() {
     return true;
   });
   handle('document:confirm', async (context,name) => {
-    const { response } = await dialog.showMessageBox(context.window, { type: 'warning', title: 'Microsoft Word',
+    /// 本应用负责文档关闭确认，系统对话框显示本应用名称。
+    const { response } = await dialog.showMessageBox(context.window, { type: 'warning', title: productName,
       message: `是否保存对“${name}”的更改？`, buttons: ['保存', '不保存', '取消'], defaultId: 0, cancelId: 2, noLink: true });
     return ['save', 'discard', 'cancel'][response];
   });
@@ -858,8 +870,9 @@ function registerHandlers() {
 }
 
 function createWindow(startup = null, pendingFile) {
+  /// 标题栏与任务栏使用发布包内的多分辨率图标。
   const window = new BrowserWindow({ width:1086,height:625,minWidth:510,minHeight:365,show:false,
-    title: 'Word', icon:path.join(__dirname,'../dist/word.ico'), backgroundColor: '#e5e5e5', titleBarStyle: 'hidden',
+    title: productName, icon:path.join(assetRoot,'ai-word.ico'), backgroundColor: '#e5e5e5', titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#e5e5e5', symbolColor: '#202020', height: 47 },
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

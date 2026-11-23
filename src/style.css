@@ -30,7 +30,8 @@ input[type='checkbox'], input[type='radio'], input[type='range'] { accent-color:
 input, textarea, select { min-width: 0; }
 .icon { width: 16px; height: 16px; display: inline-block; flex: 0 0 auto; vertical-align: middle; }
 svg.chevron { width: 9px; height: 9px; margin-left: 2px; }
-.word-icon { flex: 0 0 16px; width: 16px; height: 16px; background: center/contain no-repeat image-set(url('../public/word-mark-16.png') 1x, url('../public/word-mark-32.png') 2x); }
+/** @brief 为标题栏分别提供标准与高 DPI 图标，保留 16 CSS 像素的布局。 */
+.word-icon { flex: 0 0 16px; width: 16px; height: 16px; background: center/contain no-repeat image-set(url('/ai-word-icon-16.png') 1x, url('/ai-word-icon-32.png') 2x); }
 
 .titlebar {
   height:47px; display:flex; align-items:center; gap:13px; padding:0 146px 0 15px;

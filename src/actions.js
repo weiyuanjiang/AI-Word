@@ -1,5 +1,6 @@
 import { applyRevisions, getHeadings } from './editor.js';
-import { version } from '../package.json';
+/** @brief 关于页面直接读取构建所用的产品名称及版本。 */
+import { productName, version } from '../package.json';
 import { checkbox, choice, dialog, field, prompt, showFontDialog, showHyphenationDialog, showPageBorderDialog, showPageSetupDialog,
   showParagraphDialog, showSectionTextDirectionDialog } from './dialogs.js';
 import { columnPreset, showColumnsDialog } from './column-dialog.js';
@@ -1531,7 +1532,8 @@ export function createActions(app) {
     }
     for (const [id,{record,rule}] of requests) {
       /// “只提示一次”共享回答，其余问询按照实际收件人分别保存。
-      const response=await prompt(rule.once?'Microsoft Word':`Microsoft Word · 记录 ${record+1}`,
+      /// 本机邮件合并的输入框显示当前应用和对应记录。
+      const response=await prompt(rule.once?productName:`${productName} · 记录 ${record+1}`,
         rule.question||'输入合并内容',rule.fallback);
       if (response===null||ed()!==editor||state.merge.records!==records) return;
       answers.set(id,response);
@@ -1822,7 +1824,8 @@ export function createActions(app) {
     /** @brief 确认后将当前设计方案保存为新文档的默认设置。 */
     defaultStyle:async()=>{
       /// 默认设计只在用户确认后持久化。
-      if (!await dialog('Microsoft Word','<p>将当前主题和文档格式设置为所有新文档的默认设置。</p>',{className:'office-native-dialog'})) return;
+      /// 在当前应用内确认是否更新新文档的默认主题和格式。
+      if (!await dialog(productName,'<p>将当前主题和文档格式设置为所有新文档的默认设置。</p>',{className:'office-native-dialog'})) return;
       state.defaultLayout={...state.document.layout,header:'',footer:'',watermark:'',pageNumber:''};
       app.persistPreferences();
       notify('当前版式已设为新文档的默认值。');
@@ -2038,7 +2041,8 @@ export function createActions(app) {
       /// 删除操作作用于仍在活动中的同一文档。
       if (!app.isEditable()) return;
       const editor=ed(),owner=state.document;
-      const result=await dialog('Microsoft Word','<p>删除文档中的所有墨迹。</p>',{className:'office-native-dialog'});
+      /// 当前应用显示墨迹清理的确认窗口。
+      const result=await dialog(productName,'<p>删除文档中的所有墨迹。</p>',{className:'office-native-dialog'});
       if (!result||owner!==state.document||editor!==ed()||!app.isEditable()) return;
       const layers=[];
       editor.state.doc.descendants((node,pos)=>{
@@ -2111,7 +2115,8 @@ export function createActions(app) {
       utterance.lang=voice.lang;
       speechSynthesis.speak(utterance);
     },
-    help:()=>state.open?app.openPane('help'):dialog('Word 帮助',shortcutTable(),{accept:null,cancel:'关闭'}),
-    about:()=>dialog('关于 Word',`<p><strong>Word Electron</strong></p><p>版本 ${version}</p><p>支持 Word 文档（DOCX）、本机编辑和 PDF 输出。</p>`,{accept:null,cancel:'关闭'}),
+    /** @brief 启动页的帮助窗口和关于窗口显示当前产品名称。 */
+    help:()=>state.open?app.openPane('help'):dialog(`${productName} 帮助`,shortcutTable(),{accept:null,cancel:'关闭'}),
+    about:()=>dialog(`关于 ${productName}`,`<img src="./ai-word-logo.png" width="64" height="64" alt=""><p><strong>${h(productName)}</strong></p><p>版本 ${h(version)}</p><p>支持 Word 文档（DOCX）、本机编辑和 PDF 输出。</p>`,{accept:null,cancel:'关闭'}),
   };
 }

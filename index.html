@@ -4,13 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
-  <title>Word</title>
-  <link rel="icon" href="./word.ico">
+  <!-- @brief 首次绘制和浏览器入口使用 AI-Word 的产品名称与图标。 -->
+  <title>AI-Word</title>
+  <link rel="icon" href="./ai-word.ico">
 </head>
 <body>
   <div id="app">
     <header class="titlebar" id="titlebar">
-      <span class="word-icon" role="img" aria-label="Word"></span>
+      <!-- @brief 标题栏的产品图标提供可读的辅助技术名称。 -->
+      <span class="word-icon" role="img" aria-label="AI-Word"></span>
       <div id="quick-access" class="quick-access">
         <!-- @brief 快速访问工具栏的命令支持独立显示、排序与移动。 -->
         <button class="autosave" id="quick-autosave" data-action="autosave" aria-pressed="false"><span>自动保存</span><span class="switch">关</span></button>
@@ -33,9 +35,9 @@
       </div>
       <!-- @brief 已保存的标题打开文件名称与本地位置，空白文档显示普通标题。 -->
       <button class="doc-title" id="doc-title" data-menu="documentTitle" aria-haspopup="dialog">
-        <span id="doc-title-text">Word</span><span id="doc-title-state" hidden></span><span id="doc-title-arrow" hidden><i data-icon="ChevronDown" class="chevron"></i></span>
+        <span id="doc-title-text">AI-Word</span><span id="doc-title-state" hidden></span><span id="doc-title-arrow" hidden><i data-icon="ChevronDown" class="chevron"></i></span>
       </button>
-      <label class="title-search" id="title-search"><i data-icon="Search"></i><input type="search" id="command-search" placeholder="搜索" autocomplete="off" aria-label="搜索 Word 命令"></label>
+      <label class="title-search" id="title-search"><i data-icon="Search"></i><input type="search" id="command-search" placeholder="搜索" autocomplete="off" aria-label="搜索 AI-Word 命令"></label>
       <div class="titlebar-end">
         <button class="title-button" id="title-help" data-action="help" title="帮助" aria-label="帮助"><i data-icon="CircleHelp"></i></button>
         <button class="avatar" data-action="account" title="帐户" aria-label="帐户"><i data-icon="CircleUserRound"></i></button>

@@ -2,6 +2,8 @@ import { escapeHtml as h, getStats, templates } from './model.js';
 import { $, icon, option, paintIcons } from './ui.js';
 import { bindPrintPanel, detachPrintPanel, renderPrintPanel } from './backstage-print.js';
 import './office-backstage.css';
+/** @brief 帐户页产品信息使用发布包名称。 */
+import { productName } from '../package.json';
 
 export { readPrintOptions, updatePrintPreview } from './backstage-print.js';
 
@@ -197,10 +199,11 @@ function exportPanel() {
 
 function accountPanel(state) {
   const choices = [['system','使用系统设置'], ['light','白色'], ['dark','深灰色']];
+  /// 产品信息和关于入口共享应用发布名称。
   return `<h1>帐户</h1><div class="office-info-layout">
     <div><h2>用户信息</h2><div class="office-account-user">${icon('CircleUserRound')}<span>${h(state.prefs.author || '作者')}</span></div>
-      <label class="property-field">Office 主题<select data-change="theme" aria-label="Office 主题">${choices.map(([key,label]) => option(label,key,key===state.prefs.theme)).join('')}</select></label>
-    </div><div><h2>产品信息</h2><p>Word Electron</p>${tile('关于 Word', 'Info', 'about')}</div>
+      <label class="property-field">应用主题<select data-change="theme" aria-label="应用主题">${choices.map(([key,label]) => option(label,key,key===state.prefs.theme)).join('')}</select></label>
+    </div><div><h2>产品信息</h2><p>${h(productName)}</p>${tile(`关于 ${productName}`, 'Info', 'about')}</div>
   </div>`;
 }
 

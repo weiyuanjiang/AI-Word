@@ -157,7 +157,7 @@ function insertInkStroke(stroke) {
 
 /**
  * @brief 接入本地绘图工具、套索、橡皮擦和重播。
- * @param {object} app 当前 Word Electron 窗口。
+ * @param {object} app 当前 AI-Word 窗口。
  * @returns {object} 绘图功能区动作集合。
  */
 export function wordInkActions(app) {

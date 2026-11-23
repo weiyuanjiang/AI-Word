@@ -14,7 +14,8 @@ const folder=await mkdtemp(join(tmpdir(),'word-command-audit-'));
 const filename=join(folder,'表设计与引用.docx');
 const pdf=join(folder,'导出验证.pdf');
 const upload=join(folder,'样本.png');
-await writeFile(upload,await readFile(new URL('../public/word-mark-32.png',import.meta.url)));
+/** @brief 用随应用发布的 PNG 验证本机图片导入。 */
+await writeFile(upload,await readFile(new URL('../public/ai-word-icon-32.png',import.meta.url)));
 const profile=join(folder,'profile');
 const application=await electron.launch({args:['.',`--user-data-dir=${profile}`,'--force-device-scale-factor=1.5']});
 const page=await application.firstWindow();

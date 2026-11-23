@@ -6,6 +6,8 @@ import './word-import-layout.css';
 import './word-equations.css';
 import './word-ink-tools.css';
 import './word-menu-states.css';
+/** @brief 渲染进程标题与应用发布名称一致。 */
+import { productName } from '../package.json';
 import * as fileScreens from './backstage.js';
 import * as wordDialogs from './dialogs.js';
 import { createEditor, getHeadings, highlightSearch, paginateEditor, replaceMatches } from './editor.js';
@@ -682,8 +684,8 @@ function syncStatus() {
 
 /** @brief 更新窗口标题及保存状态，保持系统任务栏名称与正文一致。 */
 function syncWindowTitle() {
-  /// 本地保存的文件显示真实名称，空白文档使用 Word 窗口标题。
-  const title = state.open ? `${state.windows.find(item=>item.id===state.windowId)?.title || state.document.title} - Word` : 'Word';
+  /// 用产品名标记启动页和任务栏标题，已保存文档在标题栏显示真实文件名。
+  const title = state.open ? `${state.windows.find(item=>item.id===state.windowId)?.title || state.document.title} - ${productName}` : productName;
   const filename=state.document.path?.split(/[\\/]/).at(-1);
   const visible=state.open&&filename&&!state.backstage;
   const control=$('#doc-title'),status=$('#doc-title-state');
@@ -1180,7 +1182,8 @@ async function confirmTrustMarkup(operation,source,content,quiet=false) {
   const document=content?editor.schema.nodeFromJSON(content):editor.state.doc;
   if (!ribbonReferences(document).revisions&&!source.notes?.some(note=>note.kind==='comment')) return true;
   if (quiet) return false;
-  return Boolean(await dialog('Microsoft Word','<p>此文档包含修订或批注。</p>',{accept:operation,className:'office-native-dialog'}));
+  /// 当前应用提示修订和批注状态。
+  return Boolean(await dialog(productName,'<p>此文档包含修订或批注。</p>',{accept:operation,className:'office-native-dialog'}));
 }
 
 async function saveDocument({ force = false, title = state.document.title, format, quiet = false, content, update = true, source,directory } = {}) {
@@ -1200,8 +1203,8 @@ async function saveDocument({ force = false, title = state.document.title, forma
   if (!path) return false;
   const fileFormat = path.name.split('.').at(-1).toLowerCase();
   if (saving.vbaProject && !['docm','xps'].includes(fileFormat)) {
-    /// 选择兼容格式前说明宏项目的保存边界。
-    const accepted = await dialog('Microsoft Word','<p>所选格式将移除 VBA 项目。要保留 VBA 项目，请另存为 Word 启用宏的文档 (*.docm)。</p>',{accept:'继续保存'});
+    /// 在应用保存对话框中说明目标文件格式对 VBA 项目的处理方式。
+    const accepted = await dialog(productName,'<p>所选格式将移除 VBA 项目。要保留 VBA 项目，请另存为 Word 启用宏的文档 (*.docm)。</p>',{accept:'继续保存'});
     if (!accepted) return false;
   }
   const revision = state.revision;
@@ -1239,7 +1242,8 @@ async function openDocumentInWord(mode, name) {
   const doc = state.document;
   const filename = doc.path || doc.source || '';
   if (doc.dirty || !/\.doc[xm]$/i.test(filename)) {
-    const accepted = await dialog('Microsoft Word', '<p>保存当前文档，即可在本机 Microsoft Word 中打开。</p>', { accept:'保存并打开' });
+    /// 本应用完成保存，本机 Microsoft Word 随后接收已保存的文件。
+    const accepted = await dialog(productName, '<p>保存当前文档，即可在本机 Microsoft Word 中打开。</p>', { accept:'保存并打开' });
     if (!accepted || !await saveDocument({ format: doc.format || 'docm', quiet:true }) || doc.dirty) return false;
   }
   await documentSync.flush();
