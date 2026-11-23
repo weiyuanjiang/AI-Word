@@ -170,9 +170,11 @@ export function miniFormatRibbon(ctx) {
  * @returns {string[]} 按功能排列的插入工具组。
  */
 function insert(ctx) {
-  /// 页面采用三行小按钮，插图按本机顺序并排显示大图标。
+  /// 页面、插图及页眉页脚使用与本机 Word 相同大小的命令图标。
+  const disabled=!ctx.editor.isEditable;
   return [
-    group('页面',column(lmenu('FileText','封面','cover'),line('File','空白页','blankPage'),line('SeparatorHorizontal','分页','pageBreak')),null,'r-insert-pages'),
+    group('页面',menu('FileText','封面','cover',{disabled})+big('File','空白页','blankPage',{disabled})+
+      big('SeparatorHorizontal','分页','pageBreak',{disabled}),null,'r-insert-pages'),
     group('表格',menu('Table','表格','insertTable',{color:'blue'}),null,'r-insert-table'),
     group('插图',menu('Image','图片','pictures',{color:'blue'})+menu('Shapes','形状','shapes',{color:'blue'})+
       big('Sticker','图标','insertIcons',{color:'blue'})+splitTool('Box','3D 模型','insertModel3D','modelSources',{large:true,disabled:!ctx.editor.isEditable})+
@@ -180,11 +182,14 @@ function insert(ctx) {
       big('ScanLine','屏幕截图','screenImage'),null,'r-insert-illustrations'),
     group('链接',column(lmenu('Link2','链接','links'),line('Bookmark','书签','bookmark'),line('ExternalLink','交叉引用','crossReference'))),
     group('批注', big('MessageSquarePlus','批注','newComment',{ color:'green' })),
-    group('页眉和页脚',column(lmenu('PanelTop','页眉','headers',{color:'orange'}),lmenu('PanelBottom','页脚','footers',{color:'orange'}),lmenu('FileDigit','页码','pageNumbers',{color:'blue'}))),
+    group('页眉和页脚',menu('PanelTop','页眉','headers',{color:'orange',disabled})+menu('PanelBottom','页脚','footers',{color:'orange',disabled})+
+      menu('FileDigit','页码','pageNumbers',{color:'blue',disabled}),null,'r-insert-page-stories'),
     group('文本',menu('TextCursorInput','文本框','textBox',{color:'blue'})+
-      column(smenu('PanelsTopLeft','文档部件','parts',{color:'blue'}),smenu('=A','艺术字','wordArt',{color:'blue'}),small('CaseUpper','首字下沉','dropCap'))+
+      menu('PanelsTopLeft','文档部件','parts',{color:'blue'})+menu('=A','艺术字','wordArt',{color:'blue'})+
+      big('CaseUpper','首字下沉','dropCap',{disabled:disabled||!ctx.editor.state.selection.$from.parent.textContent.trim()})+
       column(small('Signature','签名行','signature'),small('CalendarClock','日期和时间','dateTime'),smenu('SquareStack','对象','insertObject')),null,'r-insert-text'),
-    group('符号', column(splitTool('=π','公式','equationEdit','equationGallery',{text:true,disabled:!ctx.editor.isEditable}), lmenu('Omega','符号','symbols'), line('FileDigit','编号','orderedList'))),
+    group('符号',splitTool('=π','公式','equationEdit','equationGallery',{large:true,disabled})+
+      menu('Omega','符号','symbols',{disabled})+big('FileDigit','编号','insertNumber',{disabled}),null,'r-insert-symbols'),
   ];
 }
 
@@ -213,7 +218,8 @@ function arrange({ editor, objectGroup }) {
   const isFloating=Boolean(isSelected&&selection.attrs.floating);
   const canGroup=objectGroup?.group||objectGroup?.ungroup||objectGroup?.regroup;
   return group('排列',menu('PanelTop','位置','objectPosition',{disabled:!isSelected})+menu('TextWrap','环绕文字','objectWrap',{disabled:!isSelected})+
-    menu('Layers','上移一层','objectForward',{disabled:!isFloating})+menu('Layers2','下移一层','objectBackward',{disabled:!isFloating})+
+    splitTool('Layers','上移一层','objectLayer','objectForward',{large:true,arg:'forward',disabled:!isFloating})+
+    splitTool('Layers2','下移一层','objectLayer','objectBackward',{large:true,arg:'backward',disabled:!isFloating})+
     big('PanelsTopLeft','选择窗格','objects',{color:'orange'})+column(lmenu('AlignCenter','对齐','objectAlign'),lmenu('Group','组合','objectGroup',{disabled:!canGroup}),lmenu('RotateCw','旋转','rotate',{disabled:!isSelected})),null,'r-layout-arrange');
 }
 
@@ -229,13 +235,24 @@ function layout(ctx) {
   /// 缩进按选区字号换算，保留导入文档以及步进操作设置的行距单位。
   const characterWidth=parseFloat(wordSelectionFont(editor).fontSize)||11;
   const disabled=!editor.isEditable;
+  /// 对象选中时保留页面级命令，并将段落及文字流设置设为不可用。
+  const textDisabled=disabled||objectTypes.has(editor.state.selection.node?.type.name);
   const beforeInLines=a.spaceBeforeLines!=null||!a.spaceBefore;
   const beforeKey=beforeInLines?'spaceBeforeLines':'spaceBefore';
   const afterKey=a.spaceAfterLines!=null?'spaceAfterLines':'spaceAfter';
-  return [group('页面设置', menu('TextCursor','文字方向','writingDirection') + menu('PanelsTopLeft','页边距','margins',{ color:'blue' }) + menu('Files','纸张方向','orientation') + menu('FileText','纸张大小','size',{ color:'blue' }) + menu('Columns3','栏','columns',{ color:'blue' }) + column(lmenu('SeparatorHorizontal','分隔符','breaks'), lmenu('ListOrdered','行号','lineNumbers'), lmenu('Baseline','断字','hyphenation')), 'pageSetup','r-layout-page'),
+  return [group('页面设置', menu('TextCursor','文字方向','writingDirection',{disabled:textDisabled}) +
+    menu('PanelsTopLeft','页边距','margins',{color:'blue',disabled}) + menu('Files','纸张方向','orientation',{disabled}) +
+    menu('FileText','纸张大小','size',{color:'blue',disabled}) + menu('Columns3','栏','columns',{color:'blue',disabled:textDisabled}) +
+    column(lmenu('SeparatorHorizontal','分隔符','breaks',{disabled:textDisabled}),lmenu('ListOrdered','行号','lineNumbers',{disabled}),
+      lmenu('Baseline','断字','hyphenation',{disabled})), 'pageSetup','r-layout-page'),
     group('稿纸', big('Grid3X3','稿纸设置','grid',{ color:'blue' }),null,'r-layout-genko'),
-    group('段落', column('<span class="r-layout-label">缩进</span>',layoutNumber('左','indentLeft',a.indentLeft,'字符','IndentIncrease',characterWidth,disabled),layoutNumber('右','indentRight',a.indentRight,'字符','IndentDecrease',characterWidth,disabled)) +
-      column('<span class="r-layout-label">间距</span>',layoutNumber('段前',beforeKey,a[beforeKey]??0,beforeInLines?'行':'磅','ListPlus',1,disabled),layoutNumber('段后',afterKey,a[afterKey]??8,afterKey==='spaceAfterLines'?'行':'磅','ListEnd',1,disabled)), 'paragraphDialog','r-layout-paragraph'),
+    group('段落',column('<span class="r-layout-label">缩进</span>',
+      layoutNumber('左','indentLeft',a.indentLeft,'字符','IndentIncrease',characterWidth,textDisabled),
+      layoutNumber('右','indentRight',a.indentRight,'字符','IndentDecrease',characterWidth,textDisabled)) +
+      column('<span class="r-layout-label">间距</span>',
+        layoutNumber('段前',beforeKey,a[beforeKey]??0,beforeInLines?'行':'磅','ListPlus',1,textDisabled),
+        layoutNumber('段后',afterKey,a[afterKey]??8,afterKey==='spaceAfterLines'?'行':'磅','ListEnd',1,textDisabled)),
+    'paragraphDialog','r-layout-paragraph'),
     arrange(ctx)];
 }
 

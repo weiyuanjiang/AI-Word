@@ -321,6 +321,20 @@ body:not(.dark) :is(.word-style-defaults-dialog,.word-grid-font-dialog) .office-
 .office-grid-choice { display: flex; gap: 5px; align-items: center; min-height: 24px; }
 .office-grid-choice input { margin: 0; accent-color: #0078d4; }
 .word-dialog.office-page-subdialog { width:min(393px,calc(100vw - 24px)); }
+
+/** @brief 插入编号窗口沿用本机的输入框、格式列表与确认区域。 */
+.word-dialog.office-native-dialog.word-insert-number-dialog { width:min(236px,calc(100vw - 24px)); }
+.word-insert-number-dialog > form { height:min(255.667px,calc(100vh - 32px)); display:flex; flex-direction:column; }
+.word-insert-number-dialog .dialog-title { min-height:31px; }
+.word-insert-number-dialog .dialog-body { flex:1; min-height:0; padding:4px 6px 0; overflow:auto; }
+.word-insert-number-dialog .dialog-field { display:flex; flex-direction:column; align-items:stretch; gap:4px; margin:3px 0; }
+.word-insert-number-dialog input[name='number'] { height:24px; }
+.word-insert-number-dialog select[size] { height:99px; scrollbar-color:#888 var(--panel); }
+.word-insert-number-dialog option:checked { color:#fff; background:linear-gradient(#0078d4,#0078d4); }
+.word-insert-number-dialog .dialog-actions { padding:7px 8px 8px; gap:10px; }
+.word-insert-number-dialog .dialog-actions button { min-width:83px; }
+body:not(.dark) .word-insert-number-dialog { --panel:#f0f0f0; --chrome:#f0f0f0; }
+body:not(.dark) .word-insert-number-dialog .dialog-title { background:#f7f2ee; }
 /** @brief 绘图网格窗口沿用原生的窄尺寸和逐区排列。 */
 .word-dialog.word-drawing-grid-dialog { width:min(298px,calc(100vw - 24px)); }
 .word-drawing-grid-dialog .office-fieldset { padding-inline:4px; }

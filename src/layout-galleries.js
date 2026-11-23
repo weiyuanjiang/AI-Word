@@ -7,7 +7,8 @@ import { selectedColumnPreset } from './column-settings.js';
 import { menuItems } from './ui.js';
 
 const marginLabels={normal:'常规',narrow:'窄',moderate:'中等',wide:'宽',mirror:'对称'};
-const centimeters=value=>Number((Number(value)/10).toFixed(2));
+/** @brief 按本机界面的两位小数显示毫米来源的边距。 */
+const centimeters=value=>Math.round(Number(value)*10)/100;
 
 /**
  * @brief 按纸张和边距比例绘制页面缩略图。
@@ -38,15 +39,26 @@ function paperIcon(width,height,margins,mirror=false) {
  * @returns {string} 页边距菜单。
  */
 function marginsMenu(layout,lastMargins) {
+  /**
+   * @brief 统一显示常用边距和最近设置的四个方向及厘米值。
+   * @param {object} margins 当前边距数值，单位为毫米。
+   * @param {boolean} mirror 是否为镜像版式。
+   * @returns {string} 两行边距读数。
+   */
+  function figures(margins,mirror) {
+    /// 镜像版式以页内和页外标识装订位置。
+    const labels=['上','下',mirror?'内':'左',mirror?'外':'右'];
+    const fields=['top','bottom','left','right'].map((side,index)=>
+      `<span>${labels[index]}:</span><span>${centimeters(margins[side])} 厘米</span>`).join('');
+    return `<div class="word-margin-figures">${fields}</div>`;
+  }
   /// 根据是否使用镜像边距选择左右或内外的标签。
-  const cards=Object.entries(marginPresets).map(([key,margins])=>{
+  const cards=Object.entries(marginPresets).map(([key,margins],index)=>{
     const mirror=key==='mirror';
     const active=(layout.multiplePages==='mirror')===mirror && Object.keys(margins).every(side=>Math.abs(margins[side]-layout.margins[side])<.2);
-    const labels=['上','下',mirror?'内':'左',mirror?'外':'右'];
-    const values=['top','bottom','left','right'].map(side=>centimeters(margins[side])+' 厘米');
-    const fields=labels.map((label,index)=>`<span>${label}:</span><span>${values[index]}</span>`).join('');
     return `<button class="word-margin-option" type="button" aria-pressed="${active}" data-action="marginPreset" data-arg="${key}">
-      ${paperIcon(mirror?20:30,mirror?30:42,margins,mirror)}<div><strong>${marginLabels[key]}</strong><div class="word-margin-figures">${fields}</div></div></button>`;
+      <span class="word-paper-icon word-margin-preview" style="--word-margin-preview-y:${-50*index}px" aria-hidden="true"></span>
+      <div><strong>${marginLabels[key]}</strong>${figures(margins,mirror)}</div></button>`;
   });
   /// 自定义预设来自最近一次确认的页边距和装订设置。
   const custom=lastMargins?.margins;
@@ -54,7 +66,9 @@ function marginsMenu(layout,lastMargins) {
     lastMargins.multiplePages===layout.multiplePages&&Number(lastMargins.gutter||0)===Number(layout.gutter||0);
   /// 最近使用的自定义边距可直接应用，在常用预设上方展示。
   const customOption=custom?`<button type="button" class="word-margin-option word-margin-custom" data-action="marginPreset" data-arg="custom"
-    aria-pressed="${Boolean(currentCustom)}">${paperIcon(42,31,custom)}<strong>上次的自定义设置</strong></button>`:'';
+    aria-pressed="${Boolean(currentCustom)}"><span class="word-paper-icon word-margin-preview" aria-hidden="true"></span>
+    <div><strong>上次的自定义设置</strong>
+    ${figures(custom,lastMargins.multiplePages==='mirror')}</div></button>`:'';
   return customOption+cards.join('')+menuItems([{label:'自定义页边距(A)…',action:'pageSetup'}]);
 }
 
@@ -115,22 +129,16 @@ function columnsMenu(layout) {
  * @returns {string} 文字方向图库的 HTML。
  */
 function writingDirectionMenu(layout) {
-  /// 文档正文可横排、竖排或单独旋转中文字符。
+  /// 图集按本机菜单顺序保存预览，文本和按钮仍使用文档的当前方向。
   const items=[
-    ['lrTb','水平','',0,0],['tbRl','垂直','vertical',0,90],['tbRlV','将所有文字旋转 90°','vertical',90,90,true],
-    ['btLr','将所有文字旋转 270°','vertical',-90,-90,true],['lrTbV','将中文字符旋转 270°','',-90,0],
+    ['lrTb','水平'],['tbRl','垂直'],['tbRlV','将所有文字旋转 90°',true],
+    ['btLr','将所有文字旋转 270°',true],['lrTbV','将中文字符旋转 270°'],
   ];
-  const previews=items.map(([value,label,flow,cjk,latin,disabled])=>{
-    /// 示例字形按各自语言的方向绘制，箭头沿阅读方向标记。
-    const vertical=flow==='vertical';
-    const symbol=(x,y,value,rotation)=>`<text x="${x}" y="${y}" transform="rotate(${rotation} ${x} ${y})">${value}</text>`;
-    const preview=vertical?symbol(36,11,'文',cjk)+symbol(36,21,'字',cjk)+symbol(22,12,'ABC',latin)+
-      '<path d="M21 20v9m-3-3 3 3 3-3" fill="none" stroke="#1584a6"/>' :
-      symbol(14,11,'文',cjk)+symbol(28,11,'字',cjk)+symbol(10,27,'ABC',latin);
-    return `<button type="button" class="word-layout-tile" data-action="textDirection" data-arg="${value}"
-      aria-pressed="${layout.textDirection===value}" ${disabled?'disabled':''}><span class="word-layout-tile-icon"><svg viewBox="0 0 46 34" aria-hidden="true">
-      <rect x="1.5" y="1.5" width="43" height="31" fill="var(--panel)" stroke="currentColor"/>${preview}</svg></span>${label}</button>`;
-  }).join('');
+  const previews=items.map(([value,label,disabled],index)=>
+    `<button type="button" class="word-layout-tile" data-action="textDirection" data-arg="${value}"
+      aria-pressed="${layout.textDirection===value}" ${disabled?'disabled':''}>
+      <span class="word-layout-tile-icon" aria-hidden="true"><span class="word-writing-direction-preview"
+      style="--word-direction-preview-y:${-34*index}px"></span></span>${label}</button>`).join('');
   return previews+menuItems([null,{label:'文字方向选项(X)...',action:'textDirectionDialog',glyph:'TextCursor'}]);
 }
 

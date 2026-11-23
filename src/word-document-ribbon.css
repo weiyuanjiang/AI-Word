@@ -144,34 +144,6 @@ body:not(.dark) .r-review-comments { --word-review-comment-background:#ebebeb; }
   right:2px;
 }
 
-/** @brief 按设备像素呈现三个功能区的浅色原始图标。 */
-@media (min-resolution:1.499dppx) and (max-resolution:1.501dppx) {
-  body:not(.dark) .ribbon[data-ribbon-tab] [data-word-document-glyph] {
-    --office-atlas:url('/word-document-controls.png');
-    --word-document-glyph-y:0px;
-    flex:none;
-    display:inline-block;
-    background:transparent var(--office-atlas) no-repeat var(--word-document-glyph-x) var(--word-document-glyph-y) / 1184px 48px;
-    width:32px;
-    height:32px;
-    image-rendering:pixelated;
-    filter:none;
-    opacity:1;
-  }
-  body:not(.dark) .ribbon[data-ribbon-tab] [data-word-document-glyph='small'] {
-    --word-document-glyph-y:-32px;
-    width:16px;
-    height:16px;
-  }
-  body:not(.dark) .ribbon [data-word-document-glyph] > * { visibility:hidden; }
-  body:not(.dark) .ribbon button:disabled:has(> [data-word-document-glyph]) { color:#999; opacity:1; }
-  body:not(.dark) .ribbon button:disabled:has(> [data-word-document-glyph]) :is(.tool-label,.chevron) { color:#999; }
-}
-@media (max-resolution:1.498dppx), (min-resolution:1.502dppx) {
-  .ribbon [data-word-document-glyph]:has(> .glyph-text) { display:contents; }
-}
-body.dark .ribbon [data-word-document-glyph]:has(> .glyph-text) { display:contents; }
-
 /** @brief 原生源管理器保持双列表、按钮列和格式预览的边界。 */
 .word-dialog.office-native-dialog.word-bibliography-manager { width:min(997px,calc(100vw - 24px)); --word-observed-dialog-height:520.667px; }
 .word-bibliography-manager .dialog-body { padding-inline:7px; }

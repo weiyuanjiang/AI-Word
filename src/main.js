@@ -1775,7 +1775,7 @@ function showPopup(anchor, key, content, point) {
   /// 组合框下方按整个控件定位，分割按钮按其主按钮的左边缘定位。
   const groupAnchor=key==='editing'?anchor.closest('.r-group'):null;
   const rect = point || (groupAnchor || anchor.closest('.r-font-picker,.r-split,.word-table-style-strip,.word-model-views-strip,.word-style-set-strip') || anchor).getBoundingClientRect();
-  const scrollsBelow = ['fontFamilies','fontSizes','size'].includes(key);
+  const scrollsBelow = ['fontFamilies','fontSizes','size','margins','writingDirection'].includes(key);
   popupAnchor?.setAttribute('aria-expanded','false');
   popupAnchor = anchor;
   anchor.setAttribute('aria-expanded','true');
@@ -1787,10 +1787,12 @@ function showPopup(anchor, key, content, point) {
   popup.innerHTML = content ?? popupContent(key);
   popup.hidden = false;
   paintIcons(popup);
-  /// 字体和纸张列表在控件下方滚动，保持功能区锚点可见。
+  /// 字体和页面设置图库在控件下方滚动，完整容纳可显示的预设，保留功能区锚点。
   popup.style.maxHeight = scrollsBelow ? `${Math.max(80,innerHeight-rect.bottom-6)}px` : '';
   popup.scrollTop=0;
-  popup.style.left = `${Math.max(4,Math.min(rect.left,innerWidth-popup.offsetWidth-7))}px`;
+  /// 页面设置图库的外框与原生命令边缘之间留出逻辑像素内边距。
+  const left=rect.left+(['margins','writingDirection'].includes(key)?1.334:0);
+  popup.style.left = `${Math.max(4,Math.min(left,innerWidth-popup.offsetWidth-7))}px`;
   /// 样式与视图库从预览条顶端展开，保留同一左边缘。
   const top=['tableStyles','wordStyleSets'].includes(key)||key==='modelViews'&&anchor.closest('.word-model-views-strip')?rect.top:rect.bottom+1;
   popup.style.top = `${Math.max(4,Math.min(top,innerHeight-popup.offsetHeight-7))}px`;

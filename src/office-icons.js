@@ -9,6 +9,7 @@ import { officeTabVectors } from './office-tab-vectors.js';
 import { officeModelVectors } from './word-model-icons.js';
 import { officeHomeVectors } from './office-home-vectors.js';
 import { officeWindowVectors } from './office-window-vectors.js';
+import wordMainRibbonControls from './word-main-ribbon-controls.json';
 
 export const wordCommandImages = {
   /** @brief 三维对象的图标独立于通用重置和替换文字图标。 */
@@ -175,13 +176,44 @@ const wordLayoutInputImages = {
   indentLeft:'ParagraphIndentLeft', indentRight:'ParagraphIndentRight',
   spaceBefore:'ParagraphSpaceBefore', spaceAfter:'ParagraphSpaceAfter',
 };
-/** @brief 本机 144 DPI 浅色布局功能区图标在对应大小图集行中的位置。 */
+/** @brief 布局功能区的原生图标及已采集的命令状态。 */
 const wordNativeLayoutGlyphs = {
-  writingDirection:0, margins:1, orientation:2, size:3, columns:4, grid:5,
-  ':objectPosition':6, ':objectWrap':7, ':objectForward':8, ':objectBackward':9, objects:10,
-  breaks:0, lineNumbers:1, hyphenation:2, objectAlign:3, ':objectGroup':4, ':rotate':5,
-  indentLeft:6, indentRight:7, spaceBefore:8, spaceAfter:9,
+  large:{
+    writingDirection:0,margins:1,orientation:2,size:3,columns:4,grid:5,
+    ':objectPosition':6,':objectWrap':7,':objectLayer:forward':8,':objectLayer:backward':9,objects:10,
+    objectPosition:11,objectWrap:12,'objectLayer:forward':13,'objectLayer:backward':14,
+    ':writingDirection':15,':columns':16,
+  },
+  small:{breaks:0,lineNumbers:1,hyphenation:2,objectAlign:3,':objectGroup':4,':rotate':5,
+    indentLeft:6,indentRight:7,spaceBefore:8,spaceAfter:9,rotate:10},
 };
+/** @brief 每份功能区图集的逻辑宽度及可复用范围。 */
+const nativeRibbonSheets={
+  layout:{width:544},
+  document:{width:1184},
+  main:{width:wordMainRibbonControls.width},
+};
+
+/**
+ * @brief 查找独立于显示比例的原生功能区图标。
+ * @param {HTMLButtonElement|null} control 所属按钮。
+ * @param {string} tab 功能区标签标识。
+ * @param {string} command 命令及可选参数。
+ * @returns {object|null} 图集、逻辑大小、索引及禁用图像状态。
+ */
+function nativeRibbonGlyph(control,tab,command) {
+  /// 对象格式标签与布局标签共用排列命令和同一份图标。
+  const layout=tab==='layout'||Boolean(control?.closest('.r-layout-arrange'));
+  const documentGlyphs=wordNativeDocumentGlyphs[tab];
+  const sheet=layout?'layout':documentGlyphs?'document':'main';
+  const bands=layout?wordNativeLayoutGlyphs:documentGlyphs||wordMainRibbonControls.tabs[tab];
+  const large=Boolean(control?.classList.contains('large')||control?.closest('.r-split-large'));
+  const entries=bands?.[large?'large':'small'];
+  const disabledSlot=control?.disabled?entries?.[':'+command]:undefined;
+  const slot=disabledSlot??entries?.[command];
+  if (slot==null) return null;
+  return {sheet,slot,large,width:nativeRibbonSheets[sheet].width,disabled:disabledSlot!=null};
+}
 /** @brief 按选项卡、控件和启用状态索引本机浅色 144 DPI 图标。 */
 const wordNativeDocumentGlyphs = {
   references:{
@@ -239,7 +271,7 @@ export function nativeImageFor(marker) {
   const tab=marker.closest('[data-ribbon-tab]')?.dataset.ribbonTab;
   const layoutInput=marker.closest('.r-number')?.querySelector('input[data-change]')?.dataset.change.replace(/Lines$/,'');
   const contextImage = layoutInput ? wordLayoutInputImages[layoutInput]
-    : tab==='insert' && title==='编号' ? 'NumberInsert'
+    : tab==='insert' && action==='insertNumber' ? 'NumberInsert'
     : tab==='home' && action==='firstLine' ? 'FirstLineIndent'
     : tab==='review'&&action==='proof' ? 'ReviewEditor'
     : tab==='review'&&action==='applySelectedRevision'&&arg?.startsWith('discard') ? 'ReviewRejectChange'
@@ -252,15 +284,9 @@ export function nativeImageFor(marker) {
     wordCommandImages[`${action}:${arg}`], wordTabImages[action], wordCommandImages[action], wordFallbackImages[glyph],
   ];
   const hasSwatch=control?.classList.contains('split-main')&&control.querySelector('.command-swatch');
-  /// 布局功能区在当前密度提供原始抗锯齿图标，其他主题和比例继续使用矢量或图集。
-  const nativeSlot=tab==='layout'?wordNativeLayoutGlyphs[layoutInput||(control?.disabled?':':'')+action]:undefined;
-  const layoutGlyph=nativeSlot!==undefined?{slot:nativeSlot,large:control?.classList.contains('large')} : null;
-  /// 区分拆分按钮的主命令、同名导航参数和未激活的功能。
-  const documentSize=control?.classList.contains('large')||control?.closest('.r-split-large')?'large':'small';
-  const documentAction=marker.closest('.r-citation-style')?'citationStyle':action;
-  const documentName=(control?.disabled?':':'')+documentAction+(arg==null?'':':'+arg);
-  const documentSlot=wordNativeDocumentGlyphs[tab]?.[documentSize]?.[documentName];
-  const documentGlyph=documentSlot==null?null:{slot:documentSlot,large:documentSize==='large'};
+  /// 区分拆分按钮主命令、正文测量框和引文样式选择框。
+  const command=layoutInput||(marker.closest('.r-citation-style')?'citationStyle':action)+(arg==null?'':':'+arg);
+  const nativeGlyph=nativeRibbonGlyph(control,tab,command);
   for (const candidate of candidates.filter(Boolean)) {
     const modern=wordModernAliases[candidate]||candidate;
     const baseName=`${modern}Base`;
@@ -268,18 +294,18 @@ export function nativeImageFor(marker) {
     const modernName=hasSwatch&&(Object.hasOwn(wordVectorImages,baseName)||Object.hasOwn(modernIndex,baseName))?baseName:Object.hasOwn(officeLargeVectors,candidate)?candidate:modern;
     if (Object.hasOwn(wordVectorImages,modernName)) {
       const viewBox=Object.hasOwn(officeLargeVectors,modernName)?'0 0 32 32':'0 0 16 16';
-      return {name:modernName,vector:wordVectorImages[modernName],viewBox,layoutGlyph,documentGlyph};
+      return {name:modernName,vector:wordVectorImages[modernName],viewBox,nativeGlyph};
     }
     if (Object.hasOwn(modernIndex,modernName)) {
       const value=modernIndex[modernName];
-      return {name:modernName,column:value%16,row:Math.floor(value/16),modern:true,layoutGlyph,documentGlyph};
+      return {name:modernName,column:value%16,row:Math.floor(value/16),modern:true,nativeGlyph};
     }
     const legacy=wordImageAliases[candidate]||candidate;
     if (Object.hasOwn(index,legacy)) {
       const value=index[legacy];
-      return {name:legacy,column:value%16,row:Math.floor(value/16),layoutGlyph,documentGlyph};
+      return {name:legacy,column:value%16,row:Math.floor(value/16),nativeGlyph};
     }
   }
-  /// 原始像素只覆盖对应状态，其他密度继续使用现有的通用图标。
-  return layoutGlyph||documentGlyph?{layoutGlyph,documentGlyph}:null;
+  /// 原生图集也可提供独立的命令图标。
+  return nativeGlyph?{nativeGlyph}:null;
 }

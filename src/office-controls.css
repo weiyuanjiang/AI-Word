@@ -135,6 +135,8 @@ button:disabled > .office-vector { filter: grayscale(1); }
   background-color: var(--word-control-selected);
   border-color: var(--word-control-edge);
 }
+/** @brief 浅色开始和视图选项卡用本机的灰阶呈现选中命令。 */
+body:not(.dark) .ribbon:is([data-ribbon-tab='home'],[data-ribbon-tab='view']) { --word-control-selected:#ebebeb; }
 .style-card[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--word-control-edge); }
 .r-tool[aria-expanded='true']:not(:disabled), .title-button[aria-expanded='true']:not(:disabled),
 .menu-item[aria-expanded='true']:not(:disabled) { background-color: var(--word-control-open); }
@@ -322,11 +324,17 @@ button:disabled > .office-vector { filter: grayscale(1); }
 .word-text-effect-tile:is(:hover,:focus-visible) { background: var(--word-control-open); border-color: #6c91b8; outline: 0; }
 .word-text-effect-variants { grid-template-columns: repeat(3,1fr); }
 /** @brief 布局图库使用原生大小的纸张缩略图和滚动规格列表。 */
-.popup[data-popup='margins'] { width: 315px; padding: 0; border-radius: 3px; }
+.popup[data-popup='margins'] { width: 316px; padding: 0; border-radius: 3px; }
+.popup:is([data-popup='margins'],[data-popup='writingDirection']) {
+  background:var(--ribbon); border:1.334px solid var(--word-control-edge);
+}
+body:not(.dark) .popup:is([data-popup='margins'],[data-popup='writingDirection']) { --word-control-selected:#ebebeb; border-color:#616161; }
 .popup[data-popup='orientation'] { width: 135px; padding: 1px; border-radius: 3px; min-width: 0; }
 .popup[data-popup='size'] { display: flex; flex-direction: column; width: 238px; padding: 0; border-radius: 3px; overflow: hidden; }
 .word-paper-list { min-height: 0; overflow-y: auto; scrollbar-color: #777 var(--chrome); }
 .word-paper-icon { display: block; width: 56px; height: 50px; flex: 0 0 56px; }
+.word-margin-preview { background:url('/word-margin-previews.png') no-repeat 0 var(--word-margin-preview-y,-250px) / 56px 300px; }
+body.dark .word-margin-preview { filter:invert(.88) hue-rotate(180deg); }
 :is(.word-margin-option,.word-paper-option,.word-paper-orientation) {
   display: flex;
   width: 100%;
@@ -339,9 +347,10 @@ button:disabled > .office-vector { filter: grayscale(1); }
 :is(.word-margin-option,.word-paper-option,.word-paper-orientation)[aria-pressed='true'] { background: var(--word-control-selected); }
 :is(.word-margin-option,.word-paper-option,.word-paper-orientation):is(:hover,:focus-visible) { background: var(--word-control-open); border-color: var(--word-control-light-edge); outline: none; }
 .word-margin-option { gap: 8px; min-height: 90px; }
-.word-margin-custom { min-height:64px; border-top:1px solid var(--line); }
-.popup[data-popup='margins'] > .menu-item { min-height:29px; border-top:1px solid var(--line); }
-.word-margin-figures { display: grid; grid-template-columns: 42px 65px 42px 65px; gap: 3px 5px; margin-top: 4px; }
+.word-margin-option > div { align-self:flex-start; padding-top:8px; }
+.word-margin-custom { min-height:90px; }
+.popup[data-popup='margins'] > .menu-item { min-height:30.333px; border-top:1px solid var(--line); }
+.word-margin-figures { display: grid; grid-template-columns: 44px 59px 44px 62px; gap: 5px 8px; margin-top: 5px; }
 .word-paper-option { gap: 5px; height: 48px; padding-inline: 3px 6px; }
 .word-paper-option :is(strong,small) { display: block; }
 .word-paper-option small { font-size: 12px; margin-top: 3px; }
@@ -374,8 +383,18 @@ button:disabled > .office-vector { filter: grayscale(1); }
 .word-layout-tile-icon svg { display:block; width:32px; height:24px; }
 .word-layout-tile-icon svg text { font:10px 'Segoe UI','Microsoft YaHei',sans-serif; fill:currentColor; }
 .popup[data-popup='writingDirection'] .word-layout-tile { height:64px; }
-.popup[data-popup='writingDirection'] .word-layout-tile-icon { width:55px; flex-basis:55px; height:56px; }
-.popup[data-popup='writingDirection'] .word-layout-tile-icon svg { width:46px; height:34px; }
+.popup[data-popup='writingDirection'] .word-layout-tile-icon { width:56px; flex-basis:56px; height:56px; background:#fff; }
+body.dark .popup[data-popup='writingDirection'] .word-layout-tile-icon { background:var(--panel); }
+.popup[data-popup='writingDirection'] .word-layout-tile:disabled { opacity:1; color:#999; }
+.word-writing-direction-preview {
+  width:44px;
+  height:34px;
+  background:url('/word-writing-direction-previews.png') no-repeat 0 var(--word-direction-preview-y) / 44px 170px;
+}
+body.dark .word-writing-direction-preview { filter:invert(.88) hue-rotate(180deg); }
+@media (min-resolution:1.499dppx) and (max-resolution:1.501dppx) {
+  :is(.word-writing-direction-preview,.word-margin-preview) { image-rendering:pixelated; }
+}
 .popup[data-popup='breaks'] .word-layout-tile { height:64px; gap:15px; white-space:normal; }
 .popup[data-popup='breaks'] .word-layout-tile-icon { width:48px; flex-basis:48px; height:52px; }
 .popup[data-popup='breaks'] .word-layout-tile-icon svg { width:40px; height:45px; }
@@ -384,14 +403,25 @@ button:disabled > .office-vector { filter: grayscale(1); }
 .word-layout-break-description { display:grid; gap:2px; line-height:1.22; }
 .word-layout-break-description small { font-size:12px; overflow-wrap:anywhere; }
 .popup:is([data-popup='columns'],[data-popup='writingDirection'],[data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item { min-height:29px; font-size:12px; }
+.popup[data-popup='writingDirection'] .menu-item { min-height:29.667px; }
+.popup[data-popup='writingDirection'] .menu-item .icon {
+  background:url('/word-layout-controls.png') no-repeat 0 0 / 272px 24px;
+}
+.popup[data-popup='writingDirection'] .menu-item .icon > * { visibility:hidden; }
 .popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item { background:transparent; position:relative; }
 .popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-item:is(:hover,:focus-visible) { background:var(--word-control-open); }
 .popup:is([data-popup='lineNumbers'],[data-popup='hyphenation']) .menu-check { position:absolute; inset-inline-start:10px; width:14px; }
 .popup:is([data-popup='columns'],[data-popup='writingDirection'],[data-popup='lineNumbers'],[data-popup='hyphenation']) .popup-separator { margin:0; }
-/** @brief 保持插入选项卡页面与表格命令的原生分组留白。 */
-.r-insert-pages { min-width: 87px; padding-left: 9px; }
-.r-insert-table { padding-inline: 6px; }
-.r-insert-text .r-tool.small { justify-content: flex-start; min-width: 26px; }
+/** @brief 让插入选项卡的纸张、文本与符号控件保留原生的大图标区域。 */
+.r-insert-pages { width:147px; padding-inline:9px 4px; }
+.r-insert-table { width:57px; padding-inline:6px; }
+:is(.r-insert-pages,.r-insert-page-stories,.r-insert-symbols) .group-content { gap:0; }
+:is(.r-insert-pages,.r-insert-page-stories,.r-insert-symbols) .r-tool.large { width:43px; padding-inline:1px; }
+.r-insert-page-stories { width:146px; padding-inline:4px; }
+.r-insert-text .r-tool.large { min-width:47px; padding-inline:2px; }
+.r-insert-text .r-tool.small { justify-content:flex-start; min-width:26px; }
+.r-insert-symbols .r-split-large { width:43px; }
+.r-insert-symbols .r-split-large .split-arrow .tool-label { min-width:24px; text-align:center; }
 /** @brief 插图工具依独立原生按钮的大小排列，3D 模型保留分割下拉。 */
 .r-insert-illustrations { width:342px; padding-inline:4px; }
 .r-insert-illustrations .group-content { gap:0; align-items:flex-start; }
@@ -426,29 +456,82 @@ body.dark .ribbon[data-ribbon-tab='layout'] .r-group { border-right-color: var(-
 .r-layout-genko .tool-label { width: 29px; }
 .r-layout-arrange .r-tool.large { width: 52px; padding-inline: 0; }
 .r-layout-arrange .r-tool[data-menu='objectPosition'] { width: 46px; }
-.r-layout-arrange .r-tool[data-menu='objectWrap'] { width: 45px; }
+.r-layout-arrange .r-tool[data-menu='objectWrap'] { width: 45px; position:relative; }
 .r-layout-arrange .r-tool[data-menu='objectWrap'] .tool-label { width: 39px; }
+.r-layout-arrange .r-tool[data-menu='objectWrap'] .chevron { position:absolute; top:63px; inset-inline-start:calc(50% + 7px); }
 .r-layout-arrange .r-tool[data-action='objects'] { width: 58px; }
+.r-layout-arrange .r-split-large { width:52px; height:75px; }
+.r-layout-arrange .r-split-large .split-main { height:37.333px; padding-top:0; }
+.r-layout-arrange .r-split-large .split-arrow .tool-label { white-space:nowrap; }
+body:not(.dark) .r-layout-arrange .r-split-large:has(.split-main > [data-word-ribbon-state='disabled']) .split-arrow:disabled { opacity:1; }
+body:not(.dark) .r-layout-arrange .r-split-large .split-arrow:disabled :is(.tool-label,.chevron) { color:#999; }
 :is(.r-layout-page,.r-layout-arrange) .r-column { padding-inline-start: 2px; }
 .r-layout-page .r-column { margin-inline-start:8px; }
 :is(.r-layout-page,.r-layout-arrange) .r-tool.small-text { height: 25px; justify-content: flex-start; }
 .ribbon[data-ribbon-tab='layout'] .group-name { font-size: 12px; }
 .r-layout-page .group-name { padding-inline-end:28px; }
-.ribbon[data-ribbon-tab='layout'] .r-tool .chevron { color:var(--ink); }
+.ribbon[data-ribbon-tab='layout'] .r-tool .chevron { width:8px; height:8px; color:var(--ink); stroke-width:2.4; }
+body:not(.dark) .ribbon[data-ribbon-tab='layout'] :is(.r-layout-page,.r-layout-arrange) .r-tool[aria-expanded='true']:not(:disabled) {
+  background:#ebebeb;
+  border-color:#676767;
+}
+.r-layout-paragraph .r-number:has(input:disabled) { color:#999; }
+.r-layout-paragraph .r-number:has(input:disabled) [data-word-ribbon-glyph] { --word-ribbon-art-filter:grayscale(1) opacity(.44); }
 
-/** @brief 在 144 DPI 浅色界面按原生像素绘制布局命令图标及其禁用状态。 */
-@media (resolution: 1.5dppx) {
-  body:not(.dark) .ribbon[data-ribbon-tab='layout'] [data-word-layout-glyph] {
-    --word-layout-glyph-y: 0px;
-    background: url('../public/word-layout-controls.png') var(--word-layout-glyph-x) var(--word-layout-glyph-y) / 352px 48px no-repeat;
-    filter: none;
-    stroke: transparent;
-    fill: transparent;
-  }
-  body:not(.dark) .ribbon[data-ribbon-tab='layout'] [data-word-layout-glyph='small'] { --word-layout-glyph-y: -32px; }
-  body:not(.dark) .ribbon[data-ribbon-tab='layout'] [data-word-layout-glyph] > * { visibility: hidden; }
-  body:not(.dark) .r-layout-arrange button:disabled:has(> [data-word-layout-glyph]) { opacity: 1; color: #999; }
-  body:not(.dark) .r-layout-arrange button:disabled:has(> [data-word-layout-glyph]) :is(.tool-label,.chevron) { color: #999; }
+/** @brief 按实测的功能区图标基线校准控件，在系统缩放变化时保留逻辑间距。 */
+.ribbon[data-ribbon-tab='layout'] [data-word-layout-glyph] {
+  position:relative;
+  inset-inline-start:var(--word-layout-icon-left,0px);
+  top:var(--word-layout-icon-top,0px);
+}
+.r-layout-page [data-menu='writingDirection'],.r-layout-page :is([data-menu='breaks'],[data-menu='hyphenation']) {
+  --word-layout-icon-left:-.667px;
+}
+.r-layout-page [data-menu='orientation'],.r-layout-genko { --word-layout-icon-left:.667px; }
+.r-layout-page [data-menu='breaks'],.r-layout-paragraph .r-number { --word-layout-icon-top:-.667px; }
+.r-layout-page :is([data-menu='lineNumbers'],[data-menu='hyphenation']),.r-layout-arrange .r-column { --word-layout-icon-top:-1.334px; }
+.ribbon[data-ribbon-tab='layout'] .r-layout-arrange .r-column { margin-inline-start:-5.334px; }
+.r-layout-arrange [data-menu='objectAlign'] { --word-layout-icon-top:-.667px; }
+.r-layout-arrange [data-menu='objectWrap'] { --word-layout-icon-left:-2.667px; }
+.r-layout-arrange [data-action='objectLayer'][data-arg='forward'] { --word-layout-icon-left:-2px; }
+.r-layout-arrange [data-action='objects'] { --word-layout-icon-left:-.667px; --word-layout-icon-top:.667px; }
+
+/** @brief 原生图集在所有显示比例和缩放级别使用相同的图形及逻辑尺寸。 */
+[data-word-ribbon-atlas='layout'] { --word-ribbon-art: url('/word-layout-controls.png'); }
+[data-word-ribbon-atlas='document'] { --word-ribbon-art: url('/word-document-controls.png'); }
+[data-word-ribbon-atlas='main'] { --word-ribbon-art: url('/word-main-ribbon-controls.png'); }
+.ribbon[data-ribbon-tab] [data-word-ribbon-glyph][data-word-ribbon-atlas] {
+  --office-atlas: var(--word-ribbon-art);
+  --word-ribbon-glyph-size: 32px;
+  --word-ribbon-glyph-band: 0px;
+  display: inline-block;
+  flex: none;
+  width: var(--word-ribbon-glyph-size);
+  height: var(--word-ribbon-glyph-size);
+  background: transparent var(--word-ribbon-art) no-repeat
+    var(--word-ribbon-icon-offset) var(--word-ribbon-glyph-band) / var(--word-ribbon-sheet-width) 48px;
+  filter: var(--word-ribbon-art-filter,none);
+}
+.ribbon[data-ribbon-tab] [data-word-ribbon-glyph='small'][data-word-ribbon-atlas] {
+  --word-ribbon-glyph-size: 16px;
+  --word-ribbon-glyph-band: -32px;
+}
+.ribbon[data-ribbon-tab] [data-word-ribbon-glyph] > * { visibility: hidden; }
+.ribbon[data-ribbon-tab] button:disabled > [data-word-ribbon-glyph]:not([data-word-ribbon-state]) {
+  --word-ribbon-art-filter: grayscale(1);
+}
+body.dark .ribbon[data-ribbon-tab] [data-word-ribbon-glyph] {
+  --word-ribbon-art-filter: invert(.88) hue-rotate(180deg);
+}
+body.dark .ribbon[data-ribbon-tab] button:disabled > [data-word-ribbon-glyph]:not([data-word-ribbon-state]) {
+  --word-ribbon-art-filter: grayscale(1) invert(.88);
+}
+.ribbon[data-ribbon-tab] button:disabled:has(> [data-word-ribbon-state='disabled']) { opacity: 1; }
+body:not(.dark) .ribbon[data-ribbon-tab] button:disabled:has(> [data-word-ribbon-state='disabled']) :is(.tool-label,.chevron) { color: #999; }
+
+/** @brief 150% 比例按设备像素直接绘制，其它比例使用设备缩放后的图集。 */
+@media (min-resolution:1.499dppx) and (max-resolution:1.501dppx) {
+  .ribbon[data-ribbon-tab] [data-word-ribbon-glyph] { image-rendering: pixelated; }
 }
 
 /** @brief 在测量框中固定上下按钮的命中范围，并沿用选区字号换算显示单位。 */
@@ -465,7 +548,7 @@ body.dark .ribbon[data-ribbon-tab='layout'] .r-group { border-right-color: var(-
   border-radius: 3px;
   border: 1px solid var(--word-control-light-edge);
   padding: 1px 16px 1px 2px;
-  background: var(--panel);
+  background: var(--ribbon);
   appearance: textfield;
 }
 .r-number-value input::-webkit-inner-spin-button { appearance: none; }

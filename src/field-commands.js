@@ -2,11 +2,22 @@ import { TextSelection } from '@tiptap/pm/state';
 import { checkbox, dialog, field } from './dialogs.js';
 import { paragraph, textNode } from './model.js';
 import { evaluateWordTableFormula, isWordTableFormula, wordTableFormulaContext } from './word-table-formulas.js';
+import { numberingPresets } from './list-presets.js';
 
 const captionLabels = ['图','表','公式'];
 const styles = [['ARABIC','1, 2, 3, …'],['ROMAN','I, II, III, …'],['roman','i, ii, iii, …'],['ALPHABETIC','A, B, C, …'],['alphabetic','a, b, c, …']];
 const formats = ['yyyy-MM-dd','yyyy/M/d','yyyy年M月d日','M月d日','HH:mm','HH:mm:ss','yyyy-MM-dd HH:mm'];
 const kinds = [['DATE','DATE（日期）'],['TIME','TIME（时间）'],['TITLE','TITLE（标题）'],['AUTHOR','AUTHOR（作者）'],['FILENAME','FILENAME（文件名）']];
+/** @brief 插入编号窗口的本机列表，按显示顺序保存各编号格式。 */
+const insertedNumberStyles=[
+  ['ARABIC','1, 2, 3, …'],['ALPHABETIC','A, B, C, …'],['alphabetic','a, b, c, …'],
+  ['ROMAN','I, II, III, …'],['roman','i, ii, iii, …'],['stems','甲, 乙, 丙 …'],['branches','子, 丑, 寅 …'],
+  ['financial','壹, 贰, 叁 …'],['chinese','一, 二, 三 (简)…'],['period','⒈, ⒉, ⒊ …'],
+  ['parentheses','⑴, ⑵, ⑶ …'],['circled','①, ②, ③ …'],['chineseParentheses','㈠, ㈡, ㈢ …'],['default','使用默认编号'],
+];
+/** @brief 封闭字形编号按本机可用的字形数和递增起点记录。 */
+const insertedNumberSets={stems:'甲乙丙丁戊己庚辛壬癸',branches:'子丑寅卯辰巳午未申酉戌亥'};
+const insertedNumberRanges={period:[0x2488,20],parentheses:[0x2474,20],circled:[0x2460,10],chineseParentheses:[0x3220,10]};
 
 function datetime(date, format) {
   const pad = value=>String(value).padStart(2,'0');
@@ -17,7 +28,14 @@ function datetime(date, format) {
   return format.replace(/yyyy|MM|dd|HH|mm|ss|M|d/g,token=>parts[token]);
 }
 
+/**
+ * @brief 转换 Word 的阿拉伯数字、重复字母和罗马数字编号。
+ * @param {number} number 正整数编号。
+ * @param {string} format Word 编号格式及其大小写。
+ * @returns {string} 对应编号文本。
+ */
 function ordinal(number, format) {
+  /// 字母格式在 Z 后使用 AA、BB 等重复字母，序列域和插入编号共用此规则。
   if (format.toUpperCase()==='ARABIC') return String(number);
   let value = '';
   if (format.toUpperCase()==='ALPHABETIC') {
@@ -30,6 +48,68 @@ function ordinal(number, format) {
     }
   }
   return format===format.toLowerCase()?value.toLowerCase():value;
+}
+
+/**
+ * @brief 生成普通简体或财务大写的中文编号。
+ * @param {number} number 正整数编号。
+ * @param {boolean} financial 使用财务大写格式时为真。
+ * @returns {string} 含进位和必要零位的中文编号。
+ */
+function chineseOrdinal(number,financial) {
+  /// 每四位数字作为一个组，每组单独处理千百十位和省略的零位。
+  const digits=financial?'零壹贰叁肆伍陆柒捌玖':'零一二三四五六七八九';
+  const units=financial?['','拾','佰','仟']:['','十','百','千'];
+  const groups=String(number).match(/\d{1,4}(?=(?:\d{4})*$)/g);
+  let result='';
+  let zero=false;
+  for (const [index,group] of groups.entries()) {
+    if (!Number(group)) { zero=Boolean(result); continue; }
+    const raw=String(Number(group));
+    if (result&&(zero||raw.length<4)) result+=digits[0];
+    zero=false;
+    for (const [position,char] of [...raw].entries()) {
+      const digit=Number(char), power=raw.length-position-1;
+      if (!digit) { zero=Boolean(result); continue; }
+      if (zero) result+=digits[0];
+      zero=false;
+      const shortTen=!financial&&!result&&digit===1&&power===1;
+      result+=(shortTen?'':digits[digit])+units[power];
+    }
+    result+=['','万','亿'][groups.length-index-1];
+    zero=false;
+  }
+  return result;
+}
+
+/**
+ * @brief 获取所选编号类型允许的最大全数字。
+ * @param {string} format 本机编号类型。
+ * @returns {number} 正整数上限。
+ */
+function insertedNumberLimit(format) {
+  /// 封闭样式按字符数量限定，罗马和重复字母按各自的编号取值范围限定。
+  const ordinalLimits={ROMAN:3999,ALPHABETIC:32767};
+  return insertedNumberSets[format]?.length??insertedNumberRanges[format]?.[1]??ordinalLimits[format.toUpperCase()]??999999999;
+}
+
+/**
+ * @brief 校验并格式化“编号”窗口中提供的数字与类型。
+ * @param {string} text 输入窗口的值。
+ * @param {string} format 选中的本地编号类型。
+ * @returns {string|null} 有效的编号文字。
+ */
+function insertedNumber(text,format) {
+  /// 每种封闭字符格式使用实际字符范围，序号不越出对应的字形块。
+  const value=text.normalize('NFKC').trim();
+  if (!/^\d{1,9}$/.test(value)) return null;
+  const number=Number(value);
+  if (!number||number>insertedNumberLimit(format)) return null;
+  if (insertedNumberSets[format]) return insertedNumberSets[format][number-1];
+  const range=insertedNumberRanges[format];
+  if (range) return String.fromCodePoint(range[0]+number-1);
+  if (format==='financial'||format==='chinese') return chineseOrdinal(number,format==='financial');
+  return ordinal(number,format);
 }
 
 function evaluated(instruction, state, sequences, date) {
@@ -104,6 +184,40 @@ export function fieldActions(app) {
     editor.chain().focus().insertContent(fieldNode(instruction,initial)).run();
   };
   return {
+    /** @brief 通过 Word 的编号窗口将选中的编号形式作为正文插入。 */
+    async insertNumber() {
+      /// 记录源编辑器及当前列表编号格式，窗口关闭后只写回同一文档。
+      const editor=app.editor;
+      if (!app.isEditable()) return;
+      const listFormat=numberingPresets[editor.getAttributes('orderedList').numberStyle]?.format;
+      const fallback=({
+        upperLetter:'ALPHABETIC',lowerLetter:'alphabetic',upperRoman:'ROMAN',lowerRoman:'roman',chineseCounting:'chinese',
+      })[listFormat]||'ARABIC';
+      /// 默认样式随当前编号列表，普通正文沿用常规数字格式。
+      const selectedFormat=format=>format==='default'?fallback:format;
+      const result=await dialog('编号',field('编号(N)','number','',{required:true})+
+        field('编号类型(T)','format','ARABIC',{options:insertedNumberStyles,rows:6}),{
+        className:'office-native-dialog word-insert-number-dialog',
+        setup(form) {
+          /// 输入值和样式变化时清除上一次验证消息，按确定时校验双方。
+          const input=form.elements.number;
+          input.inputMode='numeric';
+          input.maxLength=9;
+          input.focus();
+          form.oninput=()=>input.setCustomValidity('');
+          form.onsubmit=event=>{
+            const format=selectedFormat(form.elements.format.value);
+            if (insertedNumber(input.value,format)!==null) return;
+            event.preventDefault();
+            input.setCustomValidity(`数字必须介于 1 和 ${insertedNumberLimit(format)} 之间。`);
+            input.reportValidity();
+          };
+        },
+      });
+      if (!result||app.editor!==editor||!app.isEditable()) return;
+      const text=insertedNumber(result.number,selectedFormat(result.format));
+      if (text!=null) editor.chain().focus().insertContent(textNode(text)).run();
+    },
     /** @brief 用原生计算域将当前表格公式插入到单元格。 */
     tableFormula: async () => {
       const editor=app.editor;

@@ -1,0 +1,126 @@
+{
+  "width": 1408,
+  "tabs": {
+    "home": {
+      "large": {
+        ":clipboard:paste": 0,
+        "proof": 1
+      },
+      "small": {
+        ":clipboard:cut": 0,
+        ":clipboard:copy": 1,
+        "formatPainter": 2,
+        "growFont": 3,
+        "shrinkFont": 4,
+        "case": 5,
+        "clearFormat": 6,
+        "ruby": 7,
+        "characterBorder": 8,
+        "mark:bold": 9,
+        "mark:italic": 10,
+        "mark:underline": 11,
+        "mark:strike": 12,
+        "mark:subscript": 13,
+        "mark:superscript": 14,
+        "textEffects": 15,
+        "shadeText": 16,
+        "enclose": 17,
+        "bulletList": 18,
+        "orderedList": 19,
+        "lists": 20,
+        "indent:-18": 21,
+        "indent:18": 22,
+        "asianLayout": 23,
+        "sort": 24,
+        "marks": 25,
+        "align:left": 26,
+        "align:center": 27,
+        "align:right": 28,
+        "align:justify": 29,
+        "align:distributed": 30,
+        "spacing": 31,
+        "paragraphBorder:recent": 32,
+        "find": 33,
+        "replaceDialog": 34,
+        "select": 35
+      }
+    },
+    "insert": {
+      "large": {
+        "cover": 2,
+        "blankPage": 3,
+        "pageBreak": 4,
+        "insertTable": 5,
+        "pictures": 6,
+        "shapes": 7,
+        "insertIcons": 8,
+        "insertModel3D": 9,
+        "diagram": 10,
+        "chart": 11,
+        "screenImage": 12,
+        "newComment": 13,
+        "headers": 14,
+        "footers": 15,
+        "pageNumbers": 16,
+        "textBox": 17,
+        "parts": 18,
+        "wordArt": 19,
+        ":dropCap": 20,
+        "equationEdit": 21,
+        "symbols": 22,
+        "insertNumber": 23
+      },
+      "small": {
+        "links": 36,
+        "bookmark": 37,
+        "crossReference": 38,
+        "signature": 39,
+        "dateTime": 40,
+        "insertObject": 41
+      }
+    },
+    "design": {
+      "large": {
+        "themes": 24,
+        "themeColors": 25,
+        "themeFonts": 26,
+        "watermarks": 27,
+        "pageColor": 28,
+        "pageBorder": 29
+      },
+      "small": {
+        "documentSpacing": 42,
+        "themeEffects": 43,
+        "defaultStyle": 44
+      }
+    },
+    "view": {
+      "large": {
+        "readMode": 30,
+        "printMode": 31,
+        "webMode": 32,
+        "focus": 33,
+        "immersiveReader": 34,
+        "vertical": 35,
+        "sidePages": 36,
+        "zoomDialog": 37,
+        "zoom100": 38,
+        "newWindow": 39,
+        "arrangeAll": 40,
+        "toggleSplit": 41,
+        "windowSwitch": 42,
+        "macros": 43
+      },
+      "small": {
+        "outline": 45,
+        "draftMode": 46,
+        "onePage": 47,
+        "multiplePages": 48,
+        "pageWidth": 49,
+        "sideBySide": 50,
+        ":syncScroll": 51,
+        ":resetComparison": 52
+      }
+    }
+  }
+}

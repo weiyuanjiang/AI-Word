@@ -8,8 +8,13 @@ export const icon = (name, classes = '') => `<i data-icon="${h(name)}" class="${
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 
+/**
+ * @brief 为控件绘制图标并绑定原生功能区图集。
+ * @param {Document|HTMLElement} root 要处理的界面范围。
+ */
 export function paintIcons(root = document) {
   for (const marker of $$('i[data-icon]', root)) {
+    /// 保留矢量图标的语义与命令作用域，图集只决定当前控件的画法。
     const asset=nativeImageFor(marker);
     const glyphName=marker.dataset.icon;
     let node;
@@ -40,24 +45,30 @@ export function paintIcons(root = document) {
       const glyph=lucide[glyphName]||lucide.Square;
       node=lucide.createElement(glyph,{class:`icon ${marker.className}`,'aria-hidden':'true','stroke-width':'1.45'});
     }
-    /// 记录布局命令的原生图集格，浅色 144 DPI 下由样式表选择。
-    if (asset?.layoutGlyph) {
-      const {large,slot}=asset.layoutGlyph;
-      node.dataset.wordLayoutGlyph=large?'large':'small';
-      node.style.setProperty('--word-layout-glyph-x',`${-(large?32:16)*slot}px`);
-    }
-    /// 引用、邮件、审阅使用设备大小相同的原生图标，同时保留控件原先的可缩放图形。
-    if (asset?.documentGlyph) {
-      const {large,slot}=asset.documentGlyph;
+    if (asset?.nativeGlyph) {
+      /// 保存每个比例均使用的图集位置，并记录图标是否来自原生禁用状态。
+      const {large,slot,width,sheet,disabled}=asset.nativeGlyph;
       if (node.classList.contains('glyph-text')) {
         const bitmap=node.ownerDocument.createElement('span');
         bitmap.className=`icon ${marker.className}`;
         bitmap.setAttribute('aria-hidden','true');
-        bitmap.append(node);
         node=bitmap;
       }
-      node.dataset.wordDocumentGlyph=large?'large':'small';
-      node.style.setProperty('--word-document-glyph-x',`${-(large?32:16)*slot}px`);
+      const band=large?'large':'small';
+      const offset=`${-(large?32:16)*slot}px`;
+      node.dataset.wordRibbonGlyph=band;
+      node.dataset.wordRibbonAtlas=sheet;
+      node.dataset.wordRibbonSlot=String(slot);
+      if (disabled) node.dataset.wordRibbonState='disabled';
+      node.style.setProperty('--word-ribbon-icon-offset',offset);
+      node.style.setProperty('--word-ribbon-sheet-width',`${width}px`);
+      if (sheet==='layout') {
+        node.dataset.wordLayoutGlyph=band;
+        node.style.setProperty('--word-layout-glyph-x',offset);
+      } else if (sheet==='document') {
+        node.dataset.wordDocumentGlyph=band;
+        node.style.setProperty('--word-document-glyph-x',offset);
+      }
     }
     marker.replaceWith(node);
   }
