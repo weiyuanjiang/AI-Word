@@ -11,6 +11,7 @@ import { tableDesignSelection,tableLookControls,tableStyleStrip } from './table-
 import { wordDesignColors } from './word-design.js';
 import { modelViewStrip } from './word-model-tools.js';
 import { wordInkPenRibbon } from './word-ink-tools.js';
+import { bibliographyStyles } from './word-bibliography.js';
 
 export const tabs = { file:'文件',home:'开始',insert:'插入',draw:'绘图',design:'设计',layout:'布局',references:'引用',mailings:'邮件',review:'审阅',view:'视图',help:'帮助',tableDesign:'表设计',table:'表布局',picture:'图片格式',shapeFormat:'形状格式',smartArtDesign:'SmartArt 设计',smartArtFormat:'格式',chartDesign:'图表设计',chartFormat:'格式',model3D:'3D 模型',headerFooter:'页眉和页脚',equation:'公式' };
 export const styles = [ ['normal', '正文', 'AaBbCcDd'], ['compact', '无间隔', 'AaBbCc'], ['h1', '标题 1', '标题 1'], ['h2', '标题 2', '标题 2'], ['h3', '标题 3', '标题 3'], ['title', '标题', '标题'], ['subtitle', '副标题', '副标题'], ['quote', '引用', 'AaBbCcDd'] ];
@@ -20,7 +21,7 @@ const glyph = name => name ? icon(name) : '';
 
 function tool(name, label, action, options = {}) {
   const text = options.large || options.text;
-  return `<button type="button" class="r-tool ${options.large ? 'large' : text ? 'small-text' : 'small'} ${options.color || ''} ${options.active ? 'active' : ''}" title="${h(label)}" aria-label="${h(label)}" ${actionAttrs(action, options.arg, options.menu)} ${options.active!==undefined?`aria-pressed="${Boolean(options.active)}"`:''} ${options.disabled ? 'disabled' : ''}>${glyph(name)}${text ? `<span class="tool-label">${h(label)}</span>` : ''}${options.menu ? arrow() : ''}</button>`;
+  return `<button type="button" class="r-tool ${options.large ? 'large' : text ? 'small-text' : 'small'} ${options.color || ''} ${options.active ? 'active' : ''}" title="${h(label)}" aria-label="${h(label)}" ${actionAttrs(action, options.arg, options.menu)} ${options.active!==undefined?`aria-pressed="${Boolean(options.active)}"`:''} ${options.disabled ? 'disabled' : ''}>${glyph(name)}${text ? `<span class="tool-label">${h(options.display||label)}</span>` : ''}${options.menu ? arrow() : ''}</button>`;
 }
 
 /**
@@ -32,13 +33,13 @@ function tool(name, label, action, options = {}) {
  * @param {object} options 控件大小、启用状态和文字显示选项。
  * @returns {string} 分割按钮及可独立定位的交互区域。
  */
-function splitTool(name,label,action,menuKey,{large=false,arg,active,disabled,swatch,text=false}={}) {
+function splitTool(name,label,action,menuKey,{large=false,arg,active,disabled,menuDisabled=disabled,swatch,text=false,display=label}={}) {
   /// 小型命令可在主按钮中显示标题，大型命令沿用图标下方的组合区域。
   const status=active!==undefined?`aria-pressed="${Boolean(active)}"`:'';
   const classes=`r-split ${large?'r-split-large':'r-split-small'}${swatch?' r-split-color':''}`;
   return `<div class="${classes}"${swatch?` style="--command-swatch:${h(swatch)}"`:''}>
     <button type="button" class="r-tool split-main" title="${h(label)}" aria-label="${h(label)}" ${actionAttrs(action,arg)} ${status} ${disabled?'disabled':''}>${glyph(name)}${text?`<span class="tool-label">${h(label)}</span>`:''}${swatch?'<span class="command-swatch" aria-hidden="true"></span>':''}</button>
-    <button type="button" class="r-tool split-arrow" title="${h(label)}选项" aria-label="${h(label)}选项" ${actionAttrs(null,null,menuKey)} ${disabled?'disabled':''}>${large?`<span class="tool-label">${h(label)}</span>`:''}${arrow()}</button>
+    <button type="button" class="r-tool split-arrow" title="${h(label)}选项" aria-label="${h(label)}选项" ${actionAttrs(null,null,menuKey)} ${menuDisabled?'disabled':''}>${large?`<span class="tool-label">${h(display)}</span>`:''}${arrow()}</button>
   </div>`;
 }
 
@@ -243,20 +244,20 @@ function layout(ctx) {
  * @param {object} context 文档的引用记录及选项。
  * @returns {string[]} 引用工具组。
  */
-function references({noteCount,citationStyle,referenceState}) {
-  /// 只在文档已包含可更新的对应目录或索引时启用更新按钮。
-  return [group('目录',menu('FileText','目录','toc') + column(lmenu('ListPlus','添加文字','headingLevels'),line('FileCheck','更新目录','updateToc',{disabled:!referenceState.toc}))),
+function references({noteCount,citationStyle,referenceState,editor}) {
+  /// 目录入口和读取型命令保留独立尺寸，更新题注和索引根据文档内容启用。
+  return [group('目录',menu('FileText','目录','toc') + column(lmenu('ListPlus','添加文字','headingLevels'),line('FileCheck','更新目录','updateToc',{disabled:!editor.isEditable})),null,'r-reference-toc'),
     group('脚注',big('=ab¹','插入脚注','footnote') + column(line('Files','插入尾注','endnote'),
-      splitTool('StepForward','下一条脚注','nextNote','nextNotes',{text:true}),line('FileText','显示备注','notes',{disabled:!noteCount})), 'footnoteSettings'),
+      splitTool('StepForward','下一条脚注','nextNote','nextNotes',{text:true}),line('FileText','显示备注','notes',{disabled:!noteCount})), 'footnoteSettings','r-reference-notes'),
     group('引文与书目', menu('BookPlus','插入引文','citation',{ color:'green' }) + column(line('Library','管理源','sources'),
-      `<label class="r-inline-label">样式: <select data-change="citationStyle" aria-label="引文样式">${['APA','MLA','GB/T 7714'].map(value=>`<option${value===citationStyle?' selected':''}>${value}</option>`).join('')}</select></label>`,
-      lmenu('BookOpen','书目','bibliographyMenu'))),
+      `<label class="r-inline-label r-citation-style">${icon('BookCheck')}<span>样式:</span><select data-change="citationStyle" aria-label="引文样式">${bibliographyStyles.map(([value])=>`<option${value===citationStyle?' selected':''}>${h(value)}</option>`).join('')}</select></label>`,
+      lmenu('BookOpen','书目','bibliographyMenu')),null,'r-reference-citations'),
     group('题注',big('FileImage','插入题注','caption',{ color:'blue' }) + column(line('ListTree','插入表目录','tableIndex'),
-      line('FileCheck','更新表格','tableIndex',{arg:'update',disabled:!referenceState.figures}),line('ExternalLink','交叉引用','crossReference'))),
-    group('索引',big('FilePlus2','标记条目','markIndexEntry',{ color:'green' }) + column(line('FileText','插入索引','insertIndex'),
-      line('FileCheck','更新索引','insertIndex',{arg:'update',disabled:!referenceState.index}))),
+      line('FileCheck','更新表格','tableIndex',{arg:'update',disabled:!referenceState.figures}),line('ExternalLink','交叉引用','crossReference')),null,'r-reference-captions'),
+    group('索引',big('FilePlus2','标记条目','markIndexEntry',{ color:'green',display:'标记\n条目' }) + column(line('FileText','插入索引','insertIndex'),
+      line('FileCheck','更新索引','insertIndex',{arg:'update',disabled:!referenceState.index})),null,'r-reference-index'),
     group('引文目录',big('FileCheck','标记引文','markCitation',{ color:'green' }) + column(line('ListTree','插入引文目录','insertAuthorities'),
-      line('FileCheck','更新引文目录','insertAuthorities',{arg:'update',disabled:!referenceState.authorities})))];
+      line('FileCheck','更新引文目录','insertAuthorities',{arg:'update',disabled:!referenceState.authorities})),null,'r-reference-authorities')];
 }
 
 /**
@@ -264,16 +265,21 @@ function references({noteCount,citationStyle,referenceState}) {
  * @param {object} context 收件人计数、当前位置和合并类型。
  * @returns {string[]} 邮件工具组。
  */
-function mailings({ mergeCount, recipient, mergeKind, mergePreview, mergeHighlighted }) {
+function mailings({ mergeCount, mergeSourceCount, recipient, mergeKind, mergePreview, mergeHighlighted }) {
   /// 在数据源可用时启用预览、查找和匹配域。
   const empty = !mergeCount;
-  return [group('创建',big('Mail','中文信封','chineseEnvelope') + big('Mails','信封','envelope') + big('Tags','标签','labels',{ color:'blue' })),
-    group('开始邮件合并',menu('MailPlus','开始邮件合并','mergeStart',{ color:'blue' }) + menu('ContactRound','选择收件人','mergeRecipients',{ color:'blue' }) + big('ContactRound','编辑收件人列表','recipients',{ disabled:empty })),
-    group('编写和插入域',big('Highlighter','突出显示合并域','highlightFields',{disabled:empty,active:mergeHighlighted}) + big('Text','地址块','addressBlock',{ disabled:empty }) + big('FileText','问候语','greeting',{ disabled:empty }) +
-      splitTool('TableProperties','插入合并域','insertDefaultField','mergeFields',{large:true,disabled:empty||mergePreview}) +
-      column(lmenu('Files','规则','mergeRules',{ disabled:empty }),line('LayoutList','匹配域','matchMergeFields',{ disabled:empty }),line('FileCheck','更新标签','updateMergeLabels',{disabled:empty||mergeKind!=='标签'||mergePreview}))),
-    group('预览结果',big('=«ABC»','预览结果','mergePreview',{disabled:empty,active:mergePreview}) + column(row(small('SkipBack','第一条记录','mergeNavigate',{ arg:'first',disabled:empty||recipient===0 }),small('ChevronLeft','上一条记录','mergeNavigate',{ arg:-1,disabled:empty||recipient===0 }),`<input class="recipient-number" type="number" data-change="recipient" min="1" max="${mergeCount||1}" value="${recipient+1}" aria-label="记录编号" ${empty?'disabled':''}>`,small('ChevronRight','下一条记录','mergeNavigate',{ arg:1,disabled:empty||recipient===mergeCount-1 }),small('SkipForward','最后一条记录','mergeNavigate',{ arg:'last',disabled:empty||recipient===mergeCount-1 })),line('Search','查找收件人','findRecipient',{ disabled:empty }),line('ListChecks','检查错误','checkMerge',{ disabled:empty }))),
-    group('完成',menu('Files','完成并合并','mergeFinish',{ disabled:empty }))];
+  return [group('创建',big('Mail','中文信封','chineseEnvelope') + big('Mails','信封','envelope') + big('Tags','标签','labels',{color:'blue',display:'标\n签'}),null,'r-mail-create'),
+    group('开始邮件合并',menu('MailPlus','开始邮件合并','mergeStart',{color:'blue',display:'开始\n邮件合并'}) + menu('ContactRound','选择收件人','mergeRecipients',{color:'blue',display:'选择\n收件人'}) +
+      big('ContactRound','编辑收件人列表','recipients',{disabled:!mergeSourceCount,display:'编辑\n收件人列表'}),null,'r-mail-start'),
+    group('编写和插入域',big('Highlighter','突出显示合并域','highlightFields',{disabled:empty,active:mergeHighlighted,display:'突出显示\n合并域'}) + big('Text','地址块','addressBlock',{ disabled:empty }) + big('FileText','问候语','greeting',{ disabled:empty }) +
+      splitTool('TableProperties','插入合并域','insertDefaultField','mergeFields',{large:true,disabled:empty||mergePreview,display:'插入\n合并域'}) +
+      column(lmenu('Files','规则','mergeRules',{disabled:empty||mergePreview}),line('LayoutList','匹配域','matchMergeFields',{disabled:empty||mergePreview}),
+        line('FileCheck','更新标签','updateMergeLabels',{disabled:empty||mergeKind!=='标签'||mergePreview})),null,'r-mail-fields'),
+    group('预览结果',big('=«ABC»','预览结果','mergePreview',{disabled:empty,active:mergePreview}) + column(row(small('SkipBack','第一条记录','mergeNavigate',{arg:'first',disabled:empty||recipient===0}),
+      small('ChevronLeft','上一条记录','mergeNavigate',{arg:-1,disabled:empty||recipient===0}),`<input class="recipient-number" type="number" data-change="recipient" min="1" max="${mergeCount||1}" value="${empty?'':recipient+1}" aria-label="记录编号" ${empty?'disabled':''}>`,
+      small('ChevronRight','下一条记录','mergeNavigate',{arg:1,disabled:empty||recipient===mergeCount-1}),small('SkipForward','最后一条记录','mergeNavigate',{arg:'last',disabled:empty||recipient===mergeCount-1})),
+      line('Search','查找收件人','findRecipient',{disabled:empty}),line('ListChecks','检查错误','checkMerge',{disabled:empty})),null,'r-mail-preview'),
+    group('完成',menu('Files','完成并合并','mergeFinish',{disabled:empty}),null,'r-mail-finish')];
 }
 
 /**
@@ -284,25 +290,33 @@ function mailings({ mergeCount, recipient, mergeKind, mergePreview, mergeHighlig
 function review(ctx) {
   /// 批注导航仅在文档存在批注时可用，删除要求选中一条批注。
   const noComments = !ctx.commentCount;
-  const noRevisions=!ctx.hasRevisions;
   const display=({simple:'简单标记',all:'所有标记',final:'无标记',original:'原始状态'})[ctx.reviewDisplay];
-  return [group('校对',big('PenLine','编辑器','proof',{ color:'blue' })+
-      column(lmenu('SpellCheck','拼写和语法','spellOptions'),line('=ABC','字数统计','wordCount'))),
-    group('语音',big('AudioLines','大声朗读','readAloud',{ color:'blue' })),
-    group('辅助功能',splitTool('Accessibility','检查辅助功能','accessibility','accessibilityMenu',{large:true})),
-    group('语言',menu('Globe','语言','language',{color:'blue'})),
-    group('中文简繁转换',menu('Languages','中文简繁转换','chineseConvert')),
-    group('批注',column(line('MessageSquarePlus','新建批注','newComment',{disabled:!ctx.editor.isEditable}),line('MessageSquareX','删除','deleteComment',{disabled:!ctx.selectedComment||!ctx.editor.isEditable}),
-      splitTool('MessageSquare','显示批注','comments','commentDisplay',{text:true}))+
-      column(line('ArrowLeft','上一条','commentNavigate',{arg:-1,disabled:noComments}),line('ArrowRight','下一条','commentNavigate',{arg:1,disabled:noComments}))),
-    group('标记',menu('ListFilter','筛选所有标记','markupFilter')+column(lmenu('',display,'reviewDisplay'),
-      lmenu('ListChecks','显示标记','reviewMarkup'),splitTool('PanelRight','审阅窗格','revisions','reviewPane',{text:true})),'reviewOptions'),
+  const readOnly=!ctx.editor.isEditable;
+  return [group('校对',big('PenLine','编辑器','proof',{color:'blue',display:'编\n辑器'})+
+      menu('SpellCheck','拼写和语法','spellOptions',{display:'拼写和\n语法'})+big('BookOpen','同义词库','thesaurus')+
+      big('=123','字数统计','wordCount',{display:'字数\n统计'}),null,'r-review-proof'),
+    group('语音',big('AudioLines','大声朗读','readAloud',{color:'blue',display:'大声\n朗读'}),null,'r-review-voice'),
+    group('辅助功能',splitTool('Accessibility','检查辅助功能','accessibility','accessibilityMenu',{large:true,display:'检查\n辅助功能'}),null,'r-review-accessibility'),
+    group('语言',menu('Globe','语言','language',{color:'blue'}),null,'r-review-language'),
+    group('中文简繁转换',column(line('Languages','繁转简','convertChinese',{arg:'simplified',disabled:readOnly}),
+      line('Languages','简转繁','convertChinese',{arg:'traditional',disabled:readOnly}),
+      line('Languages','简繁转换','chineseConvertDialog',{disabled:readOnly})),null,'r-review-chinese'),
+    group('批注',big('MessageSquarePlus','新建批注','newComment',{disabled:readOnly,display:'新建\n批注'})+
+      splitTool('MessageSquareX','删除','deleteComment','deleteComments',{large:true,disabled:!ctx.selectedComment||readOnly,menuDisabled:noComments||readOnly})+
+      big('ArrowLeft','上一条','commentNavigate',{arg:-1,disabled:noComments})+
+      big('ArrowRight','下一条','commentNavigate',{arg:1,disabled:noComments})+
+      splitTool('MessageSquare','显示批注','comments','commentDisplay',{large:true}),null,'r-review-comments'),
+    group('标记',menu('ListFilter','筛选所有标记','markupFilter',{display:'筛选所有\n标记'})+
+      column(lmenu('FilePenLine',display,'reviewDisplay'),lmenu('ListChecks','显示标记','reviewMarkup'),
+        splitTool('PanelRight','审阅窗格','revisions','reviewPane',{text:true})),'reviewOptions','r-review-markup'),
     group('修订',splitTool('FilePenLine','修订','tracking','tracking',{large:true,active:ctx.tracking})+
-      splitTool('FileCheck','接受','applySelectedRevision','accept',{large:true,arg:'keep,,next',disabled:noRevisions||!ctx.editor.isEditable})+
-      splitTool('FileX','拒绝','applySelectedRevision','reject',{large:true,arg:'discard,,next',disabled:noRevisions||!ctx.editor.isEditable})+
-      column(line('ArrowLeft','上一处','revisionNavigate',{arg:-1,disabled:noRevisions}),line('ArrowRight','下一处','revisionNavigate',{arg:1,disabled:noRevisions}))),
-    group('比较',menu('Files','比较','compareMenu',{color:'blue'})), group('保护',menu('LockKeyhole','保护','protectMenu',{color:'orange'})),
-    group('墨迹',big('PenOff',ctx.inkHidden?'显示墨迹':'隐藏墨迹','inkVisibility',{active:ctx.inkHidden}))];
+      splitTool('FileCheck','接受','applySelectedRevision','accept',{large:true,arg:'keep,,next',disabled:readOnly})+
+      splitTool('FileX','拒绝','applySelectedRevision','reject',{large:true,arg:'discard,,next',disabled:readOnly})+
+      column(line('ArrowLeft','上一处','revisionNavigate',{arg:-1}),line('ArrowRight','下一处','revisionNavigate',{arg:1})),null,'r-review-changes'),
+    group('比较',menu('Files','比较','compareMenu',{color:'blue'}),null,'r-review-compare'),
+    group('保护',big('LockKeyhole','限制编辑','restrict',{color:'orange'}),null,'r-review-protect'),
+    group('墨迹',splitTool('PenOff',ctx.inkHidden?'显示墨迹':'隐藏墨迹','inkVisibility','reviewInk',{large:true,active:ctx.inkHidden,
+      display:ctx.inkHidden?'显示墨\n迹':'隐藏墨\n迹'}),null,'r-review-ink')];
 }
 
 function check(label, action, checked) {

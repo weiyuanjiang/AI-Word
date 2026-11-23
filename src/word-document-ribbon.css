@@ -1,0 +1,434 @@
+/**
+ * @file word-document-ribbon.css
+ * @brief 引用、邮件和审阅功能区的本机组宽、文字换行、命中区与下拉控件。
+ */
+
+/** @brief 使用 100 像素功能区和原生三行控制槽位，触控模式沿用全局放大尺寸。 */
+body:not(.word-touch-mode) .ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) {
+  height:101px;
+  padding:3px 25px 0 1px;
+}
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-group {
+  min-width:0;
+  padding-inline:4px;
+  border-right-color:transparent;
+  position:relative;
+}
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-group::after {
+  content:'';
+  position:absolute;
+  inset:1px -1px 4px auto;
+  width:1px;
+  pointer-events:none;
+  background:var(--line);
+}
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .group-content { gap:1px; }
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .group-name { font-size:12px; transform:translateY(-1px); }
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) :is(.r-tool.large,.r-split-large) {
+  min-width:var(--word-command-width,41px);
+  width:var(--word-command-width,41px);
+  padding-inline:0;
+}
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) :is(.r-tool.large,.r-split-large) .tool-label {
+  white-space:pre-line;
+  text-align:center;
+  max-width:100%;
+  line-height:1.25;
+}
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-tool.large > .icon:not(.chevron) {
+  width:32px;
+  height:32px;
+  margin-bottom:0;
+}
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-tool.large { padding-top:1.667px; }
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-split-large .split-main { height:37px; padding-top:0; }
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-tool.small-text { justify-content:flex-start; height:25px; }
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-column { gap:1px; }
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-split-small .split-main {
+  gap:3px;
+  justify-content:flex-start;
+}
+.ribbon:is([data-ribbon-tab=references],[data-ribbon-tab=mailings],[data-ribbon-tab=review]) .r-tool .chevron { color:var(--ink); }
+
+/** @brief 引用组按目录、脚注、引文及三类引用对象分配独立宽度。 */
+.r-reference-toc { width:155px; --word-command-width:53px; }
+.r-reference-toc .r-column .r-tool { padding-inline-start:0; }
+.r-reference-notes { width:184px; --word-command-width:57px; }
+.r-reference-notes .r-split-small .split-main { min-width:101px; }
+.r-reference-citations { width:181px; --word-command-width:56px; }
+.r-reference-captions { width:162px; --word-command-width:59px; }
+.r-reference-index { width:139px; --word-command-width:46px; }
+.r-reference-authorities { width:174px; --word-command-width:59px; }
+.r-citation-style { display:flex; align-items:center; gap:2px; height:24px; padding-inline-start:3px; }
+.r-citation-style > .icon { width:16px; height:16px; }
+.r-citation-style select {
+  width:65px;
+  height:23px;
+  border:1px solid #aaa;
+  border-radius:2px;
+  background:var(--ribbon);
+  padding:0 2px;
+}
+
+/** @brief 邮件合并记录槽包括两个跳转方向、记录编辑框和两侧端点。 */
+.r-mail-create { width:155px; --word-command-width:42px; }
+.r-mail-create [data-action=chineseEnvelope] { --word-command-width:62px; }
+.r-mail-create [data-action=envelope] { --word-command-width:38px; }
+.r-mail-start { width:201px; --word-command-width:58px; }
+.r-mail-start .group-content { padding-left:9px; }
+.r-mail-start [data-menu=mergeRecipients] { --word-command-width:58px; }
+.r-mail-start [data-action=recipients] { --word-command-width:66px; }
+.ribbon[data-ribbon-tab=mailings] .r-mail-start [data-action=recipients] .tool-label { white-space:pre; }
+.r-mail-fields { width:290px; --word-command-width:43px; }
+.r-mail-fields [data-action=highlightFields] { --word-command-width:59px; }
+.r-mail-fields .r-split-large { --word-command-width:53px; }
+.r-mail-fields .r-column { margin-inline-start:-1px; }
+.r-mail-preview { width:246px; --word-command-width:67px; }
+.r-mail-preview .r-row { gap:0; }
+.r-mail-preview .r-row .r-tool { min-width:25px; padding:0; }
+.r-mail-preview .recipient-number {
+  width:63px;
+  height:21px;
+  margin:0 3px;
+  appearance:textfield;
+  border:1px solid #acacac;
+  border-radius:2px;
+  padding:1px 4px;
+  text-align:center;
+  background:var(--ribbon);
+}
+.r-mail-preview .recipient-number:disabled { background:var(--chrome); border-color:var(--line); }
+.r-mail-preview .recipient-number::-webkit-inner-spin-button { appearance:none; }
+.r-mail-finish { width:80px; --word-command-width:70px; }
+
+/** @brief 审阅按照宽按钮、组合按钮和三行标记控件安排原生顺序。 */
+.r-review-proof { width:201px; --word-command-width:49px; }
+.r-review-proof [data-action=proof] { --word-command-width:52px; }
+.r-review-proof [data-action=thesaurus] { --word-command-width:49px; }
+.r-review-proof [data-menu=spellOptions] { --word-command-width:43px; }
+.r-review-proof [data-action=wordCount] { --word-command-width:48px; }
+.r-review-voice { width:57px; --word-command-width:46px; }
+.r-review-voice .group-content { justify-content:center; }
+.r-review-accessibility { width:83px; --word-command-width:73px; }
+.r-review-language { width:55px; --word-command-width:45px; }
+.r-review-chinese { width:96px; }
+.r-review-comments { width:237px; --word-command-width:43px; }
+.r-review-comments .r-split-large:last-child { --word-command-width:52px; }
+.ribbon[data-ribbon-tab=review] .r-review-comments .r-split-large:last-child .tool-label { white-space:nowrap; }
+.r-review-comments .r-split-large:last-child { background:var(--word-review-comment-background,var(--word-control-selected)); box-shadow:inset 0 0 0 1px var(--word-control-light-edge); }
+body:not(.dark) .r-review-comments { --word-review-comment-background:#ebebeb; }
+.r-review-comments .r-split-large:last-child:not(:has(:hover,[aria-expanded=true])) .r-tool { background:transparent; }
+.r-review-markup { width:177px; --word-command-width:61px; }
+.r-review-markup [data-menu=reviewDisplay] {
+  min-width:104px;
+  height:24px;
+  border-color:#adadad;
+  padding-inline:3px;
+  background:var(--ribbon);
+}
+.r-review-markup [data-menu=reviewDisplay] .chevron { margin-inline-start:auto; }
+.r-review-changes { width:214px; --word-command-width:43px; }
+.r-review-compare { width:57px; --word-command-width:46px; }
+.r-review-protect { width:70px; --word-command-width:60px; }
+.r-review-ink { width:58px; --word-command-width:47px; }
+
+/** @brief 将两行命令的下拉箭头布置在末行右侧，下拉主入口保持完整命中区。 */
+:is(.r-mail-start [data-menu=mergeStart],.r-mail-start [data-menu=mergeRecipients],.r-mail-fields .r-split-large .split-arrow,
+  .r-review-proof [data-menu=spellOptions],.r-review-accessibility .split-arrow,.r-review-markup [data-menu=markupFilter],
+  .r-review-ink .split-arrow) { position:relative; }
+:is(.r-mail-start [data-menu=mergeStart],.r-mail-start [data-menu=mergeRecipients],.r-review-proof [data-menu=spellOptions],
+  .r-review-markup [data-menu=markupFilter]) > .chevron { position:absolute; top:61px; right:2px; }
+:is(.r-mail-fields .split-arrow,.r-review-accessibility .split-arrow,.r-review-ink .split-arrow) > .chevron {
+  position:absolute;
+  top:21px;
+  right:2px;
+}
+
+/** @brief 按设备像素呈现三个功能区的浅色原始图标。 */
+@media (min-resolution:1.499dppx) and (max-resolution:1.501dppx) {
+  body:not(.dark) .ribbon[data-ribbon-tab] [data-word-document-glyph] {
+    --office-atlas:url('/word-document-controls.png');
+    --word-document-glyph-y:0px;
+    flex:none;
+    display:inline-block;
+    background:transparent var(--office-atlas) no-repeat var(--word-document-glyph-x) var(--word-document-glyph-y) / 1184px 48px;
+    width:32px;
+    height:32px;
+    image-rendering:pixelated;
+    filter:none;
+    opacity:1;
+  }
+  body:not(.dark) .ribbon[data-ribbon-tab] [data-word-document-glyph='small'] {
+    --word-document-glyph-y:-32px;
+    width:16px;
+    height:16px;
+  }
+  body:not(.dark) .ribbon [data-word-document-glyph] > * { visibility:hidden; }
+  body:not(.dark) .ribbon button:disabled:has(> [data-word-document-glyph]) { color:#999; opacity:1; }
+  body:not(.dark) .ribbon button:disabled:has(> [data-word-document-glyph]) :is(.tool-label,.chevron) { color:#999; }
+}
+@media (max-resolution:1.498dppx), (min-resolution:1.502dppx) {
+  .ribbon [data-word-document-glyph]:has(> .glyph-text) { display:contents; }
+}
+body.dark .ribbon [data-word-document-glyph]:has(> .glyph-text) { display:contents; }
+
+/** @brief 原生源管理器保持双列表、按钮列和格式预览的边界。 */
+.word-dialog.word-bibliography-manager { width:min(997px,calc(100vw - 24px)); }
+.word-bibliography-manager .dialog-body { padding-inline:7px; }
+.word-source-search { display:grid; grid-template-columns:1.12fr 1fr; gap:10px; padding:0 0 8px 9px; border-bottom:1px solid var(--line); }
+.word-source-search .dialog-field { grid-template-columns:45px 1fr; margin:3px 0 0; }
+.word-source-search .dialog-field + .dialog-field { grid-template-columns:1fr; }
+.word-source-search .dialog-field + .dialog-field span { position:absolute; clip-path:inset(50%); }
+.word-source-location { display:grid; grid-template-columns:1fr 83px; align-items:start; width:45%; height:41px; padding-top:21px; padding-left:9px; }
+.word-source-location output { max-width:230px; overflow-wrap:anywhere; }
+.word-source-lists { display:grid; grid-template-columns:minmax(0,1fr) 83px minmax(0,1fr); gap:10px; padding:0 0 8px 9px; }
+.word-source-lists label { display:grid; align-content:start; gap:7px; }
+.word-source-lists select { width:100%; height:148px; border-radius:0; padding:1px; }
+.word-source-lists small { line-height:20px; font-size:12px; }
+.word-source-buttons { display:grid; gap:8px; align-content:start; padding-top:23px; }
+:is(.word-source-buttons,.word-source-location,.word-source-person) button {
+  padding:2px 5px;
+  min-height:27px;
+  border:1px solid #c3c3c3;
+  border-radius:2px;
+  background:var(--ribbon);
+}
+.word-source-preview { display:grid; gap:7px; padding:9px 0 0; border-top:1px solid var(--line); }
+.word-source-preview output { display:block; height:95px; padding:5px; background:var(--ribbon); white-space:pre-wrap; overflow:auto; }
+.word-bibliography-manager .dialog-actions button { min-width:83px; }
+
+/** @brief 创建源窗口用双列选择和对齐后的书目域标签。 */
+.word-dialog.word-bibliography-source-dialog { width:min(779px,calc(100vw - 24px)); }
+.word-source-top { display:grid; grid-template-columns:1fr 1fr; gap:28px; }
+.word-source-top .dialog-field { grid-template-columns:minmax(112px,1fr) minmax(95px,1fr); text-align:right; margin:0 0 5px; }
+.word-source-top .dialog-field:first-child select { max-width:120px; }
+.word-source-fields { max-height:min(330px,48vh); overflow:auto; }
+.word-source-fields .dialog-field { grid-template-columns:156px minmax(0,1fr); text-align:right; margin:2px 0 4px; }
+.word-source-person { display:grid; grid-template-columns:minmax(0,1fr) 83px; align-items:center; gap:9px; }
+.word-source-person button { min-height:24px; }
+.word-source-company { display:grid; grid-template-columns:77px minmax(0,1fr); gap:5px; margin-left:162px; }
+.word-source-company .check-field { grid-template-columns:13px auto; text-align:left; }
+.word-source-company > input { min-width:0; padding:2px 4px; }
+.word-source-fields .dialog-field[hidden] { display:none; }
+.word-bibliography-source-dialog .dialog-field:has([name=tag]) { grid-template-columns:116px; grid-template-rows:auto 24px; gap:2px; }
+
+/** @brief 修订选项和高级修订选项采用对应原生窗口宽度及行间距。 */
+.word-dialog.word-review-options-dialog { width:min(291px,calc(100vw - 24px)); }
+.word-review-options-dialog .dialog-body { padding:5px 7px 0; }
+.word-review-options-dialog .dialog-actions { flex-wrap:wrap; gap:7px 10px; }
+.word-review-options-dialog .dialog-left-actions { flex-basis:100%; padding-left:8px; }
+.word-review-options-dialog .dialog-actions button { min-width:74px; min-height:25px; font-size:11px; }
+.word-review-options .office-fieldset { border-width:1px 0 0; padding:4px 7px; margin-bottom:8px; }
+.word-review-flags { display:grid; grid-template-columns:105px 1fr; gap:5px; }
+.word-review-options > .dialog-field { grid-template-columns:minmax(0,1fr) 73px; padding-left:9px; font-size:11px; }
+.word-review-options select { font-size:11px; }
+.word-dialog.word-review-advanced-dialog { width:min(450px,calc(100vw - 24px)); }
+.word-review-advanced-dialog .dialog-body { padding:5px 9px; }
+.word-review-advanced-dialog .office-fieldset { padding:5px; margin-bottom:5px; }
+.word-review-pair { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.word-review-pair > .dialog-field { grid-template-columns:minmax(60px,auto) minmax(0,1fr); }
+.word-review-balloon-pane { flex-basis:clamp(176px,var(--word-balloon-width),40vw); }
+.word-review-balloon-pane.word-review-connectors .side-card { position:relative; }
+.word-review-balloon-pane.word-review-connectors .side-card::before {
+  content:'';
+  position:absolute;
+  top:19px;
+  inset-inline-start:-12px;
+  width:11px;
+  border-top:1px solid var(--accent);
+}
+
+/** @brief 文件与审阅窗口使用测得的浅色底色、标题带、输入边界和原生间距。 */
+body:not(.dark) .word-dialog:is(.word-directory-dialog,.word-note-settings-dialog,.word-bibliography-manager,
+  .word-bibliography-source-dialog,.word-address-dialog,.word-address-columns-dialog,.word-mail-recipients-dialog,
+  .word-review-options-dialog,.word-review-advanced-dialog) {
+  --word-local-dialog-fill:#f0f0f0;
+  --word-local-dialog-caption:linear-gradient(96deg,#f7f1f0,#f7f3f1 44%,#f8f0ea);
+  background:var(--word-local-dialog-fill);
+  border-color:#a1a09f;
+  box-shadow:0 12px 35px #0004;
+}
+.word-dialog.office-native-dialog:where(.word-directory-dialog,.word-note-settings-dialog,.word-bibliography-manager,.word-bibliography-source-dialog,
+  .word-address-dialog,.word-address-columns-dialog,.word-mail-recipients-dialog,.word-review-options-dialog,.word-review-advanced-dialog) .dialog-title {
+  min-height:31px;
+  padding-inline:7px 10px;
+  background:var(--word-local-dialog-caption,var(--panel));
+}
+.word-dialog.office-native-dialog:where(.word-directory-dialog,.word-note-settings-dialog,.word-bibliography-manager,.word-bibliography-source-dialog,
+  .word-address-dialog,.word-address-columns-dialog,.word-mail-recipients-dialog,.word-review-options-dialog,.word-review-advanced-dialog) .dialog-actions {
+  background:var(--word-local-dialog-fill,var(--chrome));
+}
+
+/** @brief 文档命令下拉采用独立图标列、浅色背景和紧凑的访问键行。 */
+.popup:has(.word-document-command,.word-document-template) {
+  border:1px solid #777;
+  border-radius:3px;
+  padding:1px 0;
+  min-width:149px;
+  box-shadow:0 3px 9px #0003;
+}
+.popup[data-popup=mergeRecipients] { width:min(224px,90vw); }
+.popup[data-popup=reviewDisplay] { min-width:116px; }
+.popup[data-popup=reviewBalloons] { min-width:220px; }
+.popup[data-popup=mergeRules] { min-width:187px; }
+.popup:has(.word-directory-template) { width:min(404px,90vw); }
+.popup:has(.word-bibliography-template) { width:min(333px,90vw); }
+.popup .word-document-command { min-height:28px; padding:2px 8px 2px 11px; gap:8px; border-radius:0; white-space:nowrap; }
+.popup .word-document-command .menu-glyph { min-width:16px; }
+.popup .word-document-command[aria-pressed=true] { background:transparent; }
+.popup .word-document-command:not(:disabled):hover,.popup .word-document-command:focus-visible { background:var(--word-control-open); }
+.popup .word-document-command .menu-submenu-arrow { margin-inline-start:auto; }
+.popup .word-document-gallery-title { padding:3px 11px; min-height:24px; font-weight:600; }
+.popup .word-document-template {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:8px;
+  padding:6px 12px 0;
+  border:1px solid transparent;
+  border-radius:0;
+}
+.popup .word-document-template:hover { background:var(--word-control-open); border-color:var(--word-control-light-edge); }
+.word-directory-template { min-height:138px; }
+.word-directory-sample { margin-top:16px; font-size:9px; }
+.word-directory-sample-title { display:block; color:#315b6d; font-size:13px; }
+.word-directory-sample-row {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr) auto;
+  align-items:baseline;
+  margin-inline-start:calc(19px * var(--sample-level,0));
+  min-height:22px;
+}
+.word-directory-sample-row > i { border-bottom:1px dotted currentColor; }
+.word-bibliography-template { min-height:104px; }
+.word-bibliography-sample { display:block; margin-top:6px; font-size:13px; }
+.word-bibliography-sample small { color:inherit; }
+
+/** @brief 目录窗口的双预览和正文目录共用页码制表线。 */
+.word-dialog.word-directory-dialog { width:min(598px,calc(100vw - 24px)); }
+.word-directory-dialog > form { height:min(554px,calc(100vh - 30px)); display:flex; flex-direction:column; }
+.word-directory-dialog .dialog-body { flex:1; display:flex; flex-direction:column; min-height:0; max-height:none; overflow:auto; }
+.word-directory-settings { flex:1; padding:9px; }
+.word-directory-previews { display:grid; grid-template-columns:1fr 1fr; min-height:277px; }
+.word-directory-previews section { min-width:0; padding-right:10px; }
+.word-directory-previews section + section { border-left:1px solid var(--line); padding-inline:10px 0; }
+.word-directory-previews [data-directory-preview] {
+  margin:4px 0;
+  border:1px solid #969696;
+  border-bottom:0;
+  border-right:0;
+  height:149px;
+  overflow:auto;
+  background:var(--ribbon);
+  padding:0 6px;
+  font:15px DengXian,'等线',sans-serif;
+}
+.word-directory-previews .dialog-field { margin:0 0 3px; }
+.word-directory-previews .word-toc-line { min-height:37px; padding-left:calc(var(--word-toc-level,0) * 32px); }
+.word-directory-link { color:#296175; text-decoration:underline; }
+.word-directory-settings > .office-fieldset { padding-top:7px; }
+.word-directory-settings > .office-fieldset .dialog-field { grid-template-columns:70px 134px; margin:0 0 4px; }
+.word-directory-options { display:flex; justify-content:flex-end; margin-top:25px; }
+.word-directory-options button,.word-note-settings-dialog .office-fieldset button,.word-recipient-tools button {
+  min-width:82px; min-height:25px; border:1px solid var(--line); border-radius:3px; background:var(--ribbon);
+}
+.word-update-directory { display:grid; gap:7px; padding:10px; }
+.word-update-directory label { display:flex; align-items:center; }
+.document .word-toc .word-toc-line,.word-toc-line {
+  display:flex; align-items:baseline; gap:3px; min-width:0;
+}
+.word-toc-line > i { flex:1; min-width:3px; }
+.word-toc-line > [data-leader=dot] { border-bottom:1px dotted currentColor; }
+.word-toc-line > [data-leader=hyphen] { border-bottom:1px dashed currentColor; }
+.word-toc-line > [data-leader=underscore] { border-bottom:1px solid currentColor; }
+.word-toc-line > [data-leader=near] { flex:0 0 6px; }
+[data-directory-format=classic] .word-toc-line { font-family:'Times New Roman','宋体',serif; }
+[data-directory-format=formal] .word-toc-line { line-height:1.6; }
+[data-directory-format=simple] .word-toc-line { color:var(--ink); }
+[data-directory-format=modern] .word-toc-line { color:#185a74; }
+
+/** @brief 注释窗口按位置、布局、格式和应用范围排列。 */
+.word-dialog.word-note-settings-dialog { width:min(294px,calc(100vw - 20px)); }
+.word-note-settings-dialog .dialog-body { padding:4px 6px 6px; }
+.word-note-settings-dialog .office-fieldset { padding:4px 0 5px; margin:0 0 7px; }
+.word-note-settings-dialog .dialog-field { grid-template-columns:96px minmax(0,1fr); margin:3px 1px; }
+.word-note-kind { display:grid; grid-template-columns:102px minmax(0,1fr); align-items:center; }
+.word-note-kind label:first-child { display:flex; align-items:center; gap:3px; padding-left:4px; }
+.word-note-kind .dialog-field { display:block; }
+.word-note-kind .dialog-field span { position:absolute; clip-path:inset(50%); }
+.word-note-kind .dialog-field select { width:100%; }
+.word-note-settings-dialog [data-note-convert] { display:block; margin:3px 1px 1px auto; }
+.word-note-settings-dialog input[type=number] { max-width:60px; }
+.word-note-character { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px; }
+.word-note-character input { max-width:55px; }
+.word-note-settings-dialog input[type=radio],.word-directory-dialog input[type=checkbox] { accent-color:#0078d4; }
+.word-note-settings-dialog .dialog-actions { gap:7px; }
+.word-note-settings-dialog .dialog-actions button { min-width:0; width:81px; padding-inline:3px; }
+.word-note-settings-dialog .dialog-actions [data-note-insert] { border-color:#0e70c1; }
+
+/** @brief 邮件工具在同一个原生网格中输入或选择收件人。 */
+.word-dialog.word-address-dialog,.word-dialog.word-mail-recipients-dialog { width:min(598px,calc(100vw - 24px)); }
+.word-address-dialog .dialog-body > p,.word-mail-recipients-dialog .dialog-body > p { margin:1px 0 4px; }
+.word-address-grid {
+  height:min(301px,54vh);
+  border:1px solid #8d8d8d;
+  background:var(--ribbon);
+  overflow:auto;
+}
+.word-address-grid table { border-collapse:collapse; min-width:100%; }
+.word-address-grid thead { position:sticky; top:0; z-index:1; background:var(--chrome); }
+.word-address-grid th,.word-address-grid td { padding:0; border:1px solid var(--line); min-width:66px; text-align:left; font-size:11px; }
+.word-address-grid th:first-child,.word-address-grid td:first-child { min-width:13px; width:13px; text-align:center; }
+.word-address-grid th button { width:100%; display:flex; justify-content:space-between; gap:2px; padding:0 2px; font-size:11px; white-space:nowrap; }
+.word-address-grid td input:not([type=checkbox]) { width:64px; padding:1px 2px; border:0; min-height:19px; border-radius:0; background:transparent; }
+.word-address-grid td input:focus { outline:1px solid #6e9aca; outline-offset:-1px; background:var(--ribbon); }
+.word-address-grid tbody .selected { background:linear-gradient(#c5e5ff,#81b7de); }
+.word-address-grid .word-address-row-handle { background:var(--chrome); }
+.word-address-grid::-webkit-scrollbar { width:15px; height:15px; background:var(--chrome); }
+.word-address-grid::-webkit-scrollbar-thumb { background:#858585; border:5px solid var(--chrome); border-radius:9px; }
+.word-address-dialog .dialog-actions { align-items:flex-end; padding-top:0; }
+.office-native-dialog .word-address-actions { display:grid; grid-template-columns:auto auto; gap:3px 10px; }
+.word-address-dialog .dialog-actions .word-address-actions button { min-width:84px; min-height:24px; padding:1px 4px; }
+.word-recipient-grid { height:min(238px,45vh); }
+.word-recipient-grid td { padding:3px 4px; }
+.word-recipient-grid input { accent-color:#0078d4; }
+.word-recipient-tools { display:flex; gap:8px; margin:8px 0 0; }
+.word-dialog.word-mail-sheet-dialog { width:min(515px,calc(100vw - 24px)); }
+.word-mail-sheet-dialog .dialog-field:has(select) { grid-template-columns:1fr; align-items:start; }
+.word-mail-sheet-dialog select[size] { min-height:154px; }
+.word-mail-mapping-dialog .dialog-body { padding:9px; }
+.word-address-map { display:grid; grid-template-columns:95px minmax(0,1fr) minmax(0,1fr); gap:4px 6px; }
+.word-address-map > div { display:grid; grid-column:1 / -1; grid-template-columns:subgrid; align-items:center; }
+.word-address-map .dialog-field { display:grid; grid-template-columns:subgrid; grid-column:1 / 3; }
+.word-address-map output { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.word-address-preview output { display:block; min-height:92px; white-space:pre-wrap; }
+.word-merge-check-options input { accent-color:#0078d4; }
+.word-merge-field-dialog .office-fieldset label { display:inline-flex; align-items:center; margin-right:12px; }
+.word-merge-field-dialog select[size] { min-height:166px; }
+.word-dialog.office-page-subdialog.word-address-columns-dialog { width:min(376px,calc(100vw - 24px)); }
+.word-address-columns { display:grid; grid-template-columns:minmax(0,1fr) 83px; gap:8px; align-items:end; }
+.office-native-dialog .word-address-columns .dialog-field {
+  display:flex; flex-direction:column; align-items:stretch; gap:2px; margin:0;
+}
+.word-address-columns select[size] { height:258px; }
+.word-address-column-buttons { display:flex; flex-direction:column; height:258px; gap:8px; }
+.word-address-column-buttons span { flex:1; }
+.word-address-column-buttons button,.word-edit-restriction button {
+  min-height:27px; padding:2px 5px; border:1px solid var(--line); border-radius:3px; background:var(--ribbon);
+}
+.word-edit-restriction section { padding:8px 4px 12px; border-bottom:1px solid var(--line); }
+.word-edit-restriction p { margin:4px 0 6px; }
+.word-edit-restriction select { width:100%; min-height:25px; }
+.word-thesaurus-search { display:flex; align-items:center; margin:5px 0; gap:4px; }
+.word-thesaurus-search input { width:0; flex:1; padding:4px; }
+.word-thesaurus-search button { display:inline-flex; align-items:center; }
+
+/** @brief 为两类修订分别隐藏旧版本与内联标记，作者筛选仍可叠加。 */
+:is(.review-hide-content,.review-balloons-all):not(.review-original) .document [data-kind=delete]:not([data-revision-category=format]),
+:is(.review-hide-format,.review-balloons-all):not(.review-original) .document [data-kind=delete][data-revision-category=format] { display:none; }
+:is(.review-hide-content,.review-balloons-all) .document [data-kind=insert]:not([data-revision-category=format]),
+:is(.review-hide-format,.review-balloons-all) .document [data-kind=insert][data-revision-category=format] {
+  color:inherit;
+  text-decoration:none;
+  outline:none;
+}

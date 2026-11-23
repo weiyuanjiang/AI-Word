@@ -237,7 +237,12 @@ try {
   await tab('mailings');
   await page.locator('[data-menu="mergeRecipients"]').click();
   await page.locator('#popup [data-action="newRecipients"]').click();
-  await root.locator('[name="value"]').fill('姓名,地址\n甲,北京\n乙,上海');
+  /// 原生地址网格保留字段和记录，也是打印测试的正式输入入口。
+  await root.locator('[data-address-row="0"][data-address-column="1"]').fill('甲');
+  await root.locator('[data-address-row="0"][data-address-column="4"]').fill('北京');
+  await root.locator('[data-address-action="add"]').click();
+  await root.locator('[data-address-row="1"][data-address-column="1"]').fill('乙');
+  await root.locator('[data-address-row="1"][data-address-column="4"]').fill('上海');
   await accept();
   await auditMenus('mailings');
   await page.locator('#ribbon [data-menu="mergeRules"]').click();

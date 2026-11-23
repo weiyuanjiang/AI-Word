@@ -25,13 +25,17 @@ export function field(label, name, value = '', config = {}) {
 
 export const checkbox = (label, name, checked = false, disabled = false) => `<label class="dialog-field check-field"><span>${h(label)}</span><input type="checkbox" name="${h(name)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}></label>`;
 
-export function dialog(title, body, { accept = '确定', cancel = '取消', className = '', setup, leftActions = '', modeless = false } = {}) {
+export function dialog(title, body, { accept = '确定', cancel = '取消', className = '', setup, leftActions = '', modeless = false, acceptAfterCancel = false } = {}) {
   if (modal.open) return Promise.resolve(null);
   form.onsubmit = null;
   form.onkeydown = null;
   form.oninput = null;
   modal.className = `word-dialog ${className}`;
-  const actions = `${leftActions ? `<div class="dialog-left-actions">${leftActions}</div>` : ''}${accept ? `<button type="submit" value="accept" class="primary-button">${h(accept)}</button>` : ''}${cancel ? `<button type="button" data-action="dismissDialog">${h(cancel)}</button>` : ''}`;
+  /// 具有“应用”按钮的原生窗口能够将确认键放在取消按钮之后。
+  const acceptButton=accept?`<button type="submit" value="accept" class="primary-button">${h(accept)}</button>`:'';
+  const cancelButton=cancel?`<button type="button" data-action="dismissDialog">${h(cancel)}</button>`:'';
+  const actions=(leftActions?`<div class="dialog-left-actions">${leftActions}</div>`:'')+
+    (acceptAfterCancel?cancelButton+acceptButton:acceptButton+cancelButton);
   form.innerHTML = `<div class="dialog-title"><span id="dialog-title-text">${h(title)}</span>${close('dismissDialog')}</div><div class="dialog-body">${body}</div>${actions ? `<div class="dialog-actions">${actions}</div>` : ''}`;
   modal.setAttribute('aria-labelledby', 'dialog-title-text');
   paintIcons(form);
@@ -580,7 +584,7 @@ const pageSectionTypes = [['continuous', '接续本页'], ['nextPage', '新建�
 const pageGridTypes = [['default', '无网格'], ['linesAndChars', '指定行和字符网格'], ['lines', '只指定行网格'], ['snapToChars', '文字对齐字符网格']];
 const pageVerticalAlignment = [['top', '顶端对齐'], ['center', '居中'], ['justify', '两端对齐'], ['bottom', '底端对齐']];
 
-function pageOptionsDialog(title, body, setup, className = '', leftActions = '') {
+export function pageOptionsDialog(title, body, setup, className = '', leftActions = '') {
   /// 独立入口与页面设置中的子窗口使用同一份表单及确认操作。
   if (!modal.open) return dialog(title,body,{setup,className:'office-native-dialog office-page-subdialog '+className,leftActions});
   const nested=document.createElement('dialog');

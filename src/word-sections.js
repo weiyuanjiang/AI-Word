@@ -62,8 +62,9 @@ export function readPageSettings(settings) {
     on(child(settings,'mirrorMargins')) ? 'mirror' : 'normal';
   /// 样式保护独立于只读、表单等编辑保护的类型。
   const protection=child(settings,'documentProtection');
+  const enforced=['true','1','on'].includes(attr(protection,'enforcement'));
   const styleProtection={
-    stylesOnly:['true','1','on'].includes(attr(protection,'enforcement'))&&['true','1','on'].includes(attr(protection,'formatting')),
+    stylesOnly:enforced&&['true','1','on'].includes(attr(protection,'formatting')),
     allowAutoFormat:Boolean(on(child(settings,'autoFormatOverride'))),
     lockTheme:Boolean(on(child(settings,'styleLockTheme'))),
     lockStyleSet:Boolean(on(child(settings,'styleLockQFSet'))),
@@ -78,6 +79,7 @@ export function readPageSettings(settings) {
     hyphenateCaps:!on(child(settings,'doNotHyphenateCaps')),
     hyphenLimit:float(val(settings,'consecutiveHyphenLimit'))||0,
     nativeCompatibility:nativeElement(child(settings,'compat')),
+    editRestriction:enforced&&attr(protection,'edit')==='readOnly'?'readOnly':null,
     ...(Object.values(styleProtection).some(Boolean)?{styleProtection}:{}),
   };
 }
@@ -97,7 +99,9 @@ export function writePageSettings(layout,notes='') {
   })];
   /// 将样式限制写为 Word 可识别的文档保护，正文编辑继续由应用编辑器处理。
   const protection=layout.styleManagement?.protection;
-  const formatProtection=(protection?.stylesOnly?'<w:documentProtection w:edit="none" w:formatting="1" w:enforcement="1"/>':'')+
+  const readOnly=layout.editRestriction==='readOnly';
+  const formatProtection=(protection?.stylesOnly||readOnly?
+    `<w:documentProtection w:edit="${readOnly?'readOnly':'none'}"${protection?.stylesOnly?' w:formatting="1"':''} w:enforcement="1"/>`:'')+
     (protection?.allowAutoFormat?'<w:autoFormatOverride/>':'')+
     (protection?.lockTheme?'<w:styleLockTheme/>':'')+(protection?.lockStyleSet?'<w:styleLockQFSet/>':'');
   return (layout.multiplePages==='mirror' ? '<w:mirrorMargins/>' : '') +

@@ -110,8 +110,7 @@ try {
   /// 简繁转换与审阅标记分别在实际正文上生效。
   await body.fill('汉语文档');
   await tab('review');
-  await page.locator('[data-menu="chineseConvert"]').click();
-  await page.locator('.popup [data-action="convertChinese"][data-arg="traditional"]').click();
+  await page.locator('#ribbon [data-action="convertChinese"][data-arg="traditional"]').click();
   await body.getByText('漢語文檔').waitFor();
   await page.locator('[data-action="tracking"]').first().click();
   await body.press('End');
@@ -138,7 +137,12 @@ try {
   await tab('mailings');
   await page.locator('[data-menu="mergeRecipients"]').click();
   await page.locator('.popup [data-action="newRecipients"]').click();
-  await page.locator('#dialog textarea[name="value"]').fill('姓名,地址\n张三,北京\n李四,苏州');
+  /// 在本机地址表中直接输入两条数据，保持实际输入格和列名。
+  await page.locator('[data-address-row="0"][data-address-column="1"]').fill('张三');
+  await page.locator('[data-address-row="0"][data-address-column="6"]').fill('北京');
+  await page.locator('[data-address-action="add"]').click();
+  await page.locator('[data-address-row="1"][data-address-column="1"]').fill('李四');
+  await page.locator('[data-address-row="1"][data-address-column="6"]').fill('苏州');
   await accept();
   await page.locator('[data-action="findRecipient"]').click();
   await page.locator('#dialog [name="query"]').fill('苏州');

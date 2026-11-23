@@ -64,11 +64,12 @@ export const officeTabVectors = {
   TableOfContentsGallery: page+stroke('M9 10h7m-7 5h9m-9 5h9m-9 5h9')+stroke('M21 15h2m-2 5h2m-2 5h2',accent,2),
   TableOfContentsAddTextGallery: page+lines+stroke('M23 19v9m-4.5-4.5h9',green,1.8),
   TableOfContentsUpdate: page+lines+stroke('M22 19a5 5 0 1 1-4 7m4-10v3h-3',green,1.6),
-  FootnoteInsert: page+stroke('M10 11h5m-5 4h11m-11 7h13m-13 3h8')+stroke('m19 10 2-2v5',accent,1.6),
+  FootnoteInsert: '<text x="2" y="26" font-family="Segoe UI Light,Segoe UI,sans-serif" font-size="24" fill="currentColor">ab</text>'+
+    '<text x="25" y="11" font-family="Segoe UI,sans-serif" font-size="11" fill="#b04444">1</text>',
   EndnoteInsert: page+stroke('M10 11h11m-11 4h11m-11 9h13')+stroke('M18 19q2-3 3 0c0 1-2 1-3 3h4',accent,1.5),
   FootnoteNext: stroke('M5 8h14m-14 5h10m-10 7h11m-11 5h10')+stroke('M17 21h12m-5-5 5 5-5 5',accent,1.7),
   FootnoteShow: page+stroke('M10 11h12m-12 5h12')+rect(10,20,12,5,blue,accent),
-  CitationInsert: page+stroke('M11 12q0-3 3-3m3 3q0-3 3-3M10 18h11m-11 4h11')+stroke('M24 19v10m-5-5h10',green,1.8),
+  CitationInsert: page+stroke('M12 12q-3 0-3 4v2l-2 1 2 1v2q0 4 3 4m8-14q3 0 3 4v2l2 1-2 1v2q0 4-3 4',red,1.3)+check,
   BibliographyGallery: page+stroke('M13 10h10m-10 5h10m-10 5h10m-10 5h10')+stroke('M9 10h1m-1 5h1m-1 5h1m-1 5h1',accent,2),
   CaptionInsert: page+rect(10,10,12,8,blue,accent)+stroke('M10 22h12m-12 4h8'),
   TableOfFiguresInsert: page+rect(10,10,5,5,blue,accent)+stroke('M18 12h5m-13 7h13m-13 5h13'),
@@ -82,7 +83,8 @@ export const officeTabVectors = {
   TableOfAuthoritiesUpdate: page+lines+check,
   /** @brief 信封、标签、收件人及数据合并命令。 */
   EnvelopesAndLabels: envelope,
-  EnvelopeChineseDialog: envelope+rect(19,10,7,4,'#fff0f0',red),
+  EnvelopeChineseDialog: rect(2.5,6,27,20)+stroke('M3 24h26M7 10h6m-6 3h4m5 6h9')+
+    rect(23,9,4.5,4,'#d3eaf7',accent),
   Labels: rect(4,3,24,26)+stroke('M4 12h24M4 20h24M16 3v26',accent),
   MailMergeStartMailMergeMenu: rect(6,3,19,21)+stroke('M9 7h12m-12 4h12')+rect(3,15,26,13)+stroke('m4 16 12 7 12-7',accent),
   MailMergeSelectRecipientsMenu: grid+rect(4,6,24,6,blue,'none')+stroke('m9 22 4 4 8-9',green,1.6),
@@ -94,13 +96,19 @@ export const officeTabVectors = {
   MailMergeRulesMenu: page+stroke('M10 12h12m-12 6h5m2 0 4 4 4-4m-4 4v5',accent),
   MailMergeMatchFields: grid+stroke('m12 15 4 4 8-9',green,1.7),
   MailMergeUpdateLabels: rect(4,3,24,26)+stroke('M4 12h24M4 20h24M16 3v26',accent)+check,
-  MailMergePreviewResults: page+stroke('m9 20 3-7 3 7m-5-2h4m3-5h2a2 2 0 0 1 0 4h-2v4h3a2 2 0 0 0 0-4',accent,1.45),
+  MailMergePreviewResults: stroke('m11 7-5 4 5 4m4-8-5 4 5 4m3-8 5 4-5 4m4-8 5 4-5 4',accent,1.2)+
+    '<text x="4" y="27" font-family="Segoe UI,sans-serif" font-size="11" fill="currentColor">ABC</text>',
   MailMergeFindRecipient: magnifier+stroke('M10 12h6m-6 4h6'),
   MailMergeCheckForErrors: page+lines+check,
   MailMergeFinishAndMergeMenu: envelope+check,
   /** @brief 校对和修订的文档、批注和筛选器。 */
   SpellingAndGrammar: stroke('m4 16 4-10 4 10m-6-4h4m5-6h4q6 0 3 4-1 1-4 1h-3v5h4q6 0 4-4-1-2-5-1')+stroke('m13 22 5 5 10-10',green,2.1),
-  WordCount: page+stroke('M10 12h12m-12 4h8m-8 6h2m3 0h2m3 0h2',accent,1.7),
+  WordCount: stroke('M2 5h26M2 9h20M2 13h14M2 17h9M2 21h6M2 25h6')+
+    '<text x="12" y="27" font-family="Segoe UI,sans-serif" font-size="11" fill="#267998">123</text>',
+  ReviewEditor: stroke('M3 29h17m-13-5h17M10 19h19M13 14h17','#2471b4',2)+
+    '<path d="m1.5 29.5 3.2-8.4L20.8 1.3l5.1 4.1L10 25.5z" fill="#2876c1" stroke="#1b5c9c" stroke-width=".85"/>',
+  ReadAloud: stroke('M3 29 12 6l9 23M7 20h10')+
+    stroke('M22 10q5 5 0 10m3-13q7 8 0 16m3-18q9 10 0 20',accent,1.2),
   Thesaurus: stroke('M16 8Q10 4 3 6v20q7-2 13 2 6-4 13-2V6q-7-2-13 2Zm0 0v20')+stroke('M6 11h6m-6 5h6m8-5h6m-6 5h6',accent),
   ReviewFilterMarkup: stroke('M4 4h24l-9 11v11l-6-3v-8Z',accent,1.65)+stroke('M4 29h24',gray),
   ReviewShowMarkup: page+stroke('M10 12h12m-12 5h12m-12 5h12')+stroke('M7 14v9',red,2.5),

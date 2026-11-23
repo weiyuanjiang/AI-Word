@@ -21,10 +21,16 @@ export function oleSheetParts(attrs) {
 
 const unbase64=source=>Uint8Array.from(atob(source),character=>character.charCodeAt(0));
 
-function worksheetParts(encoded) {
-  if (encoded.length>Math.ceil(byteLimit/3)*4) return null;
+/**
+ * @brief 读取工作簿及其表关系，供嵌入对象和邮件合并共用。
+ * @param {Uint8Array} bytes 本地 Excel 工作簿的文件字节。
+ * @returns {object} 工作表清单、样式、共享字符串和活动表。
+ */
+function worksheetParts(bytes) {
+  /// 对压缩数据和展开的 XML 分别限制大小。
+  if (bytes.length>byteLimit) throw new Error('工作簿超过可读取的大小。');
   let expanded=0;
-  const parts=unzipSync(unbase64(encoded),{filter(entry){
+  const parts=unzipSync(bytes,{filter(entry){
     if (!previewPart.test(entry.name)) return false;
     expanded+=entry.originalSize;
     if (expanded>byteLimit) throw new Error('工作表预览过大');
@@ -39,14 +45,51 @@ function worksheetParts(encoded) {
     return root?.localName==='parsererror'?null:root;
   };
   const workbook=read('xl/workbook.xml');
-  const sheets=nodes(child(workbook,'sheets'),'sheet');
+  const sheetList=nodes(child(workbook,'sheets'),'sheet');
   const active=Number(attr(child(child(workbook,'bookViews'),'workbookView'),'activeTab'))||0;
-  const sheet=sheets[active]||sheets[0];
-  const key=attr(sheet,'id');
   const relations=elements(read('xl/_rels/workbook.xml.rels'));
-  const target=attr(relations.find(rel=>attr(rel,'Id')===key),'Target')||'worksheets/sheet1.xml';
-  const sheetPart=target.startsWith('/')?target.slice(1):'xl/'+target;
-  return {sheet:read(sheetPart),styles:read('xl/styles.xml'),strings:read('xl/sharedStrings.xml')};
+  /// 按关系标识寻找工作表，维持工作簿中的名称与顺序。
+  const sheets=sheetList.map((sheet,index)=>{
+    const key=attr(sheet,'id');
+    const target=attr(relations.find(rel=>attr(rel,'Id')===key),'Target')||`worksheets/sheet${index+1}.xml`;
+    const part=target.startsWith('/')?target.slice(1):'xl/'+target;
+    return {name:attr(sheet,'name')||`Sheet${index+1}`,read:()=>read(part)};
+  });
+  return {sheets,sheet:(sheets[active]||sheets[0])?.read(),styles:read('xl/styles.xml'),strings:read('xl/sharedStrings.xml')};
+}
+
+/**
+ * @brief 枚举本机邮件合并可用的工作表并提供行列读取。
+ * @param {Uint8Array} bytes 本地文件数据。
+ * @returns {object[]} 工作表名称和读取稀疏表格的函数。
+ */
+export function mailWorksheets(bytes) {
+  /// 保留单元格的实际列次序，忽略空白行及格式化产生的多余范围。
+  const {sheets,strings}=worksheetParts(bytes);
+  const stringValues=nodes(strings,'si').map(source=>all(source,'t').map(text=>text.textContent).join(''));
+  return sheets.map(sheet=>({name:sheet.name,rows(){
+    const data=nodes(child(sheet.read(),'sheetData'),'row');
+    const rows=[];
+    for (const row of data) {
+      const values=[];
+      for (const cell of nodes(row,'c')) {
+        const point=coordinate(attr(cell,'r'));
+        if (!point) continue;
+        const raw=child(cell,'v')?.textContent||'';
+        const type=attr(cell,'t');
+        const value=type==='s'?stringValues[Number(raw)]??'':type==='inlineStr'?
+          all(child(cell,'is'),'t').map(text=>text.textContent).join(''):type==='b'?(raw==='1'?'TRUE':'FALSE'):raw;
+        if (!value.trim()) continue;
+        if (point.col>=512) throw new Error('收件人表格最多可包含 512 列。');
+        values[point.col]=value;
+      }
+      if (values.length) rows.push(values);
+      if (rows.length>10001) throw new Error('收件人表格最多可包含 10000 条记录。');
+    }
+    /// Excel 表格中空值保持为空文本，返回等宽的收件人数据。
+    const width=rows.reduce((max,row)=>Math.max(max,row.length),0);
+    return rows.map(row=>Array.from({length:width},(_,column)=>row[column]??''));
+  }}));
 }
 
 function coordinate(source) {
@@ -142,7 +185,7 @@ export function worksheetPreview(attrs) {
   try {
     const parts=oleSheetParts(attrs);
     if (!parts) return '';
-    const {sheet,styles,strings}=worksheetParts(parts.workbook.data)||{};
+    const {sheet,styles,strings}=worksheetParts(unbase64(parts.workbook.data));
     return rasterSheet(sheet,styles,strings,Number(attrs.width)||240,Number(attrs.height)||112);
   } catch { return ''; }
 }

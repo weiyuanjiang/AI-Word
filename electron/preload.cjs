@@ -80,6 +80,8 @@ contextBridge.exposeInMainWorld('desktop', {
   screenshotSources: () => invoke('document:screenshot-sources'),
   screenshot: id => invoke('document:screenshot',id),
   csv: () => invoke('document:csv'),
+  /** @brief 将本地查词参数发送到桌面词库服务。 */
+  thesaurus:(text,language)=>invoke('document:thesaurus',text,language),
   printers: () => invoke('document:printers'),
   printerProperties: name => invoke('document:printer-properties',name),
   preview: (html, css, background) => invoke('document:preview', html, css, background),

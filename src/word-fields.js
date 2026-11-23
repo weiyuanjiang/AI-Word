@@ -6,6 +6,7 @@ const supported = new Set([
   'DOCPROPERTY', 'DOCVARIABLE', 'FILENAME', 'FILESIZE', 'KEYWORDS', 'LASTSAVEDBY', 'LISTNUM', 'NUMCHARS',
   'NUMPAGES', 'NUMWORDS', 'PAGE', 'PAGEREF', 'PRINTDATE', 'REF', 'REVNUM', 'SAVEDATE', 'SECTION',
   'SECTIONPAGES', 'SEQ', 'STYLEREF', 'SUBJECT', 'TEMPLATE', 'TIME', 'TITLE', 'XE', 'TA', 'INDEX', 'TOA',
+  'IF','NEXT','NEXTIF','SKIPIF','MERGEREC','MERGESEQ','ASK','FILLIN','SET','CITATION','BIBLIOGRAPHY',
 ]);
 
 export const fieldName = code => String(code || '').trim().match(/^([A-Z]+)(?:\s|$)/i)?.[1].toUpperCase() || '';
@@ -84,6 +85,10 @@ export function foldFields(entries, warnings) {
         const parent = stack.at(-1);
         if (!parent) result.push(...nodes);
         else if (parent.separated) parent.cached.push(...nodes);
+        else if (['IF','NEXTIF','SKIPIF'].includes(fieldName(parent.code))&&fieldName(frame.code)==='MERGEFIELD') {
+          /// 嵌入比较域的真实列名用于本地预览及重新保存。
+          parent.code+=` { ${frame.code.trim()} } `;
+        }
       }
       continue;
     }

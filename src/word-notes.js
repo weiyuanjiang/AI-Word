@@ -9,19 +9,23 @@ export const notePositions={
   footnote:[['pageBottom','页面底端'],['beneathText','文字下方']],
   endnote:[['docEnd','文档结尾'],['sectEnd','节的结尾']],
 };
+/** @brief 脚注和尾注使用的连续编号及重排方式。 */
+export const noteRestartModes=[['continuous','连续'],['eachSect','每节重新编号'],['eachPage','每页重新编号']];
 
 /**
  * @brief 确认注释编号设置可用于当前类型的注释。
  * @param {string} kind 脚注或尾注。
  * @param {object} [value] 页内位置、编号格式及开始编号。
- * @returns {{position:string,format:string,start:number}} 受支持的设置值。
+ * @returns {{position:string,format:string,start:number,restart:string,columns:number}} 受支持的设置值。
  */
 export function normalizeNoteSettings(kind,value) {
   /// 内置格式限制到 Word 下拉列表中的编号和位置。
   const positions=notePositions[kind];
   return {position:positions.some(([name])=>name===value?.position)?value.position:positions[0][0],
     format:noteFormats.some(([name])=>name===value?.format)?value.format:kind==='endnote'?'lowerRoman':'decimal',
-    start:Math.min(9999,Math.max(1,Math.round(Number(value?.start)||1)))};
+    start:Math.min(9999,Math.max(1,Math.round(Number(value?.start)||1))),
+    restart:noteRestartModes.some(([key])=>key===value?.restart)&&(kind==='footnote'||value.restart!=='eachPage')?value.restart:'continuous',
+    columns:kind==='footnote'?Math.min(4,Math.max(0,Math.round(Number(value?.columns)||0))):0};
 }
 
 /**
@@ -59,7 +63,8 @@ export function readNoteSettings(root) {
   const notes={};
   for (const kind of Object.keys(notePositions)) {
     const props=child(root,`${kind}Pr`);
-    if (props) notes[kind]=normalizeNoteSettings(kind,{position:attr(child(props,'pos')),format:attr(child(props,'numFmt')),start:attr(child(props,'numStart'))});
+    if (props) notes[kind]=normalizeNoteSettings(kind,{position:attr(child(props,'pos')),format:attr(child(props,'numFmt')),
+      start:attr(child(props,'numStart')),restart:attr(child(props,'numRestart'))});
   }
   return notes;
 }
@@ -72,7 +77,7 @@ export function readNoteSettings(root) {
 export function writeNoteSettings(settings) {
   /// 写入已经设置的注释类型，自带位置及起始编号。
   return Object.keys(notePositions).filter(kind=>settings?.[kind]).map(kind=>{
-    const {position,format,start}=normalizeNoteSettings(kind,settings[kind]);
-    return el(`${kind}Pr`,w('pos',position)+w('numFmt',format)+w('numStart',start));
+    const {position,format,start,restart}=normalizeNoteSettings(kind,settings[kind]);
+    return el(`${kind}Pr`,w('pos',position)+w('numFmt',format)+w('numStart',start)+w('numRestart',restart));
   }).join('');
 }

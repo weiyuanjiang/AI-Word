@@ -15,6 +15,7 @@ import { wordContentControlMenu } from './word-content-control-tools.js';
 import { comparisonMenu } from './word-comparison-dialog.js';
 import { quickStyleChoices, quickStyleTile } from './word-quick-styles.js';
 import { wordQuickAccessCommands, wordQuickAccessVisible } from './word-ui-preferences.js';
+import { wordDocumentMenu } from './word-document-menus.js';
 
 const entry = (label, action, arg, glyph, detail) => ({ label, action, arg, glyph, detail });
 const nested = (label, menu, glyph) => ({ label, menu, glyph });
@@ -125,6 +126,9 @@ function symbolMenu(chars, title) {
 }
 
 export function menuContent(name,state,layout=state.document.layout,selection={}) {
+  /// 回到原有功能区命令分派，并以本机顺序显示文档菜单。
+  const documentMenu=wordDocumentMenu(name,state,selection);
+  if (documentMenu!==null) return documentMenu;
   /// 排列选项根据浮动对象数量、对齐基准及当前绘图配置启用。
   if (name==='objectAlign') {
     const count=state.objectGroup?.floatingCount||0;
@@ -291,39 +295,8 @@ export function menuContent(name,state,layout=state.document.layout,selection={}
     rotate: [entry('向右旋转 90°','rotateObject','90','RotateCw'),entry('向左旋转 90°','rotateObject','-90','RotateCcw'),entry('垂直翻转','rotateObject','flipVertical','FlipVertical'),entry('水平翻转','rotateObject','flipHorizontal','FlipHorizontal'),null,entry('其他旋转选项…','objectLayout',null,'Settings')],
     macros:[entry('查看宏','macroList',null,'SquareCode'),state.macroStatus?entry('停止录制','macroStop',null,'Square'):entry('录制宏…','macroRecord',null,'CircleDot'),...(state.macroStatus?[entry(state.macroStatus==='paused'?'继续录制':'暂停录制','macroPause',null,'Pause')]:[]),entry('Visual Basic','macroVisualBasic',null,'Code2','Alt+F11')],
     watermarks: [entry('机密','layoutValue','watermark,机密','Stamp'),entry('草稿','layoutValue','watermark,草稿','Stamp'),entry('自定义水印…','watermark',null,'Pencil'),entry('删除水印','layoutValue','watermark,','Trash2')],
-    toc: [entry('自动目录','insertToc',null,'ListTree'),entry('更新目录','updateToc',null,'FileCheck'),entry('移除目录','removeToc',null,'Trash2')],
-    /// 目录、脚注、书目和审阅使用独立菜单，显示当前的取值和可用命令。
-    nextNotes:[entry('下一条脚注','nextNote','footnote,1'),entry('上一条脚注','nextNote','footnote,-1'),null,
-      entry('下一条尾注','nextNote','endnote,1'),entry('上一条尾注','nextNote','endnote,-1')],
-    citation:[...state.sources.map((source,index)=>entry(source.title,'citeSource',index,'BookOpen',source.author)),null,
-      entry('添加新源…','citation',null,'BookPlus'),entry('管理源…','sources',null,'Library')],
-    bibliographyMenu:[entry('书目','bibliography','书目','BookOpen'),entry('引用文献','bibliography','引用文献','Library'),
-      entry('参考文献','bibliography','参考文献','BookOpen'),null,entry('插入书目','bibliography','entries','BookOpen')],
-    mergeStart: [['信函','FileText'],['信封','Mails'],['标签','Tags'],['目录','ListOrdered']].map(([type,glyph])=>
-      checked(entry(type,'mergeType',type,glyph),state.merge.kind===type)),
-    mergeRecipients: [entry('使用现有列表…','loadRecipients',null,'FolderOpen'),entry('键入新列表…','newRecipients',null,'ContactRound')],
-    mergeFields: (state.merge.headers || []).map(value => entry(value,'insertField',value,'Type')),
-    mergeRules: [entry('插入记录顺序','recordNumber',null,'ListOrdered')],
-    mergeFinish: [entry('编辑单个文档…','finishMerge',null,'Files'),entry('打印文档…','printMerge',null,'Printer'),entry('导出合并文档…','saveMerge',null,'Save')],
-    language: [entry('设置校对语言…','language',null,'Languages'),entry('语言首选项…','options','语言','Languages')],
     chineseConvert:[entry('简体转繁体','convertChinese','traditional','Languages'),entry('繁体转简体','convertChinese','simplified','Languages')],
-    spellOptions:[entry('拼写和语法','proof',null,'SpellCheck'),entry('校对选项…','options','校对','Settings')],
-    accessibilityMenu:[entry('检查辅助功能','accessibility',null,'Accessibility'),entry('辅助功能选项…','options','辅助功能','Settings')],
-    commentDisplay:[checked(entry('显示批注','comments',null,'MessageSquare'),state.side==='comments'),checked(entry('显示批注标记','reviewFlag','comments'),state.reviewFlags.comments)],
-    tracking: [checked(entry('为每个人修订','trackingMode','everyone','FilePenLine'),state.tracking&&state.trackingMode==='everyone'),
-      checked(entry('仅修订我的更改','trackingMode','self','FilePenLine'),state.tracking&&state.trackingMode==='self'),
-      checked(entry('关闭修订','trackingMode','off'),!state.tracking)],
-    reviewDisplay:[['simple','简单标记'],['all','所有标记'],['final','无标记'],['original','原始状态']].map(([key,label])=>
-      checked(entry(label,'reviewView',key),state.review===key)),
-    reviewMarkup:[checked(entry('批注','reviewFlag','comments','MessageSquare'),state.reviewFlags.comments),
-      checked(entry('插入和删除','reviewFlag','content','FilePenLine'),state.reviewFlags.content),null,nested('特定人员','markupFilter','Users')],
-    markupFilter:[checked(entry('所有审阅者','reviewAuthor','*','Users'),!state.reviewAuthor),
-      ...state.reviewAuthors.map(name=>checked(entry(name,'reviewAuthor',name,'UserRound'),state.reviewAuthor===name))],
-    reviewPane:[checked(entry('垂直审阅窗格','revisions','vertical','PanelRight'),state.side==='revisions'&&state.reviewPane!=='horizontal'),
-      checked(entry('水平审阅窗格','revisions','horizontal','PanelBottom'),state.side==='revisions'&&state.reviewPane==='horizontal')],
     protectMenu:[checked(entry('限制编辑','restrict',null,'LockKeyhole'),state.restricted)],
-    accept: [entry('接受并移到下一处','applySelectedRevision','keep,,next','ArrowRight'),entry('接受当前修订','applySelectedRevision','keep','Check'),entry('接受所有修订','applyRevisions','keep','CheckCheck'),entry('接受所有修订并停止修订','applyRevisions','keep,,stop','FileCheck')],
-    reject: [entry('拒绝并移到下一处','applySelectedRevision','discard,,next','ArrowRight'),entry('拒绝当前修订','applySelectedRevision','discard','X'),entry('拒绝所有修订','applyRevisions','discard','FileX'),entry('拒绝所有修订并停止修订','applyRevisions','discard,,stop','X')],
     windowSwitch: state.windows.map(view=>checked(entry(view.title,'switchWindow',view.id,'AppWindow'),view.id===state.windowId)),
     tableSelect: [entry('选择单元格','selectTable','cell','Square'),entry('选择行','selectTable','row','Rows2'),entry('选择列','selectTable','column','Columns2'),entry('选择表格','selectTable','table','Table')],
     tableAutoFit: [entry('根据内容自动调整表格','tableAutoFit','content','Columns2'),entry('根据窗口自动调整表格','tableAutoFit','window','Table'),entry('固定列宽','tableAutoFit','fixed','Columns3')],

@@ -8,6 +8,7 @@ const { execFile, spawn } = require('node:child_process');
 const { makeNativeSmartArt } = require('./smart-art-native.cjs');
 const { openInstalledWord, readWordZone, strongestWordZone, wordZoneId, wordZoneFromId, writeWordZone } = require('./word-vba.cjs');
 const { readWordLayout } = require('./word-layout.cjs');
+const { readWordSynonyms } = require('./word-thesaurus.cjs');
 const { convertWordFile, wordImportExtensions } = require('./word-conversion.cjs');
 const { createOleSessions, oleDocumentZone } = require('./ole-sessions.cjs');
 const {normalizeWordTrust,trustPath,networkPath,wordTrustFingerprint,wordOpenProtection,assertWordTrustSave}=require('./word-trust.cjs');
@@ -781,11 +782,20 @@ function registerHandlers() {
     if (!source||source.thumbnail.isEmpty()) throw new Error('所选窗口或屏幕已关闭，无法截图');
     return { name:`${source.name} 截图`,bytes:source.thumbnail.toPNG() };
   });
+  /** @brief 仅从系统文件对话框选取可用于邮件合并的本地工作簿或文本数据。 */
   handle('document:csv', async (context) => {
-    const result = await dialog.showOpenDialog(context.window, { title: '选择收件人数据', properties: ['openFile'],
-      filters: [{ name: 'CSV 数据', extensions: ['csv'] }] });
-    return result.canceled ? null : readBytes(result.filePaths[0], 5 * 1024 * 1024);
+    const result = await dialog.showOpenDialog(context.window, { title: '选取数据源', properties: ['openFile'],
+      filters: [{ name: '所有数据源', extensions: ['xlsx','csv','tsv'] },{name:'Excel 工作簿',extensions:['xlsx']},
+        {name:'文本数据',extensions:['csv','tsv']}] });
+    if (result.canceled) return null;
+    /// 渲染进程只收到支持的类型和文件字节。
+    const file=result.filePaths[0];
+    const kind=path.extname(file).slice(1).toLowerCase();
+    if (!['xlsx','csv','tsv'].includes(kind)) throw new Error('请选择 Excel 工作簿或文本数据文件。');
+    return {kind,bytes:await readBytes(file,5*1024*1024)};
   });
+  /** @brief 同义词查询由已安装的本机校对组件执行。 */
+  handle('document:thesaurus',(_context,text,language)=>readWordSynonyms(text,language));
   handle('document:printers', async context => (await context.window.webContents.getPrintersAsync()).map(({name,displayName,isDefault,status}) => ({name,displayName,isDefault,status})));
   handle('document:printer-properties',async (context,name) => {
     if (process.platform!=='win32') return;

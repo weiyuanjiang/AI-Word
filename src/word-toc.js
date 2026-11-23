@@ -2,6 +2,46 @@ import { fieldName } from './word-fields.js';
 import { attr, children, esc, float } from './word-xml.js';
 import { wordScriptRuns } from './word-typography.js';
 
+/** @brief 目录预览与 Word 制表位共用的前导符和格式设置。 */
+export const wordDirectoryLeaders=[['none','(无)'],['dot','.......'],['hyphen','-------'],['underscore','_______']];
+export const wordDirectoryFormats=[['template','来自模板'],['classic','古典'],['formal','正式'],['simple','简洁'],['modern','现代']];
+
+/**
+ * @brief 校验本地目录与从文档部件读取的目录选项。
+ * @param {object} value 目录节点的属性。
+ * @returns {object} 自动目录的有效版式。
+ */
+export function wordDirectorySettings(value) {
+  /// 用户可显示一级至九级标题，默认采用打印及网页预览的原生选项。
+  return {title:value?.title==='内容'?'内容':'目录',levels:Math.max(1,Math.min(9,Math.round(Number(value?.levels)||3))),
+    pageNumbers:value?.pageNumbers!==false,rightAligned:value?.rightAligned!==false,hyperlinks:value?.hyperlinks!==false,
+    leader:wordDirectoryLeaders.some(([key])=>key===value?.leader)?value.leader:'dot',
+    format:wordDirectoryFormats.some(([key])=>key===value?.format)?value.format:'template'};
+}
+
+/**
+ * @brief 将显示级别、页码与链接转换为 Word 目录域开关。
+ * @param {object} value 已配置的自动目录。
+ * @returns {string} 可保存的目录域指令。
+ */
+export function wordDirectoryInstruction(value) {
+  /// 网页视图沿用链接显示，打印页码由独立开关控制。
+  const settings=wordDirectorySettings(value);
+  return `TOC \\o "1-${settings.levels}"${settings.hyperlinks?' \\h \\z':''}${settings.pageNumbers?'':` \\n "1-${settings.levels}"`}${settings.rightAligned?'':' \\p " "'} \\u`;
+}
+
+/**
+ * @brief 将目录域的级别及显示开关恢复为编辑器属性。
+ * @param {string} code 已读取的 TOC 域指令。
+ * @param {string} title 缓存中的目录标题。
+ * @returns {object} 可直接用于目录节点的设置。
+ */
+export function readWordDirectorySettings(code,title) {
+  /// 使用 Word 开关恢复标题级别和链接显示状态。
+  return wordDirectorySettings({title,levels:Number(code?.match(/\\o\s+"\d-([1-9])"/i)?.[1])||3,
+    pageNumbers:!(/\\n(?:\s|$)/i.test(code)),hyperlinks:/\\h(?:\s|$)/i.test(code),rightAligned:!(/\\p(?:\s|$)/i.test(code))});
+}
+
 function tocSeparator(entries) {
   const fields = [];
   for (const [index, entry] of entries.entries()) {
@@ -39,8 +79,10 @@ export function collectTocResult(entries, scope) {
   const visible = result.some(entry => entry.type === 'text' && entry.text.trim() || entry.type === 'wordField');
   const prefix = opening ? entries.slice(0, opening.from) : [];
   const suffix = scope.toc ? [] : entries.slice(boundary + 1);
-  if (opening && !scope.toc && result.every(entry => entry.type === 'text' && /^(?:\s*|目录|Table of Contents)$/i.test(entry.text))) {
-    return { generated: true, entries: [...prefix, ...suffix], skipEmpty: true };
+  if (opening && !scope.toc && result.every(entry => entry.type === 'text' && /^(?:\s*|目录|内容|Table of Contents)$/i.test(entry.text))) {
+    /// 带单一目录占位结果的文件由动态目录恢复，缓存目录条目保留原段落。
+    return { generated:true,options:readWordDirectorySettings(opening.instruction,result.find(entry=>entry.type==='text')?.text),
+      entries:[...prefix,...suffix],skipEmpty:true };
   }
   const attrs = { id: active.id, ...(active.lastRow ? {} : { instruction: active.instruction }) };
   if (visible) active.lastRow = attrs;

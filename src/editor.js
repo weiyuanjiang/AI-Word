@@ -9,9 +9,9 @@ import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import { Mapping, ReplaceStep } from '@tiptap/pm/transform';
+import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep } from '@tiptap/pm/transform';
 import DOMPurify from 'dompurify';
-import { DOMSerializer } from '@tiptap/pm/model';
+import { DOMSerializer, Mark as ProseMirrorMark } from '@tiptap/pm/model';
 import { TableFormatting, WordTableView } from './table-formatting.js';
 import { normalizeCrop } from './graphics.js';
 import { WordGroup, WordObjectLayout, WordTextBox, objectAttributes, objectsWithIds, renderObject } from './object-layout.js';
@@ -26,6 +26,7 @@ import { RibbonPreview } from './ribbon-preview.js';
 import { bulletPresets, multilevelPresets, numberingPresets } from './list-presets.js';
 import { paragraphBorderCss } from './paragraph-borders.js';
 import { fieldName, isWordReferenceMark, mergedCharacterText } from './word-fields.js';
+import { wordDirectorySettings } from './word-toc.js';
 import { blockRevisionHTML, comparisonBlockTypes, wordBlockRevision } from './word-comparison-state.js';
 import { applyWordStoryVersion, wordReferenceChanges } from './word-reference-comparison.js';
 import { WordEquation } from './word-equation-tools.js';
@@ -473,7 +474,7 @@ const WordField = Node.create({
   renderHTML: ({ node, HTMLAttributes }) => {
     /// 隐藏参考条目标记，仅在打开编辑标记时显示；目录输出保留制表符和换行。
     if (isWordReferenceMark(node.attrs.instruction)) return ['span',mergeAttributes(HTMLAttributes,{'data-word-reference-mark':'true'})];
-    if (['INDEX','TOA'].includes(fieldName(node.attrs.instruction))) {
+    if (['INDEX','TOA','BIBLIOGRAPHY'].includes(fieldName(node.attrs.instruction))) {
       return ['span',mergeAttributes(HTMLAttributes,{class:'word-reference-result',style:'white-space:pre-wrap;tab-size:5'}),node.attrs.value];
     }
     /// 合并字符采用两行原子节点显示，普通 Word 域保持原有展示方式。
@@ -523,32 +524,73 @@ const WordTocTab = Node.create({
 
 const TableOfContents = Node.create({
   name: 'tableOfContents', group: 'block', atom: true,
+  /** @brief 接收当前编辑视图的页码定位能力。 */
+  addOptions() { return {pageAt:null}; },
+  /** @brief 目录的显示配置随节点保存，并在解析 HTML 片段时恢复。 */
+  addAttributes() {
+    /// 通过一个结构化属性保留原生大小、页码和前导符选项。
+    return {settings:{default:null,parseHTML:element=>{
+      try { return wordDirectorySettings(JSON.parse(element.dataset.tocSettings||'null')); }
+      catch { return wordDirectorySettings(null); }
+    },renderHTML:attrs=>({'data-toc-settings':JSON.stringify(wordDirectorySettings(attrs.settings))})}};
+  },
   parseHTML: () => [{ tag: 'div[data-toc]' }],
-  renderHTML: () => ['div', { 'data-toc': '', class: 'word-toc' }],
+  renderHTML: ({HTMLAttributes}) => ['div', {...HTMLAttributes,'data-toc':'',class:'word-toc'}],
   addNodeView() {
-    return ({ editor }) => {
+    const pageAt=this.options.pageAt;
+    return ({ editor,node }) => {
       const dom = document.createElement('div');
       dom.className = 'word-toc';
       dom.contentEditable = 'false';
+      let settings=wordDirectorySettings(node.attrs.settings);
       let previous;
       const draw = () => {
-        const headings = getHeadings(editor.state.doc, 3);
-        const key = JSON.stringify(headings);
+        /// 根据当前目录级别收集标题和已出现的分页段落。
+        const headings=getHeadings(editor.state.doc,settings.levels);
+        const breaks=[];
+        editor.state.doc.forEach((block,pos)=>{
+          if (block.type.name==='pageBreak'&&block.attrs.kind!=='column') breaks.push(pos);
+        });
+        const pages=settings.pageNumbers?headings.map(item=>pageAt?.(item.pos)||1+breaks.filter(position=>position<item.pos).length):[];
+        const key=JSON.stringify([settings,headings,pages]);
         if (previous === key) return;
         previous = key;
-        const title = Object.assign(document.createElement('strong'), { textContent: '目录' });
+        dom.dataset.directoryFormat=settings.format;
+        const title=Object.assign(document.createElement('strong'),{textContent:settings.title});
         dom.replaceChildren(title);
-        for (const item of headings) {
-          const button = Object.assign(document.createElement('button'), { type: 'button', textContent: item.text });
-          button.style.paddingLeft = `${(item.level - 1) * 16}px`;
-          button.onclick = () => editor.chain().setTextSelection(item.pos + 1).focus().scrollIntoView().run();
-          dom.append(button);
+        for (const [index,item] of headings.entries()) {
+          /// 目录行展示标题和页码，超链接设置控制是否可点击。
+          const row=document.createElement(settings.hyperlinks?'button':'div');
+          row.className='word-toc-line';
+          row.style.paddingLeft=`${(item.level-1)*16}px`;
+          row.append(Object.assign(document.createElement('span'),{textContent:item.text}));
+          if (settings.hyperlinks) {
+            row.type='button';
+            row.onclick=()=>editor.chain().setTextSelection(item.pos+1).focus().scrollIntoView().run();
+          }
+          if (settings.pageNumbers) {
+            const leader=document.createElement('i');
+            leader.dataset.leader=settings.rightAligned?settings.leader:'near';
+            row.append(leader,Object.assign(document.createElement('span'),{textContent:String(pages[index])}));
+          }
+          dom.append(row);
         }
         if (!headings.length) dom.append(Object.assign(document.createElement('p'), { textContent: '应用标题样式后，目录将在此处显示。' }));
       };
       editor.on('update', draw);
+      editor.on('transaction',draw);
       queueMicrotask(draw);
-      return { dom, ignoreMutation: () => true, stopEvent: () => true, destroy: () => editor.off('update', draw) };
+      return {dom,ignoreMutation:()=>true,stopEvent:()=>true,update(next){
+        /// 更改自定义目录设置后保留同一节点视图并立即刷新。
+        if (next.type!==node.type) return false;
+        settings=wordDirectorySettings(next.attrs.settings);
+        draw();
+        return true;
+      },destroy:()=>{
+        /// 释放该目录节点订阅的内容和分页事件。
+        editor.off('update',draw);
+        editor.off('transaction',draw);
+      }};
     };
   },
 });
@@ -829,20 +871,64 @@ function inlineChanges(transactions, before) {
 
 function sameEditorAddition(type, node, author) {
   const prior = node && type.isInSet(node.marks);
-  if (!prior || prior.attrs.kind!=='insert' || prior.attrs.author!==author) return null;
+  if (!prior || prior.attrs.kind!=='insert' || prior.attrs.author!==author || prior.attrs.category) return null;
   return Date.now()-Date.parse(prior.attrs.date)<60000 ? prior : null;
+}
+
+/**
+ * @brief 将字符格式命令生成可接受、拒绝及撤消的配对修订。
+ * @param {object[]} transactions 编辑器提供的事务批次。
+ * @param {object} previous 格式命令执行前的状态。
+ * @param {object} state 格式命令执行后的状态。
+ * @param {string} author 当前修订者。
+ * @returns {object|null} 附有原始字符样式的格式修订事务。
+ */
+function trackInlineFormatting(transactions,previous,state,author) {
+  /// 纯样式步骤保持原有字符坐标，正文变更仍由文字修订管线处理。
+  const steps=transactions.flatMap(transaction=>transaction.steps);
+  const ignored=['revision','commentAnchor','link'];
+  if (!steps.length||transactions.some(transaction=>transaction.getMeta('skipRevision')||transaction.getMeta('history$')||transaction.getMeta('preventUpdate'))||
+    !steps.every(step=>(step instanceof AddMarkStep||step instanceof RemoveMarkStep)&&!ignored.includes(step.mark.type.name))) return null;
+  const bounds=steps.map(step=>[step.from,step.to]).sort((a,b)=>a[0]-b[0]);
+  const ranges=[];
+  for (const [from,to] of bounds) {
+    const last=ranges.at(-1);
+    if (last&&from<=last[1]) last[1]=Math.max(last[1],to);
+    else ranges.push([from,to]);
+  }
+  const revision=state.schema.marks.revision;
+  const edits=[];
+  for (const [from,to] of ranges) state.doc.nodesBetween(from,to,(node,pos)=>{
+    /// 已处于修订记录中的文字仍使用原有记录，保留独立修订之间的边界。
+    if (!node.isText||revision.isInSet(node.marks)) return;
+    const start=Math.max(from,pos),end=Math.min(to,pos+node.nodeSize);
+    const original=previous.doc.slice(start,end).content.content;
+    if (!original.length||original.some(item=>!item.isText||revision.isInSet(item.marks))||
+      original.every(item=>ProseMirrorMark.sameSet(item.marks,node.marks))) return;
+    edits.push({start,end,original});
+  });
+  const result=state.tr.setMeta('skipRevision',true);
+  const date=new Date().toISOString();
+  for (const {start,end,original} of edits.reverse()) {
+    /// 新旧样式共享同一个修订标识，任意一侧均可定位同一条修订。
+    const attrs={id:crypto.randomUUID(),category:'format',author,date};
+    const deleted=revision.create({...attrs,kind:'delete'});
+    result.addMark(start,end,revision.create({...attrs,kind:'insert'}));
+    result.insert(start,original.map(node=>node.mark(deleted.addToSet(node.marks))));
+  }
+  return result.docChanged?result:null;
 }
 
 const TrackTyping = Extension.create({
   name: 'wordTrackTyping',
-  addOptions: () => ({ enabled: () => false, author:()=> '作者' }),
+  addOptions: () => ({ enabled: () => false, formatting:()=>true,author:()=> '作者' }),
   addProseMirrorPlugins() {
     const options = this.options;
     return [new Plugin({
       appendTransaction(transactions, previous, state) {
         if (!options.enabled()) return null;
         const changes = inlineChanges(transactions,previous);
-        if (!changes.length) return null;
+        if (!changes.length) return options.formatting()?trackInlineFormatting(transactions,previous,state,options.author()):null;
         const next = state.tr.setMeta('skipRevision',true);
         const revision = state.schema.marks.revision;
         const author = options.author();
@@ -938,8 +1024,8 @@ export function createEditor(element, content, callbacks) {
     extensions: [StarterKit.configure({ underline: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
       TextStyleKit.configure({ lineHeight: false, fontFamily: false }), WordRunFont, TextAlign.configure({ types: ['heading', 'paragraph'] }), Highlight.configure({ multicolor: true }),
       WordImage.configure({ inline: true, allowBase64: true }), WordTextBox, WordGroup, WordSmartArt, WordOle, WordChart, WordModel3D, WordInk, TableKit.configure({ table: { resizable: true, View: WordTableView } }),
-      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, WordBlockRevisions, WordSectionLayout, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents, WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
-      TrackTyping.configure({ enabled:callbacks.trackTyping, author:callbacks.revisionAuthor || (()=>'作者') }), WordObjectLayout],
+      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, WordBlockRevisions, WordSectionLayout, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents.configure({pageAt:callbacks.pageAt}), WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
+      TrackTyping.configure({ enabled:callbacks.trackTyping, formatting:callbacks.trackFormatting||(()=>true),author:callbacks.revisionAuthor || (()=>'作者') }), WordObjectLayout],
     editorProps: {
       attributes: { class: 'document', 'aria-label': '文档正文', spellcheck: 'true' },
       transformPastedHTML(html) { return DOMPurify.sanitize(html); },

@@ -10,13 +10,13 @@ import { fieldName, mergedCharacterText } from './word-fields.js';
 import { wordEquationActions } from './word-equation-tools.js';
 import { wordInkActions } from './word-ink-tools.js';
 import { wordContentControlActions } from './word-content-control-tools.js';
-import { decodeText, mergeDocuments, mergeRecord, recipients } from './merge.js';
+import { decodeText, mergeDocuments, mergeRecord, parseCsv, recipients, recipientsFromRows } from './merge.js';
 import { clamp, colorIsValid, escapeHtml as h, fontName, fonts, heading, languageLabels, lineNumberSettings, makeDocument, marginPresets, paragraph, textNode } from './model.js';
 import { button, close, icon, paintIcons } from './ui.js';
 import { showWordComparison, wordComparisonFragment, wordComparisonSources } from './word-comparison-dialog.js';
 import { comparisonLabels } from './word-comparison-state.js';
 import { wordReferenceChanges,wordReferenceSummary,wordReviewNotes } from './word-reference-comparison.js';
-import { directoryRanges, refreshDirectory } from './word-toc.js';
+import { directoryRanges, refreshDirectory, wordDirectorySettings } from './word-toc.js';
 import { wordSelectionFont } from './word-typography.js';
 import { tableActions } from './table-tools.js';
 import { pictureActions } from './picture-tools.js';
@@ -34,6 +34,14 @@ import { referenceIndexActions } from './reference-index.js';
 import { createQuickStyle, quickStyleChoices, quickStyleDefinition } from './word-quick-styles.js';
 import { wordNormalFont } from './word-font-properties.js';
 import { wordStyleChoices, wordStyleManagement } from './word-style-management.js';
+import { showWordDirectoryDialog, showWordNoteSettings } from './word-reference-dialogs.js';
+import { showWordAddressInsert, showWordAddressList, showWordAddressMapping, showWordMailRecipients, showWordMergeCondition, showWordMergeField,
+  wordAddressMapping, wordAddressName } from './word-mail-dialogs.js';
+import { wordMailCondition, wordMailRule } from './word-mail-rules.js';
+import { mailWorksheets } from './ole-sheet-preview.js';
+import { bibliographyStyle, citationTag, formattedBibliography, formattedCitation, normalizeBibliographySource } from './word-bibliography.js';
+import { showWordBibliographyManager, showWordBibliographySource } from './word-bibliography-dialogs.js';
+import { showWordReviewOptions } from './word-review-options.js';
 
 const numberInput = (min,max,step=1) => ({ type:'number',min,max,step });
 const headingMarkup = (label, content) => `<div class="pane-heading">${label}${close('closePane')}</div>${content}`;
@@ -92,7 +100,8 @@ function revisions(editor) {
  */
 function visibleRevisions(state,editor) {
   /// 按审阅者筛选修订，正文与窗格共用当前选项。
-  return state.reviewFlags.content?revisions(editor).filter(item=>!state.reviewAuthor||item.authors.has(state.reviewAuthor)):[];
+  return revisions(editor).filter(item=>(item.category==='format'?state.reviewFlags.format:state.reviewFlags.content)&&
+    (!state.reviewAuthor||item.authors.has(state.reviewAuthor)));
 }
 
 /**
@@ -158,6 +167,9 @@ export function renderSidePane(app, root) {
     },
     clipboard: () => ['剪贴板',`<div class="side-card">${button('粘贴','clipboard','paste','Clipboard')}${button('只保留文本','pasteText',null,'ClipboardType')}</div>`],
     revisions: () => ['审阅窗格',visibleRevisions(state,editor).map(revisionCard).join('')||'<p>此文档暂无符合显示条件的修订。</p>'],
+    /// 批注框显示与当前范围匹配的格式修订或全部修订。
+    reviewBalloons: () => ['批注框',visibleRevisions(state,editor).filter(item=>state.reviewBalloons==='all'||item.category==='format')
+      .map(revisionCard).join('')||'<p>此文档暂无符合显示条件的修订。</p>'],
     comparisonSources: () => ['源文档',wordComparisonSources(app)],
     objects: () => ['选择窗格',objectPane(app)],
     /// 模型格式窗格复用当前选区和模型命令。
@@ -165,8 +177,28 @@ export function renderSidePane(app, root) {
     /** @brief 图表格式设置绑定到当前所选图表。 */
     chartFormat: () => ['设置图表格式',chartFormatPane(app)],
     proof: () => ['编辑器',inspection(editor,'proof',state.prefs).map(item=>`<div class="side-card">${button(item.label,'navigateTo',item.pos,'PenLine')}</div>`).join('')||'<p>文档检查完成。</p>'],
+    /// 同义词窗格展示本机查询结果，并允许将真实词条插入选区。
+    thesaurus:()=>{
+      const values=state.thesaurus||{};
+      const status=values.loading?'正在查询…':values.result===null?'本机 Word 词库不可用。':values.term?'找不到同义词。':'';
+      const results=values.result?.map(item=>`<div class="side-card">${button(item,'synonymReplace',item,'Type')}</div>`).join('');
+      return ['同义词库',`<div class="word-thesaurus-search"><input aria-label="搜索同义词" value="${h(values.term||'')}">${button('搜索','thesaurusSearch',null,'Search')}</div>
+        ${results||(status?`<p>${status}</p>`:'')}`];
+    },
+    /// 保护窗口显示当前状态和可实际应用的格式限制与只读保护。
+    editingRestriction: () => {
+      const locked=state.restricted;
+      const formats=state.document.layout.styleManagement?.protection?.stylesOnly;
+      const content=`<div class="word-edit-restriction">
+        <section><strong>1. 格式设置限制</strong><p>${formats?'文档格式设置受样式限制。':'选择可以在文档中使用的样式。'}</p>
+        <button type="button" data-action="manageStyles" ${locked?'disabled':''}>设置(Y)…</button></section>
+        <section><strong>2. 编辑限制</strong><p>仅允许在文档中进行此类型的编辑：</p>
+          <select aria-label="编辑限制"><option>不允许任何更改(只读)</option></select></section>
+        <section><strong>3. 启动强制保护</strong><p>${locked?'此文档当前受保护。':'启用保护后可以查看和复制文档内容。'}</p>
+          ${button(locked?'停止保护(S)':'是，启动强制保护(Y)',locked?'stopEditingProtection':'startEditingProtection')}</section></div>`;
+      return ['限制编辑',content];
+    },
     accessibility: () => ['辅助功能',inspection(editor,'accessibility').map(item=>`<div class="side-card">${button(item.label,'navigateTo',item.pos,'Accessibility')}</div>`).join('')||'<p>标题层级和图片替换文字检查完成。</p>'],
-    sources: () => ['管理源',button('添加新源','citation',null,'BookPlus')+state.sources.map((item,index)=>`<div class="side-card"><strong>${h(item.title)}</strong><p>${h(item.author)} ${h(item.year)}</p>${button('插入引文','citeSource',index)}${button('删除','deleteSource',index)}</div>`).join('')],
     help: () => ['帮助',shortcutTable()],
     developer: () => ['开发工具',`<div class="side-card">${button('文本控件','textBox',null,'TextCursorInput')}${button('插入合并域','insertNamedField',null,'CodeXml')}${button('限制编辑','restrict',null,'LockKeyhole')}</div>`],
   };
@@ -661,12 +693,14 @@ export function createActions(app) {
     change('setMark','textStyle',{eastAsianVertical:{id,compress:Boolean(values.compress)},eastAsianCombine:null,wordFitText:null});
   }
 
-  async function newNote(kind) {
+  async function newNote(kind,customMark='') {
     if (!app.isEditable()) return;
-    const { from,to,$from }=ed().state.selection;
+    const current=state.document;
+    const editor=ed();
+    const { from,to,$from }=editor.state.selection;
     const title = kind==='comment'?'新建批注':kind==='footnote'?'插入脚注':'插入尾注';
     const text=await prompt(title,'内容','',{ type:'textarea',required:true });
-    if (!text?.trim()) return;
+    if (!text?.trim()||editor!==ed()||current!==state.document||!app.isEditable()) return;
     /// 保留选项页设置的姓名和缩写，供原生批注部件使用。
     const entry={ id:crypto.randomUUID(),kind,text:text.trim(),author:state.prefs.author||'作者',initials:String(state.prefs.authorInitials||'').slice(0,9),date:new Date().toISOString(),resolved:false };
     if (kind==='comment') {
@@ -676,10 +710,12 @@ export function createActions(app) {
     } else {
       /// 新增注释沿用当前文档设置中的编号格式和起始值。
       const settings=normalizeNoteSettings(kind,state.document.layout.noteSettings?.[kind]);
-      entry.label=wordNoteLabel(settings,state.document.notes.filter(note=>note.kind===kind).length);
+      if (customMark) entry.customMark=customMark;
+      entry.label=customMark||wordNoteLabel(settings,state.document.notes.filter(note=>note.kind===kind).length);
       insert({ type:'footnote',attrs:{ id:entry.id,label:entry.label } });
     }
     state.document.notes.push(entry);
+    if (kind!=='comment') updateNoteLabels(state.document.layout.noteSettings);
     state.comment=entry.id;
     app.markDirty();
     app.openPane(kind==='comment'?'comments':'notes');
@@ -713,6 +749,63 @@ export function createActions(app) {
   }
 
   /**
+   * @brief 删除当前筛选范围或本篇文档的全部批注。
+   * @param {string} scope 审阅显示范围或整篇文档。
+   */
+  function deleteComments(scope) {
+    /// 先收集批注及正文锚点，单项删除继续由原命令处理。
+    if (!app.isEditable()) return;
+    const notes=state.document.notes.filter(note=>note.kind==='comment'&&
+      (scope==='all'||state.reviewFlags.comments&&state.review!=='final'&&(!state.reviewAuthor||state.reviewAuthor===note.author)));
+    if (!notes.length) return;
+    const ids=new Set(notes.map(note=>note.id));
+    const editor=ed(), transaction=editor.state.tr.setMeta('skipRevision',true);
+    editor.state.doc.descendants((node,pos)=>{
+      /// 删除与同一批注关联的全部标记，正文内容继续保留。
+      for (const mark of node.marks) {
+        if (mark.type.name==='commentAnchor'&&ids.has(mark.attrs.id)) transaction.removeMark(pos,pos+node.nodeSize,mark);
+      }
+    });
+    if (transaction.docChanged) editor.view.dispatch(transaction);
+    state.document.notes=state.document.notes.filter(note=>!ids.has(note.id));
+    if (ids.has(state.comment)) state.comment='';
+    app.markDirty();
+    app.updatePane();
+  }
+
+  /**
+   * @brief 按文档次序及当前分页更新脚注和尾注标签。
+   * @param {object} [settings] 当前应用的两种注释设置。
+   */
+  function updateNoteLabels(settings={}) {
+    /// 按引用位置建立每个节或页面的编号计数。
+    const editor=ed(),notes=new Map(state.document.notes.filter(note=>note.kind!=='comment').map(note=>[note.id,note]));
+    const allSettings=Object.fromEntries(Object.keys(notePositions).map(kind=>[kind,normalizeNoteSettings(kind,settings?.[kind])]));
+    const counters=new Map(),seen=new Set(),transaction=editor.state.tr.setMeta('skipRevision',true);
+    let section=0,explicitPage=1;
+    editor.state.doc.descendants((node,pos)=>{
+      if (node.type.name==='pageBreak') {
+        if (node.attrs.section) section++;
+        if (!['column','continuousSection'].includes(node.attrs.kind)) explicitPage++;
+      }
+      if (node.type.name!=='footnote') return;
+      const note=notes.get(node.attrs.id);
+      if (!note) return;
+      if (!seen.has(note.id)) {
+        const current=allSettings[note.kind];
+        const boundary=current.restart==='eachSect'?section:current.restart==='eachPage'?app.pageAt(pos)||explicitPage:0;
+        const key=`${note.kind}:${boundary}`;
+        const index=counters.get(key)||0;
+        note.label=note.customMark||wordNoteLabel(current,index);
+        if (!note.customMark) counters.set(key,index+1);
+        seen.add(note.id);
+      }
+      if (node.attrs.label!==note.label) transaction.setNodeMarkup(pos,undefined,{...node.attrs,label:note.label});
+    });
+    if (transaction.docChanged) editor.view.dispatch(transaction);
+  }
+
+  /**
    * @brief 按方向定位批注或脚注，并在两端循环。
    * @param {number|string} direction 导航方向，负数为上一条。
    * @param {string} kind 要导航的批注或脚注类型。
@@ -733,30 +826,20 @@ export function createActions(app) {
 
   /** @brief 编辑当前文档的脚注与尾注布局及编号。 */
   async function footnoteSettings() {
-    /// 两类注释各自具有位置、编号格式和起始值。
+    /// 设置窗口保留应用和插入两条独立路径。
     if (!app.isEditable()) return;
-    const settings=Object.fromEntries(Object.keys(notePositions).map(kind=>[kind,normalizeNoteSettings(kind,state.document.layout.noteSettings?.[kind])]));
     const editor=ed();
-    const body=Object.entries(settings).map(([kind,value])=>`<fieldset class="office-fieldset"><legend>${kind==='footnote'?'脚注':'尾注'}</legend>${field('位置',`${kind}-position`,value.position,{options:notePositions[kind]})}
-      ${field('编号格式',`${kind}-format`,value.format,{options:noteFormats})}${field('起始编号',`${kind}-start`,value.start,numberInput(1,9999))}</fieldset>`).join('');
-    const result=await dialog('脚注和尾注',body,{className:'office-native-dialog',accept:'应用'});
+    const result=await showWordNoteSettings(state.document.layout.noteSettings,state.document.notes.some(note=>note.kind!=='comment'));
     if (!result||editor!==ed()||!app.isEditable()) return;
-    /// 更新当前注释标签及正文引用，供即时显示和后续保存。
-    const labels=new Map();
-    for (const kind of Object.keys(settings)) {
-      settings[kind]=normalizeNoteSettings(kind,Object.fromEntries(['position','format','start'].map(key=>[key,result[`${kind}-${key}`]])));
-      state.document.notes.filter(note=>note.kind===kind).forEach((note,index)=>{
-        note.label=wordNoteLabel(settings[kind],index);
-        labels.set(note.id,note.label);
-      });
+    /// 保留引用的稳定标识，转换只修改对应的注释部件和编号方式。
+    if (result.conversion) for (const note of state.document.notes) {
+      if (note.kind==='footnote'&&['footToEnd','swap'].includes(result.conversion)) note.kind='endnote';
+      else if (note.kind==='endnote'&&['endToFoot','swap'].includes(result.conversion)) note.kind='footnote';
     }
-    const change=editor.state.tr.setMeta('skipRevision',true);
-    editor.state.doc.descendants((node,pos)=>{
-      if (node.type.name==='footnote'&&labels.has(node.attrs.id)) change.setNodeMarkup(pos,undefined,{...node.attrs,label:labels.get(node.attrs.id)});
-    });
-    if (change.docChanged) editor.view.dispatch(change);
-    app.setLayout({noteSettings:settings,applyTo:'document'});
+    app.setLayout({noteSettings:result.settings,applyTo:'document'});
+    updateNoteLabels(result.settings);
     app.updatePane();
+    if (result.insert) await newNote(result.kind,result.mark);
   }
 
   function applyColor(key,value) {
@@ -1097,18 +1180,81 @@ export function createActions(app) {
     change('insertContentAt',position,{type:'bookmark',attrs:{name:identifier}});
   }
 
+  /** @brief 新建一个完整书目来源并将原生引文插入当前正文。 */
   async function addCitation() {
-    const entry=await dialog('创建源',field('作者','author','',{required:true})+field('标题','title','',{required:true})+field('年份','year','')+field('出版社','publisher',''));
-    if (!entry || !entry.author.trim() || !entry.title.trim()) return;
+    /// 主列表和当前列表的书目域共用唯一的标签。
+    const document=state.document;
+    const used=new Set([...state.sources,...(document.sources||[])].map(item=>item.tag));
+    const entry=await showWordBibliographySource(state.citationStyle,null,used);
+    if (!entry||document!==state.document||!app.isEditable()) return;
     state.sources.push(entry);
-    app.persistPreferences(); app.updatePane();
-    citeSource(state.sources.length-1);
+    document.sources=[...(document.sources||[]),entry];
+    app.persistPreferences();
+    citeSource(entry.tag);
   }
 
-  function citeSource(index) {
-    const source=state.sources[Number(index)];
-    if (!source) return;
-    insertText(state.citationStyle==='GB/T 7714' ? `[${Number(index)+1}]` : state.citationStyle==='MLA' ? `(${source.author})` : `(${source.author}${source.year?`, ${source.year}`:''})`);
+  /**
+   * @brief 插入已登记来源所对应的可更新引文域。
+   * @param {string} tag 来源的 Word 标记名称。
+   */
+  function citeSource(tag) {
+    /// 文档书目保存引用使用的字段值，脱离本机主列表仍可完整读取。
+    const sources=state.document.sources||[];
+    const index=sources.findIndex(source=>source.tag===tag);
+    if (index<0||!app.isEditable()) return;
+    insert({type:'wordField',attrs:{instruction:`CITATION ${tag}`,value:formattedCitation(sources[index],state.citationStyle,index)}});
+  }
+
+  /** @brief 按当前书目刷新已存在的引文及书目域缓存。 */
+  function refreshCitations() {
+    /// 修改字段属性保留修订、字符格式和编辑器正常的历史处理。
+    const editor=ed(),sources=state.document.sources||[];
+    const transaction=editor.state.tr;
+    editor.state.doc.descendants((node,pos)=>{
+      if (node.type.name!=='wordField') return;
+      const tag=citationTag(node.attrs.instruction);
+      const index=sources.findIndex(item=>item.tag===tag);
+      const value=index>=0?formattedCitation(sources[index],state.citationStyle,index):
+        fieldName(node.attrs.instruction)==='BIBLIOGRAPHY'?sources.filter(item=>!item.placeholder)
+          .map((item,entry)=>formattedBibliography(item,state.citationStyle,entry)).join('\n'):null;
+      if (value!==null&&value!==node.attrs.value) transaction.setNodeMarkup(pos,undefined,{...node.attrs,value});
+    });
+    if (transaction.docChanged) editor.view.dispatch(transaction);
+  }
+
+  /** @brief 使用本机源管理器维护主列表和当前文档书目。 */
+  async function manageSources() {
+    /// 已在正文使用的来源保持可用，编辑后同步更新对应的缓存结果。
+    const document=state.document;
+    const current=document.sources||[];
+    const cited=new Set();
+    ed().state.doc.descendants(node=>{
+      if (node.type.name==='wordField') {
+        const tag=citationTag(node.attrs.instruction);
+        if (tag) cited.add(tag);
+      }
+    });
+    const result=await showWordBibliographyManager(state.sources,current,state.citationStyle,cited);
+    if (!result||document!==state.document||!app.isEditable()) return;
+    state.sources=result.master;
+    document.sources=result.current;
+    app.persistPreferences();
+    if (JSON.stringify(current)!==JSON.stringify(result.current)) {
+      refreshCitations();
+      app.markDirty();
+    }
+  }
+
+  /** @brief 创建可继续补录文献资料的离线引文占位符。 */
+  async function citationPlaceholder() {
+    /// 将占位符与当前文档的引文标识关联，文献资料保存在本机。
+    const current=state.document;
+    const value=await prompt('占位符名称','占位符名称(N):',`占位符${(current.sources?.length||0)+1}`,{required:true});
+    if (!value?.trim()||current!==state.document||!app.isEditable()) return;
+    const title=value.trim().slice(0,50);
+    const tag='Source'+crypto.randomUUID().replaceAll('-','');
+    current.sources=[...(current.sources||[]),normalizeBibliographySource({title,tag,placeholder:true})];
+    citeSource(tag);
   }
 
   /**
@@ -1117,10 +1263,12 @@ export function createActions(app) {
    */
   function bibliography(format='参考文献') {
     /// 使用当前选择的引用格式，并通过样式标识定位可更新的条目。
-    if (!state.sources.length) { notify('请先添加引文来源。'); return; }
-    const entries=state.sources.map((item,index)=>paragraph(state.citationStyle==='GB/T 7714' ? `[${index+1}] ${item.author}. ${item.title}. ${item.publisher}${item.year?`, ${item.year}`:''}.` : `${item.author}${item.year?` (${item.year})`:''}. ${item.title}. ${item.publisher}`.trim()));
+    const sources=(state.document.sources||[]).filter(source=>!source.placeholder);
+    if (!sources.length) { notify('请先添加引文来源。'); return; }
+    const value=sources.map((item,index)=>formattedBibliography(item,state.citationStyle,index)).join('\n');
+    const entries={type:'paragraph',attrs:{wordStyleId:'Bibliography'},content:[{type:'wordField',attrs:{instruction:'BIBLIOGRAPHY',value}}]};
     if (format==='entries') insert(entries);
-    else insert([heading(format),...entries]);
+    else insert([heading(format),entries,paragraph()]);
   }
 
   /**
@@ -1163,9 +1311,49 @@ export function createActions(app) {
   function setRecipients(input) {
     if (state.merge.preview) togglePreview();
     /// 匹配域对应当前表头，读入新的数据源时重新建立映射。
-    Object.assign(state.merge,recipients(input),{fields:{}});
+    const source=typeof input==='string'?recipients(input):input;
+    if (!source?.records.length) return;
+    Object.assign(state.merge,{source,headers:source.headers,records:source.records,index:0,fields:{}});
+    if (state.merge.kind==='普通 Word 文档') state.merge.kind='信函';
     app.syncRibbon();
     notify(`已加载 ${state.merge.records.length} 位收件人。`);
+  }
+
+  /** @brief 读取所选文本或工作簿，将确定的工作表设置为当前合并数据源。 */
+  async function loadRecipients() {
+    /// 当多个窗口打开文档时，选择结果只更新开始操作的文档。
+    const document=state.document;
+    const file=await desktop.csv();
+    if (!file||document!==state.document) return;
+    if (file.kind!=='xlsx') {
+      setRecipients(recipientsFromRows(parseCsv(decodeText(file.bytes),file.kind==='tsv'?'\t':',')));
+      return;
+    }
+    /// 保留工作簿原始工作表顺序，并支持没有表头的区域。
+    const sheets=mailWorksheets(file.bytes);
+    if (!sheets.length) throw new Error('工作簿中没有可用的工作表。');
+    const selected=await dialog('选择表格',field('表格(T):','sheet','0',{options:sheets.map((sheet,index)=>[String(index),sheet.name+'$']),rows:7})+
+      checkbox('数据首行包含列标题(F)','headings',true),{className:'office-native-dialog word-mail-sheet-dialog'});
+    if (!selected||document!==state.document) return;
+    const rows=sheets[Number(selected.sheet)].rows();
+    if (!selected.headings&&rows.length) rows.unshift(rows[0].map((_,index)=>`F${index+1}`));
+    setRecipients(recipientsFromRows(rows));
+  }
+
+  /** @brief 将收件人窗口确认的排序、筛选及选中范围应用到当前合并。 */
+  async function editRecipients() {
+    /// 预览中的正文先恢复为模板，随后用重新选择的当前收件人预览。
+    const merge=state.merge,source=merge.source;
+    if (!source) return;
+    const selected=await showWordMailRecipients(source);
+    if (!selected||state.merge!==merge||merge.source!==source) return;
+    const preview=merge.preview;
+    if (preview) togglePreview();
+    source.selected=selected;
+    merge.records=selected.map(index=>source.records[index]);
+    merge.index=0;
+    if (preview&&merge.records.length) togglePreview();
+    else app.renderShell();
   }
 
   function togglePreview() {
@@ -1174,7 +1362,7 @@ export function createActions(app) {
     if (!merge.preview) merge.original=ed().getJSON();
     const restore=merge.preview;
     merge.preview=true;
-    try { ed().commands.setContent(restore?merge.original:mergeRecord(merge.original,merge.records[merge.index],merge.index),{emitUpdate:false,errorOnInvalidContent:true}); }
+    try { ed().commands.setContent(restore?merge.original:mergeRecord(merge.original,merge.records[merge.index],merge.index,new Map(),{records:merge.records}),{emitUpdate:false,errorOnInvalidContent:true}); }
     finally { merge.preview=!restore; }
     ed().setEditable(app.isEditable());
     app.renderShell();
@@ -1185,7 +1373,7 @@ export function createActions(app) {
     if(!merge.records.length) return;
     const index=value==='first'?0:value==='last'?merge.records.length-1:value.startsWith('index:')?Number(value.slice(6)):merge.index+Number(value);
     merge.index=clamp(index||0,0,merge.records.length-1);
-    if(merge.preview) ed().commands.setContent(mergeRecord(merge.original,merge.records[merge.index],merge.index),{emitUpdate:false});
+    if (merge.preview) ed().commands.setContent(mergeRecord(merge.original,merge.records[merge.index],merge.index,new Map(),{records:merge.records}),{emitUpdate:false});
     app.renderShell();
   }
 
@@ -1208,17 +1396,67 @@ export function createActions(app) {
     if (!state.merge.preview) togglePreview();
   }
 
-  /** @brief 选择用户数据源中与姓名、地址和邮政编码对应的字段。 */
+  /** @brief 选择具体收件人中的姓名、地址及邮政字段。 */
   async function matchMergeFields() {
     /// 用已有映射或常用表头初始化下拉选项。
-    const {headers,records,fields={}}=state.merge;
+    const {headers,records,index,fields={}}=state.merge;
     if (!records.length) return;
-    const choices=[['','(无匹配项)'],...headers];
-    const result=await dialog('匹配域',field('姓氏或姓名','name',fields.name||headers.find(name=>/姓名|name/i.test(name)),{options:choices})+
-      field('地址 1','address',fields.address||headers.find(name=>/地址|address/i.test(name)),{options:choices})+
-      field('邮政编码','postal',fields.postal||headers.find(name=>/邮编|邮政编码|zip|postal/i.test(name)),{options:choices}),
-    {className:'office-native-dialog'});
+    const result=await showWordAddressMapping(headers,records[index],fields);
     if (result&&records===state.merge.records) state.merge.fields=result;
+  }
+
+  /**
+   * @brief 根据预览的映射生成问候语或可继续更新的地址域。
+   * @param {boolean} greeting 为真时插入单行问候语。
+   */
+  async function insertMailAddress(greeting) {
+    /// 地址处理只涉及独立收件人字段，模板继续使用正常的邮件合并域。
+    const {headers,fields,index,records}=state.merge;
+    if (!records.length||!app.isEditable()) return;
+    const mapping=wordAddressMapping(headers,fields);
+    const result=await showWordAddressInsert(greeting,mapping,records[index]);
+    if (!result||records!==state.merge.records||!app.isEditable()) return;
+    const mergeField=name=>({type:'mergeField',attrs:{name}});
+    const names=wordAddressName(result.name,mapping).flatMap((name,index)=>
+      [...(index&&result.name!=='chinese'?[textNode(' ')]:[]),mergeField(name)]);
+    if (greeting) {
+      insert([...(result.opening?[textNode(result.opening)]:[]),...names,...(result.closing?[textNode(result.closing)]:[])]);
+      return;
+    }
+    const address=[result.company&&mapping.company,...(result.postalAddress?[mapping.address,mapping.address2,mapping.city,mapping.state,mapping.postal]:[]),
+      result.country&&mapping.country].filter(Boolean);
+    const rows=[...(names.length?[{type:'paragraph',content:names}]:[]),...address.map(name=>({type:'paragraph',content:[mergeField(name)]}))];
+    if (rows.length) insert(rows);
+  }
+
+  /** @brief 通过 Word 的检查模式校验模板字段和实际合并记录。 */
+  async function checkMailMerge() {
+    /// 使用当前实际的模板和活动数据，不更改原始文件或已选条目。
+    const editor=ed(),merge=state.merge;
+    if (!merge.records.length) return;
+    const options=await dialog('检查并报告错误','<div class="word-update-directory word-merge-check-options">'+
+      '<label><input type="radio" name="mode" value="simulate" checked>模拟合并并在新文档中报告错误(S)</label>'+
+      '<label><input type="radio" name="mode" value="stop">完成合并，发生错误时暂停(P)</label>'+
+      '<label><input type="radio" name="mode" value="report">完成合并并在新文档中报告错误(R)</label></div>',
+    {className:'office-native-dialog'});
+    if (!options||ed()!==editor||state.merge!==merge) return;
+    const document=merge.preview?editor.schema.nodeFromJSON(merge.original):editor.state.doc;
+    const invalid=new Set();
+    document.descendants(node=>{
+      const name=node.type.name==='mergeField'?node.attrs.name:node.type.name==='wordField'?wordMailRule(node.attrs.instruction)?.column:null;
+      if (name&&name!=='记录编号'&&!merge.headers.includes(name)) invalid.add(name);
+    });
+    const failures=[...invalid].map(name=>`数据源中找不到合并域：${name}`);
+    if (options.mode==='report'||options.mode==='simulate'&&failures.length) {
+      const summary=makeDocument('合并错误报告',[heading('合并错误报告'),
+        paragraph(`已检查 ${merge.records.length} 条记录，发现 ${failures.length} 个字段问题。`),...failures.map(value=>paragraph(value))]);
+      if (options.mode==='report'&&!failures.length) return outputMerge('document');
+      await app.openNewDocument(summary);
+      return;
+    }
+    if (failures.length) { notify(failures[0]); return; }
+    if (options.mode==='stop') await outputMerge('document');
+    else notify(`已完成 ${merge.records.length} 条记录的合并检查。`);
   }
 
   /**
@@ -1273,15 +1511,41 @@ export function createActions(app) {
     const range=records.slice(first,last);
     if (!range.length) { notify('请选择有效的合并记录范围。'); return; }
     const content=state.merge.preview?state.merge.original:editor.getJSON();
-    const merged=mergeDocuments({...state.document,content},range,first);
-    if (destination==='file') await app.fileTask(()=>app.saveDocument({ force:true,title:merged.title,content:merged.content,source:merged,update:false }));
-    else await app.openNewDocument(merged,{showPrint:destination==='print'});
+    /// 沿实际规则处理次序收集要询问的条目，跳过记录无需输入。
+    const limit=records.slice(0,last);
+    const requests=new Map();
+    const answers=new Map();
+    const key=(code,index,rule)=>JSON.stringify([code,rule.once?0:index+1]);
+    let requiresInput=false;
+    editor.schema.nodeFromJSON(content).descendants(node=>{
+      if (node.type.name==='wordField'&&/^(ASK|FILLIN)\b/i.test(node.attrs.instruction.trim())) requiresInput=true;
+    });
+    for (let index=first;requiresInput&&index<limit.length;) {
+      const entries=[];
+      const context={index,records:limit,answer(code,record,rule) {
+        entries.push([key(code,record,rule),{record,rule}]);
+      }};
+      mergeRecord(content,limit[index],index,new Map(),context);
+      if (!context.skipped) for (const [id,entry] of entries) if (!requests.has(id)) requests.set(id,entry);
+      index=context.index+1;
+    }
+    for (const [id,{record,rule}] of requests) {
+      /// “只提示一次”共享回答，其余问询按照实际收件人分别保存。
+      const response=await prompt(rule.once?'Microsoft Word':`Microsoft Word · 记录 ${record+1}`,
+        rule.question||'输入合并内容',rule.fallback);
+      if (response===null||ed()!==editor||state.merge.records!==records) return;
+      answers.set(id,response);
+    }
+    const merged=mergeDocuments({...state.document,content,mailMergeKind:state.merge.kind},range,first,
+      (code,index,rule)=>answers.get(key(code,index,rule)));
+    if (destination==='file') return app.fileTask(()=>app.saveDocument({ force:true,title:merged.title,content:merged.content,source:merged,update:false }));
+    return app.openNewDocument(merged,{showPrint:destination==='print'});
   }
 
   function selectRevision(direction) {
     /// 导航采用与审阅窗格一致的筛选条件。
     const list=visibleRevisions(state,ed());
-    if (!list.length) return;
+    if (!list.length) { notify('此文档暂无符合显示条件的修订。'); return; }
     const offset=ed().state.selection.from;
     const current=list.findIndex(item=>item.id===state.activeRevisionId);
     const item=current>=0?list[(current+Math.sign(Number(direction))+list.length)%list.length]:
@@ -1317,11 +1581,94 @@ export function createActions(app) {
     const selected=currentOnly?(wanted?list.find(item=>item.id===wanted):list.find(item=>item.id===state.activeRevisionId)||
       list.find(item=>item.ranges.some(({from,to})=>ed().state.selection.from>=from&&ed().state.selection.from<=to))):null;
     if (currentOnly&&!selected) { notify('请先选择一处修订。'); return; }
-    const affected=applyRevisions(ed(),method==='keep',selected?.id);
+    const affected=after==='visible'?visibleRevisions(state,ed()).reduce((count,item)=>
+      count+Number(Boolean(applyRevisions(ed(),method==='keep',item.id))),0):applyRevisions(ed(),method==='keep',selected?.id);
     state.activeRevisionId='';
     if (!affected) notify('此文档暂无修订。');
     if (after==='stop') { state.tracking=false; app.renderShell(); }
     if (affected && after==='next') selectRevision(1);
+    app.updatePane();
+  }
+
+  /**
+   * @brief 创建自动目录或正文中的手动目录段落。
+   * @param {string} [type] 目录模板标识。
+   * @param {object} [settings] 自定义目录设置。
+   */
+  function insertDirectory(type,settings) {
+    /// 手动目录以 Word 目录样式保存可直接修改的段落。
+    if (type==='manual') {
+      const entries=Array.from({length:3},(_,index)=>({...paragraph('',{wordStyleId:`TOC${index+1}`,indentLeft:14*index}),
+        content:[textNode(`键入章标题(第 ${index+1} 级)`),{type:'wordTocTab',attrs:{leader:'dot'}},textNode(String(index+1))]}));
+      insert([paragraph('目录',{wordStyleId:'TOCHeading'}),...entries,paragraph()]);
+      return;
+    }
+    insert([{type:'tableOfContents',attrs:{settings:wordDirectorySettings(settings||{title:type==='automatic2'?'内容':'目录'})}},paragraph()]);
+  }
+
+  /** @brief 打开实际目录设置并更新当前已有目录或插入新目录。 */
+  async function customizeDirectory() {
+    /// 以同一文档树和位置作为应用目标，确认前保持原目录。
+    const editor=ed(),doc=editor.state.doc;
+    let target;
+    doc.forEach((node,pos)=>{if (!target&&node.type.name==='tableOfContents') target={node,pos};});
+    const settings=await showWordDirectoryDialog(target?.node.attrs.settings);
+    if (!settings||editor!==ed()||doc!==editor.state.doc||!app.isEditable()) return;
+    if (target) editor.view.dispatch(editor.state.tr.setNodeMarkup(target.pos,undefined,{settings}));
+    else insertDirectory('custom',settings);
+  }
+
+  /**
+   * @brief 将邮件条件规则插入当前模板。
+   * @param {string} [kind] Word 的条件域类型。
+   */
+  async function insertMailCondition(kind='IF') {
+    /// 条件规则只能读取当前数据源中实际存在的字段。
+    const headers=state.merge.headers;
+    if (!headers.length||!app.isEditable()) return;
+    const answer=await showWordMergeCondition(headers,kind);
+    if (!answer||state.merge.headers!==headers||!headers.includes(answer.column)||!app.isEditable()) return;
+    const instruction=wordMailCondition(kind,answer);
+    const label=({IF:'如果…那么…否则',NEXTIF:'下一记录条件',SKIPIF:'跳过记录条件'})[kind];
+    insert({type:'wordField',attrs:{instruction,value:`«${label}»`}});
+  }
+
+  /**
+   * @brief 保存带书签、提问或默认文字的原生邮件域。
+   * @param {string} kind ASK、FILLIN 或 SET 的域类型。
+   */
+  async function insertMailPrompt(kind) {
+    /// 根据域类型组织实际参数，默认文字用于当前离线数据预览。
+    const owner=state.document;
+    const bookmark=kind==='FILLIN'?'':field('书签(B):','bookmark','',{required:true});
+    const question=kind==='SET'?'':field('提示(P):','question','',{required:true});
+    const result=await dialog('插入 Word 域: '+kind,bookmark+question+
+      field(kind==='SET'?'赋值(V):':'默认文字(D):','fallback','')+
+      (kind==='SET'?'':checkbox('只提示一次(O)','once',false)),{className:'office-native-dialog'});
+    if (!result||owner!==state.document||!app.isEditable()) return;
+    const quote=value=>JSON.stringify(String(value||'').slice(0,1500));
+    const tag=result.bookmark?.trim()||'';
+    if (kind!=='FILLIN'&&!/^[\p{L}_][\p{L}\p{N}_]{0,39}$/u.test(tag)) return notify('请输入有效的 Word 书签名。');
+    const instruction=kind==='SET'?`SET ${tag} ${quote(result.fallback)}`:
+      `${kind}${kind==='ASK'?' '+tag:''} ${quote(result.question)} \\d ${quote(result.fallback)}${result.once?' \\o':''}`;
+    insert({type:'wordField',attrs:{instruction,value:kind==='FILLIN'?(result.fallback||'«填充»'):`«${kind}»`}});
+  }
+
+  /**
+   * @brief 在词库窗格查询词语并显示本机结果。
+   * @param {string} text 待查询的文字。
+   */
+  async function queryThesaurus(text) {
+    /// 按最新一次输入应用查询结果，切换文档时丢弃陈旧的查询。
+    const term=String(text||'').trim().slice(0,80);
+    const owner=state.document;
+    const active={term,loading:Boolean(term),result:[]};
+    state.thesaurus=active;
+    app.openPane('thesaurus');
+    if (!term) return;
+    const result=await desktop.thesaurus(term,state.prefs.language);
+    if (owner!==state.document||active!==state.thesaurus) return;
+    Object.assign(active,{loading:false,result});
     app.updatePane();
   }
 
@@ -1482,22 +1829,28 @@ export function createActions(app) {
     },
     pageBorder,
     watermark:async()=>{const value=await prompt('印刷水印','文字',state.document.layout.watermark);if(value!=null)app.setLayout({watermark:value});},
-    insertToc:()=>insert([{type:'tableOfContents'},paragraph()]),
+    insertToc:insertDirectory,customToc:customizeDirectory,
     updateToc:async()=>{
       if (!app.isEditable()) return;
       const editor=ed();
       const groups=directoryRanges(editor.state.doc);
       if (groups.length) {
-        const update=await choice('更新目录','请选择要更新的内容',[['pages','只更新页码'],['entire','更新整个目录']],'pages');
-        if (!update || ed()!==editor || !app.isEditable()) return;
-        refreshDirectory(editor,directoryRanges(editor.state.doc),getHeadings(editor.state.doc,9),position=>state.document.dirty?app.pageAt(position):null,update==='entire');
+        const update=await dialog('更新目录','<div class="word-update-directory"><label><input type="radio" name="selection" value="pages" checked>只更新页码(P)</label>'+
+          '<label><input type="radio" name="selection" value="entire">更新整个目录(E)</label></div>',{className:'office-native-dialog word-update-directory-dialog'});
+        if (!update||ed()!==editor||!app.isEditable()) return;
+        refreshDirectory(editor,directoryRanges(editor.state.doc),getHeadings(editor.state.doc,9),position=>state.document.dirty?app.pageAt(position):null,update.selection==='entire');
       }
       notify(`目录已更新，共 ${getHeadings(editor.state.doc,3).length} 个标题。`);
     },
     removeToc:()=>{
       if(!app.isEditable())return;
       const tx=ed().state.tr, positions=[];
-      ed().state.doc.descendants((node,pos)=>{if(node.type.name==='tableOfContents' || node.attrs.wordToc)positions.push([pos,pos+node.nodeSize]);});
+      let manual=false;
+      ed().state.doc.forEach((node,pos)=>{
+        /// 手动目录标题和连续的目录样式条目构成一个整体。
+        manual=node.attrs.wordStyleId==='TOCHeading'||manual&&/^TOC[1-9]$/.test(node.attrs.wordStyleId||'');
+        if (node.type.name==='tableOfContents'||node.attrs.wordToc||manual) positions.push([pos,pos+node.nodeSize]);
+      });
       for(const [from,to] of positions.reverse())tx.delete(from,to);
       if(tx.docChanged)ed().view.dispatch(tx);
     },
@@ -1508,7 +1861,7 @@ export function createActions(app) {
       const [kind,direction]=value.split(',');
       navigateNotes(direction,kind);
     },
-    footnoteSettings, comments:()=>app.openPane(state.side==='comments'?'':'comments'), deleteComment:()=>removeNote(), commentNavigate:navigateNotes,
+    footnoteSettings,comments:()=>app.openPane(state.side==='comments'?'':'comments'),deleteComment:()=>removeNote(),deleteComments,commentNavigate:navigateNotes,
     goNote, removeNote,
     editNote:async id=>{
       const note=state.document.notes.find(item=>item.id===id);
@@ -1517,8 +1870,15 @@ export function createActions(app) {
       if(value?.trim()){note.text=value; app.markDirty(); app.updatePane();}
     },
     resolveNote:id=>{const note=state.document.notes.find(item=>item.id===id);if(note&&app.isEditable()){note.resolved=!note.resolved;app.markDirty();app.updatePane();}},
-    citation:addCitation, sources:()=>app.openPane('sources'), citeSource,bibliography,
-    deleteSource:index=>{state.sources.splice(Number(index),1);app.persistPreferences();app.updatePane();},
+    citation:addCitation,citationPlaceholder,sources:manageSources,citeSource,bibliography,
+    /** @brief 应用新的书目样式并更新文档中已经插入的书目及引文。 */
+    citationStyle:value=>{
+      if (!app.isEditable()) return;
+      state.citationStyle=bibliographyStyle(value);
+      state.document.citationStyle=state.citationStyle;
+      refreshCitations();
+      app.markDirty();
+    },
     /** @brief 根据当前题注文本生成或更新表目录。 */
     tableIndex:update=>{
       /// 为每条题注生成可供后续更新的目录段落。
@@ -1527,42 +1887,45 @@ export function createActions(app) {
       if(titles.length)insertReferenceList('题注目录','TableofFigures',titles.map(text=>paragraph(text)),update==='update');
       else notify('请先插入题注。');
     },
-    mergeType:arg=>{state.merge.kind=arg;notify(`已将邮件合并类型设为${arg}。`);},
-    loadRecipients:async()=>{const bytes=await desktop.csv();if(bytes)setRecipients(decodeText(bytes));},
-    newRecipients:async()=>{const value=await prompt('新建收件人列表','CSV 数据','姓名,地址\n张三,北京市',{type:'textarea'});if(value)setRecipients(value);},
-    recipients:()=>dialog('邮件合并收件人',`<table class="dialog-count"><tr>${state.merge.headers.map(name=>`<th>${h(name)}</th>`).join('')}</tr>${state.merge.records.slice(0,500).map(record=>`<tr>${state.merge.headers.map(name=>`<td>${h(record[name])}</td>`).join('')}</tr>`).join('')}</table>`,{accept:null,cancel:'关闭'}),
+    /** @brief 应用与当前模板对应的邮件合并类型。 */
+    mergeType:arg=>{
+      /// 普通 Word 文档恢复合并模板自身的内容，解除当前数据源。
+      if (arg==='普通 Word 文档') {
+        if (state.merge.preview) togglePreview();
+        Object.assign(state.merge,{source:null,headers:[],records:[],index:0,fields:{}});
+      }
+      state.merge.kind=arg;
+      app.syncRibbon();
+    },
+    loadRecipients,
+    /** @brief 从可编辑的本地地址表加载新的合并数据源。 */
+    newRecipients:async()=>{
+      /// 防止在其他文档里提交原窗口键入的地址。
+      const document=state.document;
+      const value=await showWordAddressList();
+      if (value&&document===state.document) setRecipients(value);
+    },
+    recipients:editRecipients,
     insertField:name=>insert({type:'mergeField',attrs:{name}}),
     /** @brief 打开合并域选择后插入有效的数据字段。 */
     insertDefaultField:async()=>{
       /// 下拉菜单和主按钮共用数据源字段。
       const {headers}=state.merge;
       if (!headers.length) return;
-      const name=await choice('插入合并域','域(F)',headers,headers[0]);
+      const name=await showWordMergeField(headers,state.merge.fields);
       if (state.merge.headers===headers&&name) insert({type:'mergeField',attrs:{name}});
     },
     insertNamedField:async()=>{const name=await prompt('插入合并域','字段名','',{required:true});if(name)insert({type:'mergeField',attrs:{name}});},
-    recordNumber:()=>insert({type:'mergeField',attrs:{name:'记录编号'}}), highlightFields:()=>{state.merge.highlighted=!state.merge.highlighted;app.renderShell();},
+    /** @brief 保存 Word 原生记录编号、序列及下一条记录域。 */
+    recordNumber:()=>insert({type:'wordField',attrs:{instruction:'MERGEREC',value:'«合并记录编号»'}}),
+    mergeSequence:()=>insert({type:'wordField',attrs:{instruction:'MERGESEQ',value:'«合并序列编号»'}}),
+    mergeNextRecord:()=>insert({type:'wordField',attrs:{instruction:'NEXT',value:'«下一记录»'}}),
+    mergeCondition:insertMailCondition,mergePrompt:insertMailPrompt,
+    highlightFields:()=>{state.merge.highlighted=!state.merge.highlighted;app.renderShell();},
     matchMergeFields,findRecipient,
-    /** @brief 根据匹配域选择结果插入带收件人和地址的地址块。 */
-    addressBlock:()=>{
-      /// 采用当前映射，缺省时查找常用地址字段。
-      const {headers,fields={}}=state.merge;
-      const keys=[fields.name,fields.address||headers.find(name=>/地址|address/i.test(name))||headers.at(-1),fields.postal].filter(Boolean);
-      if (keys.length) insert(keys.map(name=>({type:'paragraph',content:[{type:'mergeField',attrs:{name}}]})));
-    },
-    /** @brief 把匹配后的姓名放入问候行。 */
-    greeting:()=>{
-      /// 姓名映射优先于数据源表头顺序。
-      const key=state.merge.fields?.name||state.merge.headers.find(name=>/姓名|name/i.test(name))||state.merge.headers[0];
-      if (key) insert([textNode('您好，'),{type:'mergeField',attrs:{name:key}},textNode('！')]);
-    },
+    addressBlock:()=>insertMailAddress(false),greeting:()=>insertMailAddress(true),
     mergePreview:togglePreview, mergeNavigate:navigateRecipients,
-    checkMerge:()=>{
-      const invalid=new Set();
-      const document=state.merge.preview?ed().schema.nodeFromJSON(state.merge.original):ed().state.doc;
-      document.descendants(node=>{if(node.type.name==='mergeField'&&node.attrs.name!=='记录编号'&&!state.merge.headers.includes(node.attrs.name))invalid.add(node.attrs.name);});
-      notify(invalid.size?`数据源中找不到这些合并域：${[...invalid].join('、')}。`:'合并域检查完成。');
-    },
+    checkMerge:checkMailMerge,
     finishMerge:()=>outputMerge('document'), saveMerge:()=>outputMerge('file'),
     /** @brief 在独立的合并文档中预览并打印实际的收件人结果。 */
     printMerge:()=>outputMerge('print'),
@@ -1624,6 +1987,16 @@ export function createActions(app) {
       state.reviewAuthor=name==='*'?'':name;
       app.renderShell();
     },
+    /** @brief 使用标记下拉中的气球模式显示活动修订。 */
+    reviewBalloons:value=>{
+      /// 内嵌视图恢复正文范围，全量或格式视图使用右侧的批注框。
+      if (!['all','inline','format'].includes(value)) return;
+      state.reviewBalloons=value;
+      if (value==='inline') {
+        if (state.side==='reviewBalloons') app.openPane('');
+      } else app.openPane('reviewBalloons');
+      app.renderShell();
+    },
     /** @brief 打开并布置垂直或水平审阅窗格。 */
     revisions:direction=>{
       /// 默认复用当前窗格方向。
@@ -1634,11 +2007,48 @@ export function createActions(app) {
     /** @brief 设置审阅显示模式与显示类别。 */
     reviewOptions:async()=>{
       /// 预填当前文档的标记设置，确认后应用至当前窗口。
-      const data=await dialog('修订选项',checkbox('批注','comments',state.reviewFlags.comments)+checkbox('插入和删除','content',state.reviewFlags.content)+
-        field('审阅窗格','pane',state.reviewPane,{options:[['vertical','垂直'],['horizontal','水平']]}),{className:'office-native-dialog'});
-      if (data) { state.reviewFlags={comments:Boolean(data.comments),content:Boolean(data.content)}; state.reviewPane=data.pane; app.renderShell(); }
+      const current=state.document;
+      const data=await showWordReviewOptions(state);
+      if (!data||current!==state.document) return;
+      state.reviewFlags={...state.reviewFlags,content:Boolean(data.content),format:Boolean(data.format)};
+      state.inkHidden=!data.ink;
+      state.reviewBalloons=data.balloons;
+      state.prefs.reviewAppearance=data.appearance;
+      state.prefs.author=data.author;
+      app.persistPreferences();
+      if (data.pane!=='off') {
+        state.reviewPane=data.pane;
+        app.openPane('revisions');
+      } else if (data.balloons==='all'&&revisions(ed()).length) app.openPane('reviewBalloons');
+      else if (state.side==='revisions'||state.side==='reviewBalloons'&&data.balloons==='inline') app.openPane('');
+      app.renderShell();
     },
-    convertChinese, revisionNavigate:selectRevision, applyRevisions:value=>revise(value,false), applySelectedRevision:value=>revise(value,true),
+    convertChinese,
+    /** @brief 从简繁转换窗口选择转换方向。 */
+    chineseConvertDialog:async()=>{
+      /// 选定的转换方向直接交给当前本机转换词典。
+      const result=await dialog('中文简繁转换','<div class="word-update-directory">'+
+        '<label><input type="radio" name="direction" value="traditional" checked>简体中文转换为繁体中文(S)</label>'+
+        '<label><input type="radio" name="direction" value="simplified">繁体中文转换为简体中文(T)</label></div>',
+        {className:'office-native-dialog word-chinese-convert-dialog'});
+      if (result) await convertChinese(result.direction);
+    },
+    /** @brief 删除整份文档中的墨迹对象，保持同一事务及可撤消历史。 */
+    removeReviewInk:async()=>{
+      /// 删除操作作用于仍在活动中的同一文档。
+      if (!app.isEditable()) return;
+      const editor=ed(),owner=state.document;
+      const result=await dialog('Microsoft Word','<p>删除文档中的所有墨迹。</p>',{className:'office-native-dialog'});
+      if (!result||owner!==state.document||editor!==ed()||!app.isEditable()) return;
+      const layers=[];
+      editor.state.doc.descendants((node,pos)=>{
+        if (node.type.name==='wordInk') layers.push([pos,pos+node.nodeSize]);
+      });
+      const transaction=editor.state.tr;
+      for (const [from,to] of layers.reverse()) transaction.delete(from,to);
+      if (transaction.docChanged) editor.view.dispatch(transaction);
+    },
+    revisionNavigate:selectRevision,applyRevisions:value=>revise(value,false),applySelectedRevision:value=>revise(value,true),
     compare:()=>app.fileTask(()=>showWordComparison(app)),
     /** @brief 保留原审阅者并合并两份版本。 */
     combineComparison:()=>app.fileTask(()=>showWordComparison(app,'combine')),
@@ -1655,8 +2065,35 @@ export function createActions(app) {
       state.comparisonSourceView='hide';
       app.updatePane();
     },
-    restrict:()=>{state.restricted=!state.restricted;ed().setEditable(app.isEditable());app.renderShell();notify(state.restricted?'已限制编辑。':'已允许编辑。');},
+    /** @brief 打开本地限制编辑窗格。 */
+    restrict:()=>app.openPane(state.side==='editingRestriction'?'':'editingRestriction'),
+    /** @brief 从当前窗格确认是否启用文档级只读保护。 */
+    startEditingProtection:async()=>{
+      /// 从可编辑状态提交本地文档保护，切换文档时放弃草稿。
+      const document=state.document;
+      if (state.restricted||!app.isEditable()) return;
+      const choice=await dialog('启动强制保护','<div class="word-update-directory"><label><input type="radio" checked>只读保护</label></div>',
+        {className:'office-native-dialog'});
+      if (!choice||state.document!==document||!app.isEditable()) return;
+      app.setLayout({editRestriction:'readOnly',applyTo:'document'});
+      state.restricted=true;
+      ed().setEditable(app.isEditable());
+      app.renderShell();
+    },
+    /** @brief 解除当前文档的只读编辑限制。 */
+    stopEditingProtection:()=>{
+      /// 文档级保护和受保护视图使用各自的状态。
+      if (!state.restricted) return;
+      state.restricted=false;
+      app.setLayout({editRestriction:null,applyTo:'document'});
+      ed().setEditable(app.isEditable());
+      app.renderShell();
+    },
     proof:()=>app.openPane('proof'), accessibility:()=>app.openPane('accessibility'),
+    /** @brief 将选中或键入的词语交给本地同义词库。 */
+    thesaurus:()=>queryThesaurus(selectedText(ed())),
+    thesaurusSearch:()=>queryThesaurus(document.querySelector('.word-thesaurus-search input')?.value),
+    synonymReplace:value=>insertText(value),
     language:async()=>{const value=await choice('语言','校对语言',Object.entries(languageLabels),state.prefs.language); if(value)app.setPreference('language',value);},
     /** @brief 使用系统安装的本地语音朗读选区或正文。 */
     readAloud:()=>{

@@ -182,6 +182,29 @@ const wordNativeLayoutGlyphs = {
   breaks:0, lineNumbers:1, hyphenation:2, objectAlign:3, ':objectGroup':4, ':rotate':5,
   indentLeft:6, indentRight:7, spaceBefore:8, spaceAfter:9,
 };
+/** @brief 按选项卡、控件和启用状态索引本机浅色 144 DPI 图标。 */
+const wordNativeDocumentGlyphs = {
+  references:{
+    large:{toc:0,footnote:1,citation:2,caption:3,markIndexEntry:4,markCitation:5},
+    small:{headingLevels:0,updateToc:1,endnote:2,nextNote:3,':notes':4,sources:5,citationStyle:6,
+      bibliographyMenu:7,tableIndex:8,':tableIndex:update':9,crossReference:10,insertIndex:11,
+      ':insertIndex:update':12,insertAuthorities:13,':insertAuthorities:update':14},
+  },
+  mailings:{
+    large:{chineseEnvelope:6,envelope:7,labels:8,mergeStart:9,mergeRecipients:10,':recipients':11,
+      ':highlightFields':12,':addressBlock':13,':greeting':14,':insertDefaultField':15,':mergePreview':16,':mergeFinish':17},
+    small:{':mergeRules':15,':matchMergeFields':16,':updateMergeLabels':17,':mergeNavigate:first':18,
+      ':mergeNavigate:-1':19,':mergeNavigate:1':20,':mergeNavigate:last':21,':findRecipient':22,':checkMerge':23},
+  },
+  review:{
+    large:{proof:18,spellOptions:19,thesaurus:20,wordCount:21,readAloud:22,accessibility:23,language:24,
+      newComment:25,':deleteComment':26,':commentNavigate:-1':27,':commentNavigate:1':28,comments:29,
+      markupFilter:30,tracking:31,'applySelectedRevision:keep,,next':32,'applySelectedRevision:discard,,next':33,
+      compareMenu:34,restrict:35,inkVisibility:36},
+    small:{'convertChinese:simplified':24,'convertChinese:traditional':25,chineseConvertDialog:26,reviewDisplay:27,
+      reviewMarkup:28,revisions:29,'revisionNavigate:-1':30,'revisionNavigate:1':31},
+  },
+};
 /** @brief 将功能区大型图标及其原始坐标统一登记。 */
 const officeLargeVectors={...officeInsertVectors,...officeReviewVectors,...officeTabVectors,...officeModelVectors,...officeHomeVectors};
 
@@ -192,8 +215,9 @@ const wordVectorImages={...officeFontVectors,...officeParagraphVectors,...office
 const wordTabImages = {
   nextNotes:'FootnoteNext', footnoteSettings:'FootnoteShow', bibliographyMenu:'BibliographyGallery',
   chineseEnvelope:'EnvelopeChineseDialog', matchMergeFields:'MailMergeMatchFields', updateMergeLabels:'MailMergeUpdateLabels', findRecipient:'MailMergeFindRecipient',
-  spellOptions:'SpellingAndGrammar', reviewMarkup:'ReviewShowMarkup', markupFilter:'ReviewFilterMarkup',
+  spellOptions:'SpellingAndGrammar',reviewMarkup:'ReviewShowMarkup',markupFilter:'ReviewFilterMarkup',
   reviewPane:'ReviewingPane', compareMenu:'ReviewCompare', protectMenu:'RestrictEditing', sidePages:'PageMovementSideToSide',
+  applySelectedRevision:'ReviewAcceptChange',commentDisplay:'ShowCommentGutter',deleteComments:'ReviewDeleteComment',
   quickChartLayout:'ChartQuickLayout', chartElements:'ChartAddElement', chartColors:'ChartChangeColors',
   selectChartData:'ChartSelectData', editChartDataMenu:'ChartEditData', chartEditData:'ChartEditData', chartChangeType:'ChartChangeType',
 };
@@ -217,6 +241,11 @@ export function nativeImageFor(marker) {
   const contextImage = layoutInput ? wordLayoutInputImages[layoutInput]
     : tab==='insert' && title==='编号' ? 'NumberInsert'
     : tab==='home' && action==='firstLine' ? 'FirstLineIndent'
+    : tab==='review'&&action==='proof' ? 'ReviewEditor'
+    : tab==='review'&&action==='applySelectedRevision'&&arg?.startsWith('discard') ? 'ReviewRejectChange'
+    : tab==='review'&&action==='reviewDisplay' ? 'ReviewShowMarkup'
+    : tab==='references'&&action==='crossReference' ? 'CrossReferenceInsert'
+    : tab==='references'&&marker.closest('.r-citation-style') ? 'BibliographyGallery'
     : action==='writingDirection' ? 'TextDirectionGalleryWord' : undefined;
   const candidates = [
     marker.dataset.officeIcon, contextImage, wordLabelImages[title],
@@ -226,6 +255,12 @@ export function nativeImageFor(marker) {
   /// 布局功能区在当前密度提供原始抗锯齿图标，其他主题和比例继续使用矢量或图集。
   const nativeSlot=tab==='layout'?wordNativeLayoutGlyphs[layoutInput||(control?.disabled?':':'')+action]:undefined;
   const layoutGlyph=nativeSlot!==undefined?{slot:nativeSlot,large:control?.classList.contains('large')} : null;
+  /// 区分拆分按钮的主命令、同名导航参数和未激活的功能。
+  const documentSize=control?.classList.contains('large')||control?.closest('.r-split-large')?'large':'small';
+  const documentAction=marker.closest('.r-citation-style')?'citationStyle':action;
+  const documentName=(control?.disabled?':':'')+documentAction+(arg==null?'':':'+arg);
+  const documentSlot=wordNativeDocumentGlyphs[tab]?.[documentSize]?.[documentName];
+  const documentGlyph=documentSlot==null?null:{slot:documentSlot,large:documentSize==='large'};
   for (const candidate of candidates.filter(Boolean)) {
     const modern=wordModernAliases[candidate]||candidate;
     const baseName=`${modern}Base`;
@@ -233,18 +268,18 @@ export function nativeImageFor(marker) {
     const modernName=hasSwatch&&(Object.hasOwn(wordVectorImages,baseName)||Object.hasOwn(modernIndex,baseName))?baseName:Object.hasOwn(officeLargeVectors,candidate)?candidate:modern;
     if (Object.hasOwn(wordVectorImages,modernName)) {
       const viewBox=Object.hasOwn(officeLargeVectors,modernName)?'0 0 32 32':'0 0 16 16';
-      return {name:modernName,vector:wordVectorImages[modernName],viewBox,layoutGlyph};
+      return {name:modernName,vector:wordVectorImages[modernName],viewBox,layoutGlyph,documentGlyph};
     }
     if (Object.hasOwn(modernIndex,modernName)) {
       const value=modernIndex[modernName];
-      return {name:modernName,column:value%16,row:Math.floor(value/16),modern:true,layoutGlyph};
+      return {name:modernName,column:value%16,row:Math.floor(value/16),modern:true,layoutGlyph,documentGlyph};
     }
     const legacy=wordImageAliases[candidate]||candidate;
     if (Object.hasOwn(index,legacy)) {
       const value=index[legacy];
-      return {name:legacy,column:value%16,row:Math.floor(value/16),layoutGlyph};
+      return {name:legacy,column:value%16,row:Math.floor(value/16),layoutGlyph,documentGlyph};
     }
   }
   /// 原始像素只覆盖对应状态，其他密度继续使用现有的通用图标。
-  return layoutGlyph?{layoutGlyph}:null;
+  return layoutGlyph||documentGlyph?{layoutGlyph,documentGlyph}:null;
 }

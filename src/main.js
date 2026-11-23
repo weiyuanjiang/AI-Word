@@ -1,6 +1,7 @@
 import './style.css';
 import './workspace.css';
 import './office-controls.css';
+import './word-document-ribbon.css';
 import './word-import-layout.css';
 import './word-equations.css';
 import './word-ink-tools.css';
@@ -50,6 +51,8 @@ import { wordQuickAccessCommands, wordQuickAccessOrder, wordQuickAccessVisible, 
 import { importWordPdf } from './word-pdf-import.js';
 import { activeQuickStyle, quickCustomStyleRules, quickStyleChoices } from './word-quick-styles.js';
 import { wordManagedStyleRules, wordStyleChoices, wordUsedStyles } from './word-style-management.js';
+import { bibliographyStyle, normalizeBibliographySource } from './word-bibliography.js';
+import { wordReviewAppearance, wordReviewRules } from './word-review-options.js';
 
 const desktop = window.desktop;
 const { renderBackstage, renderRecent } = fileScreens;
@@ -57,12 +60,12 @@ const state = {
   prefs: { ...defaultPreferences }, document: makeDocument(), open: false, backstage: 'home', recovery: null,
   tab: 'home', recent: [], recentFilter: 'all', navTab: 'headings', mode: 'print', focus: false, collapsed: false,
   tracking: false, review: 'all', side: '', comment: '', restricted: false, pages: 1, printPages: null,
-  reviewFlags:{comments:true,content:true}, reviewPane:'vertical', reviewAuthor:'', reviewAuthors:[], trackingMode:'everyone',
+  reviewFlags:{comments:true,content:true,format:true}, reviewPane:'vertical',reviewBalloons:'format',reviewAuthor:'',reviewAuthors:[],trackingMode:'everyone',
   protectedView:false,
   /** @brief 当前便携版配置中的策略，由所有文档窗口共享。 */
   trust:null,
   find: { query: '', replacement: '', matchCase: false, matches: [], index: -1, replace: false },
-  merge: { headers: [], records: [], index: 0, preview: false, highlighted: false, kind: '信函' },
+  merge:{headers:[],records:[],index:0,preview:false,highlighted:false,kind:'普通 Word 文档'},
   revision: 0, defaultLayout: {}, sources: [], citationStyle: 'APA',
   windowId: 0, windows: [], comparison: { paired:false,sync:false }, split: false, splitRatio: .5,
   printing: { copies:1,printers:[],loaded:false,canOpenProperties:true }, recoveryId: null,
@@ -111,7 +114,7 @@ function ribbonReferences(doc) {
       if (item.author) info.authors.add(item.author);
     }
     doc.descendants(node=>{
-      info.toc ||= Boolean(node.attrs.wordToc||node.type.name==='tableOfContents');
+      info.toc ||= Boolean(node.attrs.wordToc||node.type.name==='tableOfContents'||node.attrs.wordStyleId==='TOCHeading');
       info.figures ||= node.attrs.wordStyleId==='TableofFigures';
       /// 本机 Word 保存后的本地化样式编号可通过结果域识别。
       const code=node.type.name==='wordField'?fieldName(node.attrs.instruction):'';
@@ -198,7 +201,7 @@ function context() {
   const ribbonStyles=state.tab==='home'&&management?wordStyleChoices(state.document.nativeStyles,management,editor.state.doc).slice(0,4):null;
   state.reviewAuthors=[...new Set([...referenceState.authors,...comments.map(note=>note.author).filter(Boolean)])];
   return { editor,prefs:state.prefs,mode:state.mode,tracking:state.tracking,mergeCount:state.merge.records.length,recipient:state.merge.index,
-    mergeKind:state.merge.kind,mergePreview:state.merge.preview,mergeHighlighted:state.merge.highlighted,
+    mergeKind:state.merge.kind,mergePreview:state.merge.preview,mergeHighlighted:state.merge.highlighted,mergeSourceCount:state.merge.source?.records.length||0,
     reviewDisplay:state.review,hasRevisions:referenceState.revisions,citationStyle:state.citationStyle,referenceState,
     noteCount:state.document.notes.length-comments.length,
     split:state.split,comparison:state.comparison,windowCount:state.windows.length,editingHeader:state.headerStory?.kind,
@@ -730,9 +733,14 @@ function renderShell() {
   document.body.classList.toggle('dark',dark);
   if (lastTitleTheme!==dark) { lastTitleTheme=dark; desktop.titleTheme(dark).catch(report); }
   const simpleReview=state.review==='simple';
-  document.body.classList.toggle('review-final',state.review==='final'||!state.reviewFlags.content||simpleReview);
+  document.body.classList.toggle('review-final',state.review==='final'||simpleReview);
   document.body.classList.toggle('review-simple',simpleReview&&state.reviewFlags.content);
   document.body.classList.toggle('review-original',state.review==='original');
+  /// 插入删除与设置格式独立筛选，气球视图使用当前作者和标记范围。
+  document.body.classList.toggle('review-hide-content',!state.reviewFlags.content);
+  document.body.classList.toggle('review-hide-format',!state.reviewFlags.format);
+  document.body.classList.toggle('review-balloons-all',state.review==='all'&&state.reviewBalloons==='all');
+  document.body.classList.toggle('word-ink-hidden',Boolean(state.inkHidden));
   document.body.classList.toggle('highlight-merge',state.merge.highlighted);
   document.body.classList.toggle('reduce-motion',Boolean(state.prefs.reduceMotion));
   document.body.classList.toggle('hide-comments',state.review==='final'||!state.reviewFlags.comments);
@@ -743,7 +751,20 @@ function renderShell() {
   const other=author?`:not([data-revision-author="${CSS.escape(author)}"])`:'';
   const visibleAuthor=author?`body:not(.review-original) .document [data-kind="delete"]${other}{display:none} .document [data-kind="insert"]${other}{color:inherit;text-decoration:none}`:'';
   const hiddenComments=excluded.length?`${excluded.join(',')}{background:transparent;border:0}`:'';
-  if (reviewStyles.textContent!==visibleAuthor+hiddenComments) reviewStyles.textContent=visibleAuthor+hiddenComments;
+  /// 修订外观只作用于审阅显示，不改动正文的字符格式。
+  const appearance=wordReviewAppearance(state.prefs.reviewAppearance);
+  const rules=wordReviewRules(appearance,'body:not(.review-original,.review-final,.review-balloons-all) .document');
+  const lineSide=appearance.changeLine==='right'?'inset -3px 0':'inset 3px 0';
+  const lineColor=appearance.lineColor==='author'?'#af262b':appearance.lineColor;
+  const line=`.review-simple .document :is(p,li,td,h1,h2,h3,h4,h5,h6):has([data-revision]){box-shadow:${appearance.changeLine==='none'?'none':lineSide+' '+lineColor}}`;
+  const nextReviewStyles=rules+line+visibleAuthor+hiddenComments;
+  if (reviewStyles.textContent!==nextReviewStyles) reviewStyles.textContent=nextReviewStyles;
+  const pane=$('#side-pane');
+  if (pane) {
+    pane.classList.toggle('word-review-balloon-pane',state.side==='reviewBalloons');
+    pane.classList.toggle('word-review-connectors',appearance.balloonConnector);
+    pane.style.setProperty('--word-balloon-width',`${appearance.balloonWidth}${appearance.balloonUnit==='percent'?'%':'cm'}`);
+  }
   $('#quick-access').hidden = showingFile||Boolean(state.prefs.quickHidden);
   $('#title-help').hidden = !showingFile;
   document.body.classList.toggle('word-touch-mode',Boolean(state.prefs.touchMode));
@@ -974,8 +995,11 @@ function mountEditor(content,mount,region) {
   const instance = createEditor(document.createElement('div'),content,{
     update:onEditorUpdate,selection:() => { if(editor===instance){ if(activeSection().index!==visibleSection)syncPage();syncRibbon();syncStatus(); } },trackTyping:() => state.tracking&&!state.merge.preview,
     editable:isEditable,openLink:url => desktop.openLink(url).catch(report),revisionAuthor:()=>state.prefs.author||'作者',
+    trackFormatting:()=>state.prefs.reviewAppearance?.trackFormat!==false,
     editTextBox:()=>void dispatch('editTextBox'),editEquation:()=>void dispatch('equationEdit'),
     allowTextDrag:()=>state.prefs.allowTextDrag!==false,
+    /// 目录使用活动视图的真实页码，未排版时保留显式分页的结果。
+    pageAt:position=>app.pageAt(position),
     /// 编辑器在每次输入和超链接操作时读取当前设置。
     editPreferences:()=>state.prefs,
     restrictStyles:()=>Boolean(styleProtection()?.stylesOnly),
@@ -1022,10 +1046,14 @@ function updateDocument(next,shared) {
   state.selectingObjects=false;
   workspace.classList.remove('selecting-objects');
   state.document = { ...next, content: documentContent(editor) };
+  /// 每个打开的文档恢复自己的书目样式，本地书目主列表由用户配置保存。
+  state.citationStyle=bibliographyStyle(next.citationStyle);
   state.open = true;
   state.backstage = '';
   state.mode = 'print';
-  state.restricted = false;
+  state.restricted=next.layout.editRestriction==='readOnly';
+  /// 每个文档使用独立的本地邮件会话和词库查询。
+  state.thesaurus=null;
   /// 按已验证的文档来源或文件类型启用只读视图。
   state.protectedView=Boolean(next.protection);
   lastRecoveryDraft=null;
@@ -1038,7 +1066,8 @@ function updateDocument(next,shared) {
   state.modelDetails={};
   state.comparisonSourceView=next.showComparisonSources?'both':'hide';
   state.activeRevisionId='';
-  state.reviewFlags={comments:true,content:true};
+  state.reviewFlags={comments:true,content:true,format:true};
+  state.reviewBalloons='format';
   state.reviewAuthor='';
   state.tab = 'home';
   state.side = '';
@@ -1049,7 +1078,7 @@ function updateDocument(next,shared) {
   state.pages = 1;
   canvasPageCounts.delete(canvas);
   canvasPageCounts.delete(lowerCanvas);
-  state.merge = { headers:[], records:[], index:0, preview:false, highlighted:false, kind:'信函' };
+  state.merge = { headers:[], records:[], index:0, preview:false, highlighted:false, kind:'普通 Word 文档' };
   state.find = { query:'', replacement:'', matchCase:false, matches:[], index:-1, replace:false };
   state.navTab = 'headings';
   outlineCollapsed = new Set();
@@ -1705,7 +1734,15 @@ function popupContent(key) {
     if (!documentBullets.some(item=>JSON.stringify(item)===JSON.stringify(record))) documentBullets.push(record);
   });
   const management=state.document.layout.styleManagement;
+  /// 用当前文档中实际存在的目录、标记和墨迹确定菜单启用状态。
+  const refs=['toc','accept','reject'].includes(key)?ribbonReferences(editor.state.doc):null;
+  let hasInk=false;
+  if (key==='reviewInk') editor.state.doc.descendants(node=>{
+    if (node.type.name==='wordInk') hasInk=true;
+  });
   const listState={ ...paragraphState,listActive:bulletList||orderedList,orderedList,listLevel,
+    hasToc:refs?.toc,hasVisibleRevisions:refs?.revisions&&(state.reviewFlags.content||state.reviewFlags.format),
+    selectedComment:state.document.notes.some(note=>note.id===state.comment&&note.kind==='comment'),hasInk,
     ribbonStyles:key==='styles'&&management?wordStyleChoices(state.document.nativeStyles,management,editor.state.doc):null,
     activeQuickStyle:key==='styles'?activeQuickStyle(editor):null,canEdit:isEditable(),
     undoCount:key==='undoHistory'&&editor?undoDepth(editor.state):0,
@@ -2462,7 +2499,7 @@ document.addEventListener('change',event => {
   if (element.dataset.fontPicker) commitRibbonFont(element);
   else if (key==='theme') setPreference('theme',value);
   else if (key==='recipient') void dispatch('mergeNavigate',`index:${Number(value)-1}`);
-  else if (key==='citationStyle') state.citationStyle=value;
+  else if (key==='citationStyle') void dispatch('citationStyle',value);
   else if (key==='paperSize') setLayout({ size:value });
   else if (key==='paperOrientation') setLayout({ orientation:value });
   else if (key==='printMargin' && value) void dispatch('marginPreset',value);
@@ -2548,6 +2585,12 @@ document.addEventListener('keydown',event => {
   }
   /// 允许使用方向键进入或离开级联菜单，以及切换菜单项。
   const menuRow=event.target.closest('.popup .menu-item');
+  if (!popup.hidden&&!event.ctrlKey&&!event.metaKey&&/^[a-z]$/i.test(event.key)) {
+    /// 使用控件文字下划线所标注的字母快速进入当前菜单命令。
+    const panel=menuRow?.closest('.popup')||submenuPanels.at(-1)?.panel||popup;
+    const command=$(`[data-word-menu-key="${event.key.toLowerCase()}"]:not(:disabled)`,panel);
+    if (command) { stop(); command.click(); return; }
+  }
   if (menuRow) {
     const panel=menuRow.closest('.popup');
     const index=submenuPanels.findIndex(entry=>entry.panel===panel);
@@ -2740,7 +2783,8 @@ async function start() {
   /// 以主进程载入和迁移后的信任策略初始化文档窗口。
   state.trust=initial.settings.trust;
   state.defaultLayout = state.prefs.defaultLayout || {};
-  state.sources = state.prefs.sources || [];
+  /// 为先前保存的本地来源补齐新来源管理器使用的字段和标记。
+  state.sources=Array.isArray(state.prefs.sources)?state.prefs.sources.map((item,index)=>normalizeBibliographySource(item,`Source${index+1}`)):[];
   state.recent = initial.settings.recent || [];
   state.macros = initial.settings.macros || [];
   state.recovery = initial.recovery?.document || null;

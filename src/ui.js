@@ -46,6 +46,19 @@ export function paintIcons(root = document) {
       node.dataset.wordLayoutGlyph=large?'large':'small';
       node.style.setProperty('--word-layout-glyph-x',`${-(large?32:16)*slot}px`);
     }
+    /// 引用、邮件、审阅使用设备大小相同的原生图标，同时保留控件原先的可缩放图形。
+    if (asset?.documentGlyph) {
+      const {large,slot}=asset.documentGlyph;
+      if (node.classList.contains('glyph-text')) {
+        const bitmap=node.ownerDocument.createElement('span');
+        bitmap.className=`icon ${marker.className}`;
+        bitmap.setAttribute('aria-hidden','true');
+        bitmap.append(node);
+        node=bitmap;
+      }
+      node.dataset.wordDocumentGlyph=large?'large':'small';
+      node.style.setProperty('--word-document-glyph-x',`${-(large?32:16)*slot}px`);
+    }
     marker.replaceWith(node);
   }
 }

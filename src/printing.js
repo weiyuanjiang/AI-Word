@@ -11,6 +11,9 @@ import { asianGridRuns, borderCss, borderForPage, characterGrid, lineGrid, numbe
 import { wordDesignRules } from './word-design.js';
 import { wordManagedStyleRules } from './word-style-management.js';
 import { wordReviewNotes,wordReviewStoryLayout } from './word-reference-comparison.js';
+import { wordDirectorySettings } from './word-toc.js';
+import { normalizeNoteSettings } from './word-notes.js';
+import { wordReviewAppearance, wordReviewRules } from './word-review-options.js';
 
 const quoteCss = value => `"${String(value).replace(/["\\]/g, character => `\\${character}`).replace(/\r?\n/g, '\\a ').replace(/[\u0000-\u0008\u000b-\u001f]/g, '')}"`;
 
@@ -257,7 +260,10 @@ function printSections(editor,output,lastLayout,language) {
 export function printContent(editor, document, review, value = editor.getHTML(), preferences = {}) {
   /// 打印原始视图时使用同一份原始注释定义和文末页眉页脚。
   const changes=document.content?.attrs?.wordReferenceChanges;
-  const layout=wordReviewStoryLayout(document.layout,changes,review,'last');
+  let layout=wordReviewStoryLayout(document.layout,changes,review,'last');
+  /// 审阅打印的方向可与编辑版式分开使用，保存的数据仍保留原有方向。
+  const reviewOrientation=wordReviewAppearance(preferences.reviewAppearance).paperOrientation;
+  if (review==='all'&&reviewOrientation!=='keep'&&value.includes('data-revision')) layout={...layout,orientation:reviewOrientation};
   const [width, height] = dimensions(layout);
   const { top,bottom } = effectiveMargins(layout);
   const output = new DOMParser().parseFromString(DOMPurify.sanitize(value),'text/html');
@@ -286,18 +292,34 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     const hide = review === 'final' ? 'delete' : 'insert';
     output.querySelectorAll(`[data-kind="${hide}"]`).forEach(node => node.remove());
   }
-  const headings = [...output.querySelectorAll('h1,h2,h3')].map((node,index) => {
+  const headings = [...output.querySelectorAll('h1,h2,h3,h4,h5,h6,[data-word-outline-level]')].map((node,index) => {
     node.id = `outline-${index + 1}`;
-    return { id: node.id, text: node.textContent, level: Number(node.tagName.at(-1)) };
+    return { id: node.id, text: node.textContent, level: Number(node.dataset.wordOutlineLevel||node.tagName.at(-1)),node };
   });
+  /// 目录打印使用正文相同的级别、前导符、页码及链接。
   output.querySelectorAll('[data-toc]').forEach(node => {
-    node.innerHTML = `<strong>目录</strong>${headings.map(heading => `<p style="margin-left:${(heading.level-1)*12}pt"><a href="#${heading.id}">${h(heading.text)}</a></p>`).join('')}`;
+    let parsed=null;
+    try { parsed=JSON.parse(node.dataset.tocSettings||'null'); } catch { /* 旧目录使用默认设置。 */ }
+    const settings=wordDirectorySettings(parsed);
+    node.dataset.directoryFormat=settings.format;
+    const pages=[...output.querySelectorAll('[data-page-break]:not([data-page-break="column"],[data-page-break="continuousSection"])')];
+    node.innerHTML=`<strong>${h(settings.title)}</strong>${headings.filter(heading=>heading.level>0&&heading.level<=settings.levels).map(heading=>{
+      const title=settings.hyperlinks?`<a href="#${heading.id}">${h(heading.text)}</a>`:`<span>${h(heading.text)}</span>`;
+      const page=1+pages.filter(mark=>mark.compareDocumentPosition(heading.node)&4).length;
+      return `<p class="print-toc-row" style="margin-left:${(heading.level-1)*12}pt">${title}${settings.pageNumbers?
+        `<i data-leader="${settings.rightAligned?settings.leader:'near'}"></i><span>${page}</span>`:''}</p>`;
+    }).join('')}`;
   });
-  const notes=wordReviewNotes(document.notes,changes,review).filter(note=>['footnote','endnote'].includes(note.kind));
-  if (notes.length) {
+  const notes=wordReviewNotes(document.notes,changes,review);
+  for (const kind of ['footnote','endnote']) {
+    /// 区分脚注与尾注的栏数，保持脚注和尾注各自的编号次序。
+    const group=notes.filter(note=>note.kind===kind);
+    if (!group.length) continue;
+    const options=normalizeNoteSettings(kind,layout.noteSettings?.[kind]);
     const section = output.createElement('section');
     section.className = 'print-notes';
-    section.innerHTML = notes.map(note => `<p><sup>${h(note.label)}</sup> ${h(note.text)}</p>`).join('');
+    if (kind==='footnote') section.style.columnCount=options.columns||columnDefinition(layout).count;
+    section.innerHTML=group.map(note=>`<p><sup>${h(note.label)}</sup> ${h(note.text)}</p>`).join('');
     output.body.append(section);
   }
   if (layout.watermark) {
@@ -370,9 +392,12 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     [data-page-break] { display:block; break-after:page; height:0; } [data-page-break="column"] { break-after:column; }
     [data-page-break="continuousSection"] { break-after:auto; }
     .word-toc { margin:6pt 0 12pt; break-inside:avoid; } .word-toc p { margin:4pt 0; }
+    .word-toc .print-toc-row { display:flex; gap:3pt; align-items:baseline; } .print-toc-row i { flex:1; }
+    .print-toc-row i[data-leader="dot"] { border-bottom:1px dotted; } .print-toc-row i[data-leader="hyphen"] { border-bottom:1px dashed; }
+    .print-toc-row i[data-leader="underscore"] { border-bottom:1px solid; } .print-toc-row i[data-leader="near"] { flex:0 0 4pt; }
     .print-notes { margin-top:18pt; padding-top:7pt; border-top:1px solid #777; font-size:9pt; }
     .print-watermark { position:fixed; z-index:-1; top:40%; left:50%; transform:translateX(-50%) rotate(-36deg); color:#0002; font-size:50pt; white-space:nowrap; }
-    ${review === 'all' ? '[data-kind="insert"] { color:#1d5eae; text-decoration:underline; } [data-kind="delete"] { color:#bd223c; text-decoration:line-through; }' : ''}
+    ${review === 'all' ? wordReviewRules(preferences.reviewAppearance,'.document') : ''}
     ${objectStyles}
     ${importedWordStyles}
     ${tableDesignStyles}

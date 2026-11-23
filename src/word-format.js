@@ -1,7 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { colorIsValid, makeDocument, normalizeLayout, paragraph, textNode } from './model.js';
+import { colorIsValid, dimensions, effectiveMargins, makeDocument, normalizeLayout, paragraph, textNode } from './model.js';
 import { decodedField, fieldName, foldFields, inlineText, isSupportedField, isWordReferenceMark, mergeFieldName, mergedCharacterText } from './word-fields.js';
-import { collectTocResult, markTocTabs, tocFieldEnd, tocFieldStart } from './word-toc.js';
+import { collectTocResult, markTocTabs, tocFieldEnd, tocFieldStart, wordDirectoryInstruction, wordDirectorySettings } from './word-toc.js';
 import { wordScriptRuns } from './word-typography.js';
 import { makeNumberingWriter, packLists, readNumbering } from './word-numbering.js';
 import { readWordGroup, writeWordGroup, writeWordGroupShape } from './word-group.js';
@@ -12,7 +12,7 @@ import { readPageSettings, readSections, writePageSettings, writeSection } from 
 import { readCellAttrs, readRowAttrs, readTableAttrs, writeCellAttrs, writeRowAttrs, writeTableAttrs } from './word-table.js';
 import { macroMainType, readVbaPackage, writeVbaPackage } from './office-vba.js';
 import { readVmlGroup } from './word-vml.js';
-import { W, R, all, attr, child, children, el, elements, esc, float, on, val, w } from './word-xml.js';
+import { W, R, all, attr, child, children, el, elements, esc, float, on, twips, val, w } from './word-xml.js';
 import { wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import { W14, readTextEffects, writeTextEffects } from './word-text-effects.js';
 import { readParagraphBorders, writeParagraphBorders } from './paragraph-borders.js';
@@ -27,6 +27,7 @@ import { readWordEquation, writeWordEquation } from './word-equations.js';
 import { readWordInk, writeWordInk } from './word-ink.js';
 import { readContentControl, writeContentControl } from './word-content-controls.js';
 import { quickStylesXml } from './word-quick-styles.js';
+import { bibliographyNamespace, readBibliography, writeBibliography } from './word-bibliography.js';
 
 const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.';
@@ -229,6 +230,8 @@ export function readDocx(bytes, title) {
   const privateProperty = children(extra, 'property').find(item => attr(item, 'name') === 'WordElectronLayout');
   let metadata = {};
   try { metadata = JSON.parse(elements(privateProperty)[0]?.textContent || '{}') || {}; } catch { /* 使用文件包中的 Word 默认属性。 */ }
+  /// 动态目录原有的外观参数按正文中的顺序恢复。
+  let generatedDirectoryIndex=0;
   /// 已保存的管理样式由渲染规则继续继承，显式字符和段落格式仍使用文档节点。
   const managedEntries=wordStyleManagement(metadata.styleManagement).entries;
 
@@ -350,12 +353,18 @@ export function readDocx(bytes, title) {
   }
   /// 根据原生注释设置为脚注和尾注分别计算显示编号。
   const noteSettings=readNoteSettings(readRelated('settings'));
+  /// 栏数用本地文档属性保留，原生位置和编号继续优先从设置部件读取。
+  if (metadata.noteColumns!=null) noteSettings.footnote=normalizeNoteSettings('footnote',{...noteSettings.footnote,columns:metadata.noteColumns});
   for (const part of ['footnote', 'endnote']) {
     for (const note of children(readRelated(`${part}s`), part)) {
       const id = attr(note, 'id');
       if (attr(note, 'type') || Number(id) < 1) continue;
       const index=notes.filter(item=>item.kind===part).length;
-      const entry = { id:noteIdentity(part,id), kind: part, text: children(note, 'p').map(runText).join('\n'), label: wordNoteLabel(normalizeNoteSettings(part,noteSettings[part]),index) };
+      const details=metadata.noteLabels?.[`${part}-${id}`];
+      const mark=typeof details?.customMark==='string'?[...details.customMark].slice(0,8).join(''):'';
+      const label=mark||(typeof details?.label==='string'?details.label.slice(0,32):wordNoteLabel(normalizeNoteSettings(part,noteSettings[part]),index));
+      const text=children(note,'p').map(runText).join('\n');
+      const entry={id:noteIdentity(part,id),kind:part,text:mark&&text.startsWith(mark)?text.slice(mark.length):text,label,...(mark?{customMark:mark}:{})};
       notes.push(entry);
       footnoteIds.set(`${part}-${id}`, entry);
     }
@@ -474,14 +483,18 @@ export function readDocx(bytes, title) {
         const previousProperties=child(properties,'rPrChange');
         const previousRevision=previousProperties&&!inheritedMarks.some(mark=>mark.type==='revision')?readRevision(previousProperties):null;
         const previousStyle=previousRevision?{...baseRun,...getRunStyle(child(previousProperties,'rPr'),theme)}:null;
+        let noteMarkToSkip='';
         for (const piece of elements(node)) {
           switch (piece.localName) {
             case 't': case 'delText':
-              if (piece.textContent&&previousStyle) {
+              /// 自定义注释标记随引用节点显示一次，正文余下文字仍正常导入。
+              const value=noteMarkToSkip&&piece.textContent.startsWith(noteMarkToSkip)?piece.textContent.slice(noteMarkToSkip.length):piece.textContent;
+              noteMarkToSkip='';
+              if (value&&previousStyle) {
                 const revision={...previousRevision,category:'format'};
-                result.push(...styledText(piece.textContent,previousStyle,[...annotations,{type:'revision',attrs:{...revision,kind:'delete'}}]),
-                  ...styledText(piece.textContent,style,[...annotations,{type:'revision',attrs:revision}]));
-              } else if (piece.textContent) result.push(...styledText(piece.textContent,style,annotations));
+                result.push(...styledText(value,previousStyle,[...annotations,{type:'revision',attrs:{...revision,kind:'delete'}}]),
+                  ...styledText(value,style,[...annotations,{type:'revision',attrs:revision}]));
+              } else if (value) result.push(...styledText(value,style,annotations));
               break;
             case 'tab': result.push(textNode('\t', marks)); break;
             case 'fldChar': result.push({ type: 'fieldToken', kind: attr(piece, 'fldCharType'), marks }); break;
@@ -507,7 +520,18 @@ export function readDocx(bytes, title) {
             }
             case 'footnoteReference': case 'endnoteReference': {
               const note = footnoteIds.get(`${piece.localName.replace('Reference', '')}-${attr(piece, 'id')}`);
-              if (note) result.push({ type:'footnote',attrs:{id:note.id,label:note.label},...(inheritedMarks.length?{marks:inheritedMarks}:{}) });
+              if (note) {
+                /// 原生自定义注释标记位于同一字符序列中的相邻文字节点。
+                if (['1','true','on'].includes(attr(piece,'customMarkFollows'))) {
+                  const marker=piece.nextElementSibling;
+                  if (marker?.localName==='t'&&marker.textContent) {
+                    noteMarkToSkip=note.customMark||[...marker.textContent].slice(0,8).join('');
+                    note.customMark=noteMarkToSkip;
+                    note.label=noteMarkToSkip;
+                  }
+                }
+                result.push({type:'footnote',attrs:{id:note.id,label:note.label},...(inheritedMarks.length?{marks:inheritedMarks}:{})});
+              }
               break;
             }
             case 'sym': {
@@ -594,7 +618,11 @@ export function readDocx(bytes, title) {
       !normalized.some(item=>item.type==='hardBreak');
     const inline = toc?.cached || simpleStoryTab ? markTocTabs(normalized,tabStops) : normalized;
     if (simpleStoryTab) attrs.wordRightTabStop = inline.find(item=>item.type==='wordTocTab')?.attrs.position ?? null;
-    if (toc?.generated) entries.push({ block: { type: 'tableOfContents' } });
+    if (toc?.generated) {
+      /// 本地文档保留前导符和显示格式，其他文件从原生域开关还原。
+      const saved=scope.part===documentPart?metadata.generatedDirectories?.[generatedDirectoryIndex++]:null;
+      entries.push({block:{type:'tableOfContents',attrs:{settings:wordDirectorySettings(saved||toc.options)}}});
+    }
     if (toc?.cached && inline.some(node => inlineText(node).trim() || node.type === 'wordTocTab')) {
       attrs.wordToc = toc.attrs;
       attrs.wordToc.level = Number(styleId?.match(/^TOC([1-9])$/i)?.[1] || style.name?.match(/^toc\s*([1-9])$/i)?.[1] || 1);
@@ -684,6 +712,14 @@ export function readDocx(bytes, title) {
       if (node.localName === 'p') entries.push(...readParagraph(node, tableStyle));
       if (node.localName === 'tbl') entries.push({ block: readTable(node) });
       if (node.localName === 'sdt') {
+        /// 本应用生成的目录同时携带可由 Word 读取的目录结果和继续编辑所需的设置。
+        const name=val(child(node,'sdtPr'),'tag');
+        const index=/^WordElectronDirectory(\d+)$/.exec(name||'')?.[1];
+        const saved=scope.part===documentPart&&index!=null?metadata.generatedDirectories?.[Number(index)]:null;
+        if (saved) {
+          entries.push({block:{type:'tableOfContents',attrs:{settings:wordDirectorySettings(saved)}}});
+          continue;
+        }
         const content = readBlocks(child(node, 'sdtContent'), tableStyle);
         entries.push(...content.map(block => ({ block })));
       }
@@ -738,12 +774,21 @@ export function readDocx(bytes, title) {
   const styleManagement=metadata.styleManagement||pageSettings.styleProtection?
     wordStyleManagement({...metadata.styleManagement,protection:pageSettings.styleProtection||metadata.styleManagement?.protection}):undefined;
   const layout=normalizeLayout({ ...sections.at(-1), watermark:metadata.watermark, theme:metadata.theme||(customTheme?'custom':'office'), wordStyleSet,
-    themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,drawingGrid,defaultTextFormat,gridDefaultSpacing,styleManagement,noteSettings });
+    themeColors,themeFonts,themeEffects,paragraphSpacing,customSpacing,customTheme,wordThemeColors,wordThemeFonts,drawingGrid,defaultTextFormat,gridDefaultSpacing,styleManagement,noteSettings,
+    editRestriction:pageSettings.editRestriction });
   const own = child(read('docProps/app.xml'), 'Application')?.textContent === 'Word Electron';
   const vba = readVbaPackage({ parts, read, documentPart, relationships, readRelationships, relationshipPart, normalizeTarget });
   const nativeStyles = styleRoot ? new XMLSerializer().serializeToString(styleRoot) : null;
   const nativeTheme=themeRoot?new XMLSerializer().serializeToString(themeRoot):null;
   const document=makeDocument(title,content.length?content:[paragraph()],layout,notes);
+  /// 主文档只读取自身关联的书目部件，区分本地文件包中的其它自定义 XML。
+  const bibliography=[...relationships.values()].filter(rel=>!rel.external&&rel.type?.endsWith('/customXml'))
+    .map(rel=>readBibliography(read(normalizeTarget(rel.target,documentPart)))).find(Boolean);
+  if (bibliography) {
+    const placeholders=new Set(Array.isArray(metadata.citationPlaceholders)?metadata.citationPlaceholders:[]);
+    Object.assign(document,{sources:bibliography.sources.map(source=>({...source,placeholder:source.placeholder||placeholders.has(source.tag)})),
+      citationStyle:bibliography.style});
+  }
   const references=wordReferenceChanges(metadata.wordReferenceChanges);
   if (references.length) document.content.attrs={wordReferenceChanges:references};
   return {...document,...vba,own,nativeStyles,nativeTheme,warnings:[...warnings]};
@@ -766,7 +811,35 @@ export function writeDocx(document, content = document.content, format = documen
   let precedingSectionType;
   let nextBookmarkId = 1;
   const commentIds = new Map(document.notes.filter(note => note.kind === 'comment').map((note, index) => [note.id, index]));
-  const noteIds = new Map(document.notes.filter(note => ['footnote', 'endnote'].includes(note.kind)).map((note, index) => [note.id, { kind: note.kind, id: index + 1 }]));
+  const noteIds=new Map(document.notes.filter(note=>['footnote','endnote'].includes(note.kind)).map((note,index)=>[note.id,{
+    kind:note.kind,id:index+1,label:note.label,customMark:note.customMark,
+  }]));
+  const generatedDirectories=[];
+  /// 为自动目录准备本地缓存条目和能由 Word 打开的标题书签。
+  const directoryHeadings=[];
+  const directoryBookmarks=new WeakMap();
+  const directoryNames=new Set();
+  function collectBookmarks(node) {
+    /// 保留作者原有的书签名称，避免自动目录覆盖现有链接目标。
+    if (node.type==='bookmark'&&node.attrs?.name) directoryNames.add(node.attrs.name);
+    for (const value of node.content||[]) collectBookmarks(value);
+  }
+  if (content.content?.some(node=>node.type==='tableOfContents')) {
+    collectBookmarks(content);
+    let page=1;
+    for (const node of content.content) {
+      if (node.type==='pageBreak'&&!['column','continuousSection'].includes(node.attrs?.kind)) { page++; continue; }
+      const level=node.attrs?.wordOutlineLevel||(node.type==='heading'?node.attrs?.level:null);
+      const title=(node.content||[]).map(inlineText).join('').trim();
+      if (!level||!title) continue;
+      let index=directoryHeadings.length+1;
+      let name;
+      do { name='_TocElectron'+index++; } while (directoryNames.has(name));
+      directoryNames.add(name);
+      directoryBookmarks.set(node,name);
+      directoryHeadings.push({level,title,page,name});
+    }
+  }
   const comparisonRevisions={};
   const comparisonSections=[];
   /// 保存后保留尚待决定的版本，撤消历史仅存在于当前编辑会话。
@@ -914,11 +987,21 @@ export function writeDocx(document, content = document.content, format = documen
         return `<w:r><w:fldChar w:fldCharType="begin"/></w:r>${instruction(`EQ \\o(\\s\\up ${merged.up}(`)}${instruction(merged.upper,characterFont)}${instruction(`),\\s\\do ${merged.down}(`)}${instruction(merged.lower,characterFont)}${instruction('))')}<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
       }
       const cached = runs(attrs.value || '', properties);
+      /// 在条件指令中嵌入原生 MERGEFIELD，Word 读取当前记录后重新计算分支。
+      const compound=/^((?:IF|NEXTIF|SKIPIF)\s+)\{\s*(MERGEFIELD\s+(?:"(?:[^"\\]|\\.)*"|[^\s}]+))\s*\}(.*)$/is.exec(attrs.instruction||'');
+      if (compound&&attrs.instruction.length<=8192) {
+        const field=type=>`<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+        const code=value=>`<w:r><w:instrText xml:space="preserve">${esc(value)}</w:instrText></w:r>`;
+        return field('begin')+code(' '+compound[1])+field('begin')+code(' '+compound[2]+' ')+field('end')+
+          code(compound[3]+' ')+field('separate')+cached+field('end');
+      }
       return isSupportedField(attrs.instruction) ? `<w:fldSimple w:instr=" ${esc(attrs.instruction)} ">${cached}</w:fldSimple>` : cached;
     }
     if (node.type === 'footnote') {
       const note = noteIds.get(attrs.id);
-      return note ? `<w:r><w:rPr>${w('rStyle', `${note.kind === 'footnote' ? 'Footnote' : 'Endnote'}Reference`)}</w:rPr><w:${note.kind}Reference w:id="${note.id}"/></w:r>` : '';
+      if (!note) return '';
+      /// 自定义标记跟随原生引用，在 Word 中与注释内容同步显示。
+      return `<w:r><w:rPr>${w('rStyle',`${note.kind==='footnote'?'Footnote':'Endnote'}Reference`)}</w:rPr><w:${note.kind}Reference w:id="${note.id}"${note.customMark?' w:customMarkFollows="1"':''}/>${note.customMark?`<w:t>${esc(note.customMark)}</w:t>`:''}</w:r>`;
     }
     return node.type === 'text' ? runs(node.text, properties, revision?.kind === 'delete' ? 'delText' : 't') : '';
   }
@@ -1028,7 +1111,10 @@ export function writeDocx(document, content = document.content, format = documen
     const shading = color(a.shade);
     const keep = ['keepNext', 'keepLines', 'pageBreakBefore', 'widowControl'].map(name => a[name] == null ? '' : w(name, a[name] ? 1 : 0)).join('');
     const tab = node.content?.find(item => item.type === 'wordTocTab')?.attrs;
-    const tabPosition = float(tab?.position);
+    /// 默认目录制表位置使用实际纸张正文宽度，手动目录也保留右对齐页码。
+    const margins=effectiveMargins(layout);
+    const bodyWidth=Math.max(10,dimensions(layout)[0]-margins.left-margins.right)*72/25.4;
+    const tabPosition = float(tab?.position)??(tab&&/^TOC[1-9]$/.test(a.wordStyleId||'')?bodyWidth:null);
     const leader = ['dot','hyphen','underscore','heavy','middleDot'].includes(tab?.leader) ? tab.leader : 'none';
     const tabs = tabPosition == null ? '' : `<w:tabs><w:tab w:val="right" w:leader="${leader}" w:pos="${pts(tabPosition)}"/></w:tabs>`;
     const outline = a.wordOutlineLevel >= 1 && a.wordOutlineLevel <= 9 ? w('outlineLvl',a.wordOutlineLevel-1) : '';
@@ -1044,7 +1130,11 @@ export function writeDocx(document, content = document.content, format = documen
     const start = a.wordToc?.instruction ? tocFieldStart(a.wordToc.instruction) : '';
     const end = a.wordToc?.end ? tocFieldEnd : '';
     /// 文字层和段落符都具有修订，Word 原生视图可以访问原始及修订文本。
-    return `<w:p>${el('pPr', properties)}${start}${displayInline(node.content||[],revision)}${end}</w:p>`;
+    const anchor=scope===mainScope?directoryBookmarks.get(node):null;
+    const id=anchor?nextBookmarkId++:null;
+    const reference=anchor?`<w:bookmarkStart w:id="${id}" w:name="${anchor}"/>`:'';
+    const referenceEnd=anchor?`<w:bookmarkEnd w:id="${id}"/>`:'';
+    return `<w:p>${el('pPr', properties)}${reference}${start}${displayInline(node.content||[],revision)}${end}${referenceEnd}</w:p>`;
   }
 
   function table(node) {
@@ -1113,7 +1203,28 @@ export function writeDocx(document, content = document.content, format = documen
           if (isSection(node)) return `<w:p><w:pPr>${encodeSection(node)}</w:pPr></w:p>`;
           return `<w:p>${el('pPr',el('rPr',revisionXml(node.attrs?.wordBlockRevision,null,true)))}<w:r><w:br w:type="${node.attrs?.kind === 'column' ? 'column' : 'page'}"/></w:r></w:p>`;
         }
-        case 'tableOfContents': return '<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>目录</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+        case 'tableOfContents': {
+          /// 同时写入完整的缓存目录结果和原生目录域，Word 打开后即可阅读和更新。
+          const settings=wordDirectorySettings(node.attrs?.settings);
+          const start=tocFieldStart(wordDirectoryInstruction(settings)).replace('w:fldCharType="begin"','w:fldCharType="begin" w:dirty="true"');
+          if (scope!==mainScope) return `<w:p>${start}${runs(settings.title)}${tocFieldEnd}</w:p>`;
+          const index=generatedDirectories.push(settings)-1;
+          const margins=effectiveMargins(layout);
+          const width=twips(Math.max(10,dimensions(layout)[0]-margins.left-margins.right));
+          const stop=settings.rightAligned?`<w:tabs><w:tab w:val="right" w:pos="${width}" w:leader="${settings.leader}"/></w:tabs>`:'';
+          const rows=directoryHeadings.filter(item=>item.level<=settings.levels).map(item=>{
+            const title=runs(item.title);
+            const link=settings.hyperlinks?`<w:hyperlink w:anchor="${item.name}" w:history="1">${title}</w:hyperlink>`:title;
+            const page=settings.pageNumbers?(settings.rightAligned?'<w:r><w:tab/></w:r>':runs(' '))+runs(String(item.page)):'';
+            return `<w:p><w:pPr>${w('pStyle','TOC'+item.level)}${stop}</w:pPr>${link}${page}</w:p>`;
+          });
+          if (rows.length) {
+            rows[0]=rows[0].replace('</w:pPr>','</w:pPr>'+start);
+            rows[rows.length-1]=rows.at(-1).replace('</w:p>',tocFieldEnd+'</w:p>');
+          } else rows.push(`<w:p>${start}${tocFieldEnd}</w:p>`);
+          return `<w:sdt><w:sdtPr>${w('tag','WordElectronDirectory'+index)}<w:docPartObj>${w('docPartGallery','Table of Contents')}<w:docPartUnique/></w:docPartObj></w:sdtPr>`+
+            `<w:sdtContent><w:p><w:pPr>${w('pStyle','TOCHeading')}</w:pPr>${runs(settings.title)}</w:p>${rows.join('')}</w:sdtContent></w:sdt>`;
+        }
         case 'table': return table(node);
         case 'bulletList': case 'orderedList': {
           /// 多级编号的嵌套列表共享根列表的编号定义。
@@ -1197,11 +1308,23 @@ export function writeDocx(document, content = document.content, format = documen
     const notes = document.notes.filter(note => note.kind === kind);
     if (!notes.length) continue;
     addRel(`${kind}s`, `${kind}s.xml`);
-    const items = notes.map(note => `<w:${kind} w:id="${noteIds.get(note.id).id}">${note.text.split('\n').map((line, index) => `<w:p>${index === 0 ? `<w:r><w:${kind}Ref/></w:r>` : ''}${runs(line)}</w:p>`).join('')}</w:${kind}>`).join('');
+    const items=notes.map(note=>`<w:${kind} w:id="${noteIds.get(note.id).id}">${note.text.split('\n').map((line,index)=>
+      `<w:p>${index===0?(note.customMark?runs(note.customMark):`<w:r><w:${kind}Ref/></w:r>`):''}${runs(line)}</w:p>`).join('')}</w:${kind}>`).join('');
     const separators = `<w:${kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${kind}><w:${kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:${kind}>`;
     xml(`word/${kind}s.xml`, `<w:${kind}s ${textNS}>${separators}${items}</w:${kind}s>`, `${CT}${kind}s+xml`);
   }
   if (format === 'docm') writeVbaPackage(document.vbaProject, { parts, types, xml, relationships: mainScope.rels, relationshipPart, packageNamespace: PKG });
+  if (document.sources?.length||document.citationStyle) {
+    /// Word 直接从自定义 XML 读取来源，文档转交后仍可编辑和更新引文。
+    const item='customXml/item1.xml';
+    const store='http://schemas.openxmlformats.org/officeDocument/2006/customXml';
+    const identity=crypto.randomUUID().toUpperCase();
+    addRel('customXml','../'+item,false,mainScope);
+    xml(item,writeBibliography(document.sources,document.citationStyle));
+    xml(relationshipPart(item),`<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${R}/customXmlProps" Target="itemProps1.xml"/></Relationships>`);
+    xml('customXml/itemProps1.xml',`<ds:datastoreItem ds:itemID="{${identity}}" xmlns:ds="${store}"><ds:schemaRefs><ds:schemaRef ds:uri="${bibliographyNamespace}"/></ds:schemaRefs></ds:datastoreItem>`,
+      'application/vnd.openxmlformats-officedocument.customXmlProperties+xml');
+  }
   outputRelationships('word/document.xml', mainScope);
   xml('docProps/app.xml', '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Word Electron</Application></Properties>', 'application/vnd.openxmlformats-officedocument.extended-properties+xml');
   /// 核心文档属性在匿名保存时保留标题并省略创建人。
@@ -1210,7 +1333,9 @@ export function writeDocx(document, content = document.content, format = documen
   const { themeColors,themeFonts,themeEffects,wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts }=layout;
   const extra = esc(JSON.stringify({ watermark:layout.watermark, theme:layout.theme, themeColors,themeFonts,themeEffects,
     wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts,drawingGrid:layout.drawingGrid,defaultTextFormat:layout.defaultTextFormat,
-    gridDefaultSpacing:layout.gridDefaultSpacing,styleManagement:layout.styleManagement,
+    gridDefaultSpacing:layout.gridDefaultSpacing,styleManagement:layout.styleManagement,generatedDirectories,
+    noteColumns:layout.noteSettings?.footnote?.columns,citationPlaceholders:document.sources?.filter(source=>source.placeholder).map(source=>source.tag),
+    noteLabels:Object.fromEntries([...noteIds.values()].map(note=>[`${note.kind}-${note.id}`,{label:note.label,customMark:note.customMark}])),
     ...(nextRevisionId>100?{comparisonRevisions}:{}),
     ...(pendingReferences.length?{
       wordReferenceChanges:pendingReferences.map(item=>{
@@ -1253,7 +1378,9 @@ function makeStyles(imported,layout,tableStyles) {
     style('Caption','Caption','paragraph','',w('color','595959') + w('sz','18')) + style('Quote','Quote','paragraph',w('jc','center'),'<w:i/>') +
     style('FootnoteReference','footnote reference','character','',w('vertAlign','superscript')) + style('EndnoteReference','endnote reference','character','',w('vertAlign','superscript')) +
     style('Index1','index 1','paragraph','','') + style('TableofAuthorities','table of authorities','paragraph','','') +
-    '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>' + quickStylesXml();
+    '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>' + quickStylesXml()+
+    style('TOCHeading','TOC Heading','paragraph','<w:keepNext/>',w('sz','32')+w('color','2F5496'))+
+    Array.from({length:9},(_,index)=>style('TOC'+(index+1),'toc '+(index+1),'paragraph',`<w:ind w:left="${240*index}"/>`,'')).join('');
   /// 表格的基础样式先于引用它的着色样式写入。
   const palette=wordDesignColors(layout);
   const tableDefinitions=tableStyles.size?[...new Set(['TableNormal',...tableStyles])].map(key=>writeTableStyle(key,palette)).join(''):'';

@@ -49,7 +49,9 @@ export async function showWordComparison(app,mode='compare') {
   const {state,desktop}=app;
   const editor=app.editor;
   const combine=mode==='combine';
-  const previous={...wordComparisonDefaults,...(combine?state.wordCombineSettings:state.wordComparisonSettings)};
+  /// 以应用的审阅默认值初始化比较项，已选择的比较设置优先。
+  const previous={...wordComparisonDefaults,move:state.prefs.reviewAppearance?.trackMoves!==false,
+    format:state.prefs.reviewAppearance?.trackFormat!==false,...(combine?state.wordCombineSettings:state.wordComparisonSettings)};
   const selected={original:'',revised:''};
   const records=new Map();
   const author=state.prefs.author||'作者';
