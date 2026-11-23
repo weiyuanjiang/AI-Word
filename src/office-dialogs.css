@@ -272,17 +272,18 @@ body:has(.word-grid-font-dialog[open]) .office-page-dialog { visibility:hidden; 
 .word-grid-font-spacing-row .check-field { min-width:0; grid-column:1; }
 .word-grid-font-spacing-row:has([name=positionMode]) select { width:68px; }
 .word-grid-font-scale { position:relative; }
-.word-grid-font-scale > span { position:absolute; left:calc(56px + var(--scale-digits,3)*1ch); pointer-events:none; background:var(--ribbon); }
 .word-grid-font-scale select { position:absolute; left:202px; width:20px; color:transparent; }
 .word-grid-font-scale select option { color:var(--ink); }
-.word-grid-font-scale input { appearance:textfield; }
-.word-grid-font-scale input::-webkit-inner-spin-button { appearance:none; }
+.word-grid-font-scale input { padding-right:24px; }
 .word-grid-font-spacing-row:has([name=kerning]) { grid-template-columns:145px minmax(0,170px); }
 .word-grid-font-spacing-row [name=kerning] { grid-column:1; grid-row:1; }
 .word-grid-font-spacing-row .dialog-field:has([name=kerning]) { grid-template-columns:91px 1fr; }
 .word-grid-font-spacing-row .dialog-field:has([name=kerning]) span { grid-column:2; grid-row:1; }
 .word-grid-font-dialog [data-office-panel=fontAdvanced] .office-fieldset:nth-child(2) .dialog-field:not(.check-field) { grid-template-columns:75px 107px; }
-.word-grid-font-dialog [data-office-panel=fontAdvanced] .dialog-field { margin-bottom:6px; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] .dialog-field { margin-bottom:4px; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] .office-fieldset:first-child { padding-top:6px; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] .office-fieldset:nth-child(2) { margin-top:-6px; }
+.word-grid-font-dialog [data-office-panel=fontAdvanced] .word-grid-font-preview { margin-top:6px; }
 .word-grid-font-dialog [data-office-panel=fontAdvanced] input[type=number]:disabled { color:transparent; }
 .word-grid-font-dialog [data-office-panel=fontAdvanced] input[type=number]::-webkit-inner-spin-button { opacity:1; }
 .word-grid-font-dialog .office-fieldset.word-grid-font-preview { margin-top:10px; }

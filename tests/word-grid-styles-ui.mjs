@@ -147,6 +147,9 @@ try {
   await font.locator('[name="latin"]').fill('Arial');
   await font.locator('[name="size"]').fill('14');
   await font.locator('[data-office-tab="fontAdvanced"]').click();
+  assert.equal(await font.locator('[name="scale"]').inputValue(),'100%');
+  await font.locator('[data-grid-font-scales]').selectOption('125');
+  assert.equal(await font.locator('[name="scale"]').inputValue(),'125%');
   assert.equal(await font.locator('[name="spacingPoints"]').isDisabled(),true);
   await font.locator('[name="spacingMode"]').selectOption('positive');
   await font.locator('[name="spacingPoints"]').fill('1.5');
@@ -235,6 +238,7 @@ try {
   assert.match(stylesXml,/<w14:styleSet w14:id="2"/);
   assert.match(stylesXml,/<w14:numSpacing w14:val="tabular"/);
   assert.match(stylesXml,/<w:spacing w:val="30"/);
+  assert.match(stylesXml,/<w:w w:val="125"/);
   assert.match(stylesXml,/<w:style[^>]*w:styleId="Title"[\s\S]*?<w:uiPriority w:val="3"/);
   assert.match(stylesXml,/<w:locked w:val="1"/);
   assert.match(settingsXml,/<w:documentProtection[^>]*w:formatting="1"/);
@@ -249,6 +253,7 @@ try {
   assert.equal(await font.locator('[name="size"]').inputValue(),'14');
   await font.locator('[data-office-tab="fontAdvanced"]').click();
   assert.equal(await font.locator('[name="stylisticSet"]').inputValue(),'2');
+  assert.equal(await font.locator('[name="scale"]').inputValue(),'125%');
   await page.keyboard.press('Escape');
   await font.waitFor({state:'hidden'});
   assert.equal(await modal.locator('[name="gridCharacterPitch"]').isDisabled(),true);

@@ -644,12 +644,12 @@ async function showWordGridFontDialog(value,families,theme) {
     ${numberField(name==='spacing'?'磅值(B):':'磅值(Y):',name+'Points',Math.abs(points||0),0,name==='spacing'?100:1584,.05)}</div>`;
   const scale=[50,66,80,90,100,110,125,150,200];
   const advanced=group('字符间距',`<div class="word-grid-font-spacing-row word-grid-font-scale">
-    ${numberField('缩放(C):','scale',font.scale??100,1,600,1)}<span>%</span>
+    ${field('缩放(C):','scale',`${font.scale??100}%`,{required:true})}
     <select data-grid-font-scales aria-label="缩放预设">${scale.map(number=>option(number+'%',number,number===(font.scale||100))).join('')}</select></div>`+
     signedUnit('spacing','间距(S):',font.letterSpacing,[['normal','标准'],['positive','加宽'],['negative','紧缩']])+
     signedUnit('position','位置(P):',font.position,[['normal','标准'],['positive','提升'],['negative','降低']])+
     `<div class="word-grid-font-spacing-row">${checkbox('为字体调整字间距(K):','hasKerning',font.kerning!==0)}
-      ${numberField('磅或更大(Q)','kerning',font.kerning||1,1,1638,.5)}</div>`+
+      ${numberField('磅或更大(O)','kerning',font.kerning||1,1,1638,.5)}</div>`+
     checkbox('如果定义了文档网格，则对齐到网格(W)','snapToGrid',font.snapToGrid!==false))+
     group('OpenType 功能',field('连字(L):','ligatures',font.ligatures||'standardContextual',{options:wordFontLigatures})+
       field('数字间距(M):','numberSpacing',font.numberSpacing||'default',{options:[['default','默认'],['proportional','比例'],['tabular','表格式']]})+
@@ -661,6 +661,7 @@ async function showWordGridFontDialog(value,families,theme) {
     const signed=name=>values[name+'Mode']==='normal'?0:Number(values[name+'Points']||0)*(values[name+'Mode']==='negative'?-1:1);
     return wordFontSettings({
       ...values,themeBody:true,bold:values.fontStyle?.includes('bold'),italic:values.fontStyle?.includes('italic'),
+      scale:Number(String(values.scale).trim().replace(/%$/,'')),
       color:values.colorMode==='custom'?values.color:null,underlineColor:values.underlineColorMode==='custom'?values.underlineColor:null,
       ...Object.fromEntries(['strike','doubleStrike','smallCaps','caps','hidden','snapToGrid','contextualAlternates'].map(key=>[key,Boolean(values[key])])),
       vertical:values.superscript?'superscript':values.subscript?'subscript':'baseline',
@@ -675,8 +676,12 @@ async function showWordGridFontDialog(value,families,theme) {
       const key=event?.target.name;
       if (key==='sizeChoice') root.elements.size.value=valueOf(root,'sizeChoice');
       if (key==='size'&&points.includes(Number(valueOf(root,'size')))) root.elements.sizeChoice.value=valueOf(root,'size');
-      if (event?.target.hasAttribute('data-grid-font-scales')) root.elements.scale.value=event.target.value;
-      $('.word-grid-font-scale',root).style.setProperty('--scale-digits',String(valueOf(root,'scale').length));
+      /// 缩放值和单位共用同一文本框，内置预设回写可编辑的百分比。
+      const scaleField=root.elements.scale;
+      if (event?.target.hasAttribute('data-grid-font-scales')) scaleField.value=`${event.target.value}%`;
+      const scaleValue=scaleField.value.trim();
+      const validScale=/^[1-9]\d{0,2}%?$/.test(scaleValue)&&parseInt(scaleValue,10)<=600;
+      scaleField.setCustomValidity(validScale?'':'请输入 1% 到 600% 的缩放比例。');
       for (const [first,second] of [['strike','doubleStrike'],['superscript','subscript'],['smallCaps','caps']]) {
         if (key===first&&checked(root,first)) root.elements[second].checked=false;
         if (key===second&&checked(root,second)) root.elements[first].checked=false;
@@ -697,6 +702,11 @@ async function showWordGridFontDialog(value,families,theme) {
     };
     root.oninput=refresh;
     refresh();
+    root.elements.scale.onblur=()=>{
+      /// 用户可以键入纯数字，离开控件后恢复百分比单位。
+      const scaleField=root.elements.scale;
+      if (scaleField.validity.valid) scaleField.value=`${parseInt(scaleField.value,10)}%`;
+    };
     /// 将当前字号定位到列表的末行，附近字号仍可连续滚动。
     root.elements.sizeChoice.scrollTop=Math.max(0,root.elements.sizeChoice.selectedIndex-2)*16;
   },'word-grid-font-dialog','<button type="button" disabled>设为默认值(D)</button>');
