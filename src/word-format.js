@@ -18,9 +18,9 @@ import { W, R, all, attr, child, children, el, elements, esc, float, on, twips, 
 import { wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import { W14, readTextEffects, writeTextEffects } from './word-text-effects.js';
 import { readParagraphBorders, writeParagraphBorders } from './paragraph-borders.js';
-import { applyWordDesignStyles, wordCustomTheme, wordDesignColors, wordDesignTheme } from './word-design.js';
+import { applyWordDesignStyles, hasActiveCustomTheme, wordCustomTheme, wordDesignColors, wordDesignTheme } from './word-design.js';
 import { applyWordStyleManagement, wordStyleManagement } from './word-style-management.js';
-import {writeTableStyle} from './word-table-styles.js';
+import {tableLookFlags, writeTableStyle} from './word-table-styles.js';
 import {readWordModel3D,writeWordModel3D} from './word-model-package.js';
 import { normalizeNoteSettings, readNoteSettings, wordNoteLabel, writeNoteSettings } from './word-notes.js';
 import { wordBlockRevision } from './word-comparison-state.js';
@@ -51,12 +51,48 @@ function safeBase64(bytes) {
   return btoa(result);
 }
 
+function deobfuscateOdttf(rawBytes, fontKey) {
+  const out = new Uint8Array(rawBytes);
+  const hex = String(fontKey || '').replace(/[^0-9a-f]/gi, '');
+  if (hex.length === 32 && out.length >= 32) {
+    const key = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) key[15 - i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    for (let i = 0; i < 32; i++) out[i] ^= key[i % 16];
+  }
+  return out;
+}
+
+const loadedEmbeddedFontKeys = new Set();
+
+export function loadEmbeddedDocxFonts(embeddedFonts) {
+  if (!Array.isArray(embeddedFonts) || !embeddedFonts.length) return;
+  if (typeof FontFace !== 'function' || typeof document === 'undefined' || !document.fonts) return;
+  const pending = [];
+  for (const item of embeddedFonts) {
+    if (!item?.family || !item?.bytes) continue;
+    const cacheKey = `${item.family}|${item.weight || '400'}|${item.style || 'normal'}|${item.bytes.byteLength}`;
+    if (loadedEmbeddedFontKeys.has(cacheKey)) continue;
+    loadedEmbeddedFontKeys.add(cacheKey);
+    try {
+      const buf = item.bytes.buffer.slice(item.bytes.byteOffset, item.bytes.byteOffset + item.bytes.byteLength);
+      const face = new FontFace(item.family, buf, { weight: item.weight || '400', style: item.style || 'normal' });
+      document.fonts.add(face);
+      pending.push(face.load().catch(() => null));
+    } catch { /* 忽略损坏的单个嵌入字形，回退系统字体。 */ }
+  }
+  if (pending.length && typeof window !== 'undefined') {
+    Promise.all(pending).then(() => {
+      window.dispatchEvent(new CustomEvent('word-embedded-font-loaded'));
+    });
+  }
+}
+
 function parsePackage(bytes) {
   let expanded = 0;
   const parts = unzipSync(bytes, { filter(entry) {
     if (!/^(word\/|docProps\/|_rels\/|\[Content_Types\])/.test(entry.name)) return false;
-    /// GLB 部件与图像使用同一文档容量检查，保留嵌入模型供再次旋转。
-    if (!/\.(xml|rels|png|jpe?g|gif|bmp|webp|emf|wmf|svg|tiff?|bin|glb)$/i.test(entry.name) && !/^word\/(embeddings|nativeObjects)\//i.test(entry.name)) return false;
+    /// GLB 部件、嵌入混淆字体与图像使用同一文档容量检查。
+    if (!/\.(xml|rels|png|jpe?g|gif|bmp|webp|emf|wmf|svg|tiff?|bin|glb|odttf|ttf|otf|woff2?)$/i.test(entry.name) && !/^word\/(embeddings|nativeObjects)\//i.test(entry.name)) return false;
     expanded += entry.originalSize;
     if (expanded > 125 * 1024 * 1024) throw new Error('展开后的 DOCX 文件过大');
     return true;
@@ -120,6 +156,8 @@ function getRunStyle(properties, theme) {
   if (Number(val(properties, 'sz')) > 0) values.fontSize = `${Number(val(properties, 'sz')) / 2}pt`;
   const spacing = float(val(properties, 'spacing'));
   if (spacing != null) values.letterSpacing = spacing / 20;
+  const posVal = float(val(properties, 'position'));
+  if (posVal != null && posVal !== 0) values.textPosition = posVal / 2;
   /// 保留 Word 字符缩放百分比，供中文版式菜单使用。
   const scale=float(val(properties,'w'));
   if (scale!=null && scale>=1 && scale<=600) values.textScale=scale;
@@ -136,7 +174,24 @@ function getRunStyle(properties, theme) {
   const fitWidth=float(attr(fit));
   if (fitWidth>0 && fitWidth<=31680) values.wordFitText={width:fitWidth/20,id:float(attr(fit,'id')) || 1,imported:true};
   const paint = child(properties, 'color');
-  const cssColor = cleanHex(attr(paint)) ?? theme[attr(paint, 'themeColor')];
+  const rawPaint = attr(paint);
+  let themePaint = theme[attr(paint, 'themeColor')];
+  if (themePaint && !cleanHex(rawPaint)) {
+    const shadeRaw = attr(paint, 'themeShade');
+    const tintRaw = attr(paint, 'themeTint');
+    const applyChannel = (fn) => '#' + [1, 3, 5]
+      .map(idx => Math.max(0, Math.min(255, Math.round(fn(parseInt(themePaint.slice(idx, idx + 2), 16)))))
+        .toString(16).padStart(2, '0'))
+      .join('');
+    if (/^[0-9a-f]{2}$/i.test(shadeRaw || '')) {
+      const f = parseInt(shadeRaw, 16) / 255;
+      themePaint = applyChannel(c => c * f);
+    } else if (/^[0-9a-f]{2}$/i.test(tintRaw || '')) {
+      const f = parseInt(tintRaw, 16) / 255;
+      themePaint = applyChannel(c => c * f + 255 * (1 - f));
+    }
+  }
+  const cssColor = rawPaint === 'auto' ? '#000000' : (cleanHex(rawPaint) ?? themePaint);
   if (cssColor) values.color = cssColor;
   const shade = cleanHex(attr(child(properties, 'shd'), 'fill'));
   if (shade) values.backgroundColor = shade;
@@ -154,7 +209,7 @@ function runMarks(style) {
   /// 将下划线线型和独立颜色附加到同一个文本标记。
   const marks = ['bold', 'italic', 'underline', 'strike', 'subscript', 'superscript', 'characterBorder'].filter(name => style[name])
     .map(type => type === 'underline' ? { type, attrs: { style: wordUnderlineStyle(style.underlineStyle), color:wordUnderlineColor(style.underlineColor) } } : { type });
-  const attrs = Object.fromEntries(['fontFamily', 'fontSize', 'color', 'backgroundColor', 'letterSpacing','textScale','eastAsianCombine','eastAsianVertical','wordFitText','wordRunStyleId'].filter(name => style[name] != null).map(name => [name, style[name]]));
+  const attrs = Object.fromEntries(['fontFamily', 'fontSize', 'color', 'backgroundColor', 'letterSpacing','textPosition','boldOff','italicOff','textScale','eastAsianCombine','eastAsianVertical','wordFitText','wordRunStyleId'].filter(name => style[name] != null).map(name => [name, style[name]]));
   if (Object.keys(attrs).length) marks.push({ type: 'textStyle', attrs });
   if (style.highlight) marks.push({ type: 'highlight', attrs: { color: style.highlight } });
   if (style.wordTextEffect) marks.push({type:'wordTextEffect',attrs:{effect:style.wordTextEffect}});
@@ -170,7 +225,7 @@ function styledText(text, style, marks) {
   return wordScriptRuns(text).map(run=>textNode(run.text,[...(run.eastAsia?eastern:western),...marks]));
 }
 
-function getParagraphStyle(properties) {
+function getParagraphStyle(properties, fontSizePt = 10.5) {
   const result = {};
   if (!properties) return result;
   const alignment = val(properties, 'jc');
@@ -178,13 +233,23 @@ function getParagraphStyle(properties) {
   /// 区分两端对齐和包含最后一行的分散对齐。
   if (alignment === 'distribute') result.wordDistributed=true;
   const indent = child(properties, 'ind');
+  const charPt = Number.isFinite(fontSizePt) && fontSizePt > 0 ? fontSizePt : 10.5;
   const first = float(attr(indent, 'firstLine'));
   const hanging = float(attr(indent, 'hanging'));
   const left = float(attr(indent, 'left') ?? attr(indent, 'start'));
   const right = float(attr(indent, 'right') ?? attr(indent, 'end'));
-  if (left != null) result.indentLeft = left / 20;
-  if (right != null) result.indentRight = right / 20;
-  if (first != null || hanging != null) result.firstLine = (first ?? -hanging) / 20;
+  const firstChars = float(attr(indent, 'firstLineChars'));
+  const hangingChars = float(attr(indent, 'hangingChars'));
+  const leftChars = float(attr(indent, 'leftChars') ?? attr(indent, 'startChars'));
+  const rightChars = float(attr(indent, 'rightChars') ?? attr(indent, 'endChars'));
+  if (left != null) result.indentLeft = leftChars === 0 ? 0 : left / 20;
+  else if (leftChars != null) result.indentLeft = (leftChars / 100) * charPt;
+  if (right != null) result.indentRight = rightChars === 0 ? 0 : right / 20;
+  else if (rightChars != null) result.indentRight = (rightChars / 100) * charPt;
+  if (firstChars === 0 && first == null && hanging == null && hangingChars == null) result.firstLine = 0;
+  else if (hangingChars === 0 && hanging == null && first == null && firstChars == null) result.firstLine = 0;
+  else if (first != null || hanging != null) result.firstLine = (firstChars === 0 && first == null) ? 0 : (first ?? -hanging) / 20;
+  else if (firstChars != null || hangingChars != null) result.firstLine = ((firstChars ?? -hangingChars) / 100) * charPt;
   const spacing = child(properties, 'spacing');
   /// 文档的行单位按百分之一行存储，优先于相同方向的磅值。
   for (const side of ['Before','After']) {
@@ -206,11 +271,35 @@ function getParagraphStyle(properties) {
   }
   const shade = cleanHex(attr(child(properties, 'shd'), 'fill'));
   if (shade) result.shade = shade;
-  /// 保留段落边框，供编辑器显示和再次保存。
+  /// 保留段落边框、制表位及首字下沉文本框属性，供编辑器显示和再次保存。
   const borders=readParagraphBorders(properties);
   if (borders) result.paragraphBorders=borders;
+  const tabsNode = child(properties, 'tabs');
+  if (tabsNode) {
+    const parsedTabs = children(tabsNode, 'tab').map(t => ({
+      val: attr(t) || 'left',
+      leader: attr(t, 'leader') || 'none',
+      pos: float(attr(t, 'pos')),
+    })).filter(t => t.pos != null);
+    if (parsedTabs.length) result.wordTabs = parsedTabs;
+  }
+  const framePr = child(properties, 'framePr');
+  if (framePr) {
+    const dropCap = attr(framePr, 'dropCap');
+    if (['drop', 'margin'].includes(dropCap)) {
+      result.wordDropCap = {
+        mode: dropCap,
+        lines: Math.max(1, Math.min(10, Math.round(float(attr(framePr, 'lines')) || 3))),
+        hSpace: Math.max(0, (float(attr(framePr, 'hSpace')) || 0) / 20),
+      };
+    }
+  }
   if (on(child(properties, 'bidi'))) result.direction = 'rtl';
-  for (const name of ['keepNext', 'keepLines', 'pageBreakBefore', 'widowControl', 'suppressLineNumbers']) {
+  const autoSpaceDE = child(properties, 'autoSpaceDE');
+  const autoSpaceDN = child(properties, 'autoSpaceDN');
+  if ((autoSpaceDE && !on(autoSpaceDE)) || (autoSpaceDN && !on(autoSpaceDN))) result.wordNoAutoSpace = true;
+  else if ((autoSpaceDE && on(autoSpaceDE)) || (autoSpaceDN && on(autoSpaceDN))) result.wordNoAutoSpace = false;
+  for (const name of ['keepNext', 'keepLines', 'pageBreakBefore', 'widowControl', 'suppressLineNumbers', 'contextualSpacing']) {
     const node = child(properties, name);
     if (node) result[name] = on(node);
   }
@@ -296,11 +385,30 @@ export function readDocx(bytes, title) {
   }
   theme.text1 = theme.dk1;
   theme.text2 = theme.dk2;
-  theme.minorHAnsi = attr(child(all(themeRoot, 'minorFont')[0], 'latin'), 'typeface');
-  theme.majorHAnsi = attr(child(all(themeRoot, 'majorFont')[0], 'latin'), 'typeface');
+  theme.background1 = theme.lt1;
+  theme.background2 = theme.lt2;
+  theme.hyperlink = theme.hlink;
+  theme.followedHyperlink = theme.folHlink;
+  const resolveThemeEastAsia = (group) => {
+    if (!group) return null;
+    const hans = elements(group).find(item => item.localName === 'font' && attr(item, 'script') === 'Hans');
+    return attr(hans, 'typeface') || attr(child(group, 'ea'), 'typeface') || null;
+  };
+  const minorGroup = all(themeRoot, 'minorFont')[0];
+  const majorGroup = all(themeRoot, 'majorFont')[0];
+  theme.minorHAnsi = attr(child(minorGroup, 'latin'), 'typeface');
+  theme.minorAscii = theme.minorHAnsi;
+  theme.minorBidi = attr(child(minorGroup, 'cs'), 'typeface') || theme.minorHAnsi;
+  theme.minorEastAsia = resolveThemeEastAsia(minorGroup);
+  theme.majorHAnsi = attr(child(majorGroup, 'latin'), 'typeface');
+  theme.majorAscii = theme.majorHAnsi;
+  theme.majorBidi = attr(child(majorGroup, 'cs'), 'typeface') || theme.majorHAnsi;
+  theme.majorEastAsia = resolveThemeEastAsia(majorGroup);
   const defaults = child(styleRoot, 'docDefaults');
   const defaultP = getParagraphStyle(child(child(defaults, 'pPrDefault'), 'pPr'));
   const defaultR = getRunStyle(child(child(defaults, 'rPrDefault'), 'rPr'), theme);
+  /// 遵循 ECMA-376 §17.3.2.38：当样式部件存在但 docDefaults 未声明 w:sz 时，Word 规范缺省字号为 20 半磅 (10pt)。
+  if (styleRoot && !defaultR.fontSize) defaultR.fontSize = '10pt';
   const numberingPart = findPart(relationships,'numbering','word/numbering.xml',documentPart);
   const numberingRoot = read(numberingPart);
   /// 读取编号部件关联的图片项目符号，作为列表格式的一部分保存。
@@ -313,6 +421,47 @@ export function readDocx(bytes, title) {
     const mime=imageTypes[path.split('.').at(-1)?.toLowerCase()];
     if (mime && parts[path]) pictureBullets.set(attr(item,'numPicBulletId'),`data:${mime};base64,${safeBase64(parts[path])}`);
   }
+  const fontTablePart = findPart(relationships, 'fontTable', 'word/fontTable.xml', documentPart);
+  const fontTableRoot = read(fontTablePart);
+  let nativeFonts = null;
+  if (fontTableRoot && parts[fontTablePart]) {
+    const fontRelsPart = relationshipPart(fontTablePart);
+    const fontRels = readRelationships(read(fontRelsPart));
+    const embeddedFonts = [];
+    const fontFiles = {};
+    const variants = [
+      ['embedRegular', '400', 'normal'],
+      ['embedBold', '700', 'normal'],
+      ['embedItalic', '400', 'italic'],
+      ['embedBoldItalic', '700', 'italic'],
+    ];
+    for (const fontNode of children(fontTableRoot, 'font')) {
+      const family = attr(fontNode, 'name');
+      if (!family) continue;
+      for (const [tag, weight, fontStyle] of variants) {
+        const embed = child(fontNode, tag);
+        if (!embed) continue;
+        const rId = embed.getAttributeNS(R, 'id') || attr(embed, 'id');
+        const rel = fontRels.get(rId);
+        if (!rel || rel.external) continue;
+        const targetPath = normalizeTarget(rel.target, fontTablePart);
+        const rawBytes = parts[targetPath];
+        if (!rawBytes) continue;
+        fontFiles[targetPath] = safeBase64(rawBytes);
+        const isObfuscated = /\.odttf$/i.test(targetPath) || /obfuscated/i.test(rel.type || '');
+        const cleanBytes = isObfuscated ? deobfuscateOdttf(rawBytes, attr(embed, 'fontKey')) : rawBytes;
+        embeddedFonts.push({ family, weight, style: fontStyle, bytes: cleanBytes });
+      }
+    }
+    if (embeddedFonts.length) {
+      loadEmbeddedDocxFonts(embeddedFonts);
+      nativeFonts = {
+        xml: strFromU8(parts[fontTablePart]),
+        relsXml: parts[fontRelsPart] ? strFromU8(parts[fontRelsPart]) : null,
+        files: fontFiles,
+      };
+    }
+  }
   const styleCache = new Map();
   const footnoteIds = new Map();
   const sectionLayouts = new Map();
@@ -322,6 +471,18 @@ export function readDocx(bytes, title) {
   }
   let scope = readScope(documentPart, relationships);
 
+  function mergeStyleTabs(baseTabs, nextTabs) {
+    if (!baseTabs && !nextTabs) return undefined;
+    const map = new Map();
+    for (const t of baseTabs || []) map.set(t.pos, t);
+    for (const t of nextTabs || []) {
+      if (t.val === 'clear') map.delete(t.pos);
+      else map.set(t.pos, t);
+    }
+    const list = [...map.values()].filter(t => t.val !== 'clear').sort((a, b) => a.pos - b.pos);
+    return list.length ? list : undefined;
+  }
+
   function inherited(id, seen = new Set()) {
     if (!id || seen.has(id) || !styles.has(id)) return { p: {}, r: {} };
     if (styleCache.has(id)) return styleCache.get(id);
@@ -329,10 +490,24 @@ export function readDocx(bytes, title) {
     const node = styles.get(id);
     const base = inherited(val(node, 'basedOn'), seen);
     const properties = child(node, 'pPr');
+    const curP = getParagraphStyle(properties);
+    const mergedBorders = (base.p.paragraphBorders || curP.paragraphBorders)
+      ? { ...base.p.paragraphBorders, ...curP.paragraphBorders }
+      : undefined;
+    const mergedTabs = mergeStyleTabs(base.p.wordTabs, curP.wordTabs);
+    const mergedP = { ...base.p, ...curP };
+    if (mergedBorders) mergedP.paragraphBorders = mergedBorders;
+    if (mergedTabs) mergedP.wordTabs = mergedTabs;
+    else delete mergedP.wordTabs;
+    const curNum = child(properties, 'numPr');
+    const curNumId = val(curNum, 'numId');
+    const curIlvl = val(curNum, 'ilvl');
+    const mergedNumId = curNumId ?? base.num?.numId ?? null;
+    const mergedIlvl = curIlvl ?? (curNumId != null ? '0' : base.num?.ilvl) ?? null;
     const style = {
-      p: { ...base.p, ...getParagraphStyle(properties) }, r: { ...base.r, ...getRunStyle(child(node, 'rPr'), theme) },
+      p: mergedP, r: { ...base.r, ...getRunStyle(child(node, 'rPr'), theme) },
       name: val(node, 'name'), outline: val(properties, 'outlineLvl') ?? base.outline,
-      num: child(properties, 'numPr') || base.num,
+      num: mergedNumId != null || mergedIlvl != null ? { numId: mergedNumId, ilvl: mergedIlvl } : null,
     };
     styleCache.set(id, style);
     return style;
@@ -478,7 +653,10 @@ export function readDocx(bytes, title) {
         /// 字符样式覆盖可继承的段落格式，直接字符属性保持最高优先级。
         const baseRun=managedEntries[charId]?.font?inheritedRunExtras({...pStyle,...charStyle.r}):
           {...pStyle,...(defaultHyperlink?{}:charStyle.r)};
-        const style = { ...baseRun, ...getRunStyle(properties, theme) };
+        const directRun = getRunStyle(properties, theme);
+        const style = { ...baseRun, ...directRun };
+        if (directRun.bold === false && (charId || baseRun.bold)) style.boldOff = true;
+        if (directRun.italic === false && (charId || baseRun.italic)) style.italicOff = true;
         const annotations = [...inheritedMarks, ...Array.from(scope.activeComments, id => ({ type: 'commentAnchor', attrs: { id } }))];
         const marks = [...runMarks(style), ...annotations];
         /// 已有的字符格式修订在合并时可恢复原字形，并保留真实作者和日期。
@@ -584,27 +762,68 @@ export function readDocx(bytes, title) {
     const marker=attr(defaultStyle,'styleId');
     const managed=managedEntries[styleId];
     const styledFont=Boolean(managed?.font||metadata.defaultTextFormat&&styleId===marker);
-    const {textAlign,wordDistributed,...format}=style.p;
-    const attrs = { spaceBefore: 0, spaceAfter: 0, ...defaultP, ...tableStyle?.p, ...format,
-      ...(!managed?.align&&textAlign?{textAlign,wordDistributed}:{}),...getParagraphStyle(properties) };
+    /// 文档默认字体与可修改的样式通过实时规则继承；默认 Normal 段落在表格内遵循 OOXML 优先级让位于表格条件样式。
+    const inheritedRun = styleId === marker
+      ? { ...defaultR, ...style.r, ...tableStyle?.r }
+      : { ...defaultR, ...tableStyle?.r, ...style.r };
+    const inheritedText=styledFont?inheritedRunExtras(inheritedRun):inheritedRun;
+    const directParaRun = getRunStyle(child(properties, 'rPr'), theme);
+    const run = { ...inheritedText, ...directParaRun };
+    const effectiveFontPt = parseFloat(run.fontSize) || 10.5;
+    /// 遵循 Microsoft Word (compatibilityMode=15) 规则：表格单元格未显式覆盖段距且表格样式未指定段距时，保留基础 Normal 段距与行距。
+    const {textAlign: styleAlign, wordDistributed: styleDist, ...format} = style.p;
+    const {textAlign: tblAlign, wordDistributed: tblDist, ...tblFormat} = tableStyle?.p || {};
+    const effectiveAlign = styleId === marker ? (tblAlign ?? styleAlign) : (styleAlign ?? tblAlign);
+    const effectiveDist = styleId === marker ? (tblDist ?? styleDist) : (styleDist ?? tblDist);
+    const directParaStyle = getParagraphStyle(properties, effectiveFontPt);
+    const mergedParaTabs = mergeStyleTabs(styleId === marker ? mergeStyleTabs(format.wordTabs, tblFormat.wordTabs) : mergeStyleTabs(tblFormat.wordTabs, format.wordTabs), directParaStyle.wordTabs);
+    const attrs = { spaceBefore: 0, spaceAfter: 0, ...defaultP, ...(styleId === marker ? { ...format, ...tblFormat } : { ...tblFormat, ...format }),
+      ...(!managed?.align && effectiveAlign ? { textAlign: effectiveAlign, wordDistributed: effectiveDist } : {}), ...directParaStyle };
+    if (tableStyle && styleId === marker && directParaStyle.spaceBefore == null && directParaStyle.spaceBeforeLines == null && tblFormat.spaceBefore == null && tblFormat.spaceBeforeLines == null) {
+      attrs.spaceBefore = 0;
+    }
+    if (mergedParaTabs) attrs.wordTabs = mergedParaTabs;
     if (revision) attrs.wordBlockRevision=revision;
     const explicitOutline = val(properties, 'outlineLvl') ?? style.outline;
     const heading = explicitOutline == null
       ? Number(styleId?.match(/^Heading([1-9])$/i)?.[1] || style.name?.match(/^(?:heading|标题)\s*([1-9])$/i)?.[1] || 0)
       : Number(explicitOutline) + 1;
+    const isHeadingNode = heading >= 1 && heading <= 6;
     if (heading >= 1 && heading <= 9) attrs.wordOutlineLevel = heading;
     if (['Title', 'Subtitle', 'Caption'].includes(styleId)) attrs.paragraphStyle = styleId.toLowerCase();
     if (styleId && styleId !== marker) attrs.wordStyleId = styleId;
-    /// 文档默认字体与可修改的样式通过实时规则继承，直接段落标记仍保留。
-    const inheritedRun={...defaultR,...tableStyle?.r,...style.r};
-    const inheritedText=styledFont?inheritedRunExtras(inheritedRun):inheritedRun;
-    const run = { ...inheritedText, ...getRunStyle(child(properties, 'rPr'), theme) };
     if (run.fontSize) attrs.wordParagraphFontSize = parseFloat(run.fontSize);
     if (run.fontFamily || run.eastAsiaFont) attrs.wordParagraphFonts = { latin:run.fontFamily, eastAsia:run.eastAsiaFont };
+    if (isHeadingNode && typeof run.bold === 'boolean') attrs.wordParagraphBold = run.bold;
+    if (isHeadingNode && run.color) attrs.wordParagraphColor = run.color;
+    /// 导入文档中标题样式未显式指定颜色时对应 OOXML auto 黑色，避免被新建文档默认蓝色覆盖。
+    if (isHeadingNode && !inheritedRun.color && !run.color && !styledFont) attrs.wordAutoColor = true;
     const entries = [];
     const num = child(properties, 'numPr');
-    const id = val(num, 'numId') ?? val(style.num, 'numId');
-    const list = id && id !== '0' ? scope.numbering(id, val(num, 'ilvl') ?? val(style.num, 'ilvl')) : null;
+    const directNumId = val(num, 'numId');
+    const id = directNumId ?? style.num?.numId;
+    const list = id && id !== '0' ? scope.numbering(id, val(num, 'ilvl') ?? (directNumId != null ? '0' : style.num?.ilvl)) : null;
+    if (isHeadingNode && list) {
+      if (list.levelIndent) {
+        if (format.indentLeft == null && directParaStyle.indentLeft == null && list.levelIndent.indentLeft != null) {
+          attrs.indentLeft = list.levelIndent.indentLeft;
+        }
+        if (format.firstLine == null && directParaStyle.firstLine == null && list.levelIndent.firstLine != null) {
+          attrs.firstLine = list.levelIndent.firstLine;
+        }
+      }
+      const suffixChar = list.suff === 'nothing' ? '' : ' ';
+      const displayPrefix = `${list.formattedLabel || ''}${suffixChar}`;
+      const hangPt = list.suff === 'tab' && Number(attrs.firstLine) < 0 ? Math.abs(Number(attrs.firstLine)) : 0;
+      attrs.wordHeadingNumber = {
+        text: displayPrefix,
+        label: list.formattedLabel || '',
+        suff: list.suff || 'tab',
+        hangPt,
+        fromStyle: directNumId == null,
+        wordNumbering: list.wordNumbering,
+      };
+    }
     const directory = Boolean(scope.toc) || fieldName(all(node,'instrText').map(part=>part.textContent).join('')) === 'TOC';
     const tokens = readInline(node, inheritedText, [], directory);
     const toc = collectTocResult(tokens, scope);
@@ -613,13 +832,28 @@ export function readDocx(bytes, title) {
       if (!revision||!item.marks?.some(mark=>mark.type==='revision'&&mark.attrs.id===revision.id)) return item;
       return {...item,marks:item.marks.filter(mark=>mark.type!=='revision'||mark.attrs.id!==revision.id)};
     });
-    const tabStops=child(properties,'tabs');
-    const storyStops=scope.story?children(tabStops,'tab'):[];
-    const simpleStoryTab=storyStops.length===1 && ['right','end'].includes(attr(storyStops[0])) &&
-      normalized.filter(item=>item.type==='text' && item.text==='\t').length===1 &&
-      !normalized.some(item=>item.type==='hardBreak');
-    const inline = toc?.cached || simpleStoryTab ? markTocTabs(normalized,tabStops) : normalized;
-    if (simpleStoryTab) attrs.wordRightTabStop = inline.find(item=>item.type==='wordTocTab')?.attrs.position ?? null;
+    const effectiveTabs = attrs.wordTabs || [];
+    const tabCount = normalized.filter(item => item.type === 'text' && item.text === '\t').length;
+    const hasHardBreak = normalized.some(item => item.type === 'hardBreak');
+    const storyRightStop = scope.story ? [...effectiveTabs].reverse().find(t => ['right', 'end'].includes(t.val)) : null;
+    const storyTab = Boolean(scope.story && storyRightStop && tabCount >= 1 && tabCount <= 2 && !hasHardBreak);
+    const decimalTab = Boolean(!scope.story && !toc?.cached && tabCount >= 1 && effectiveTabs.some(t => t.val === 'decimal'));
+    const hangingTab = Boolean(!scope.story && !toc?.cached && !decimalTab && !list && tabCount === 1 && Number(attrs.indentLeft) > 0 && Number(attrs.firstLine) < 0);
+    let inline = normalized;
+    if (toc?.cached || storyTab || decimalTab) {
+      inline = markTocTabs(normalized, effectiveTabs.length ? effectiveTabs : child(properties, 'tabs'));
+    } else if (hangingTab) {
+      const tabIdx = normalized.findIndex(item => item.type === 'text' && item.text === '\t');
+      const preText = normalized.slice(0, tabIdx).map(item => item.type === 'text' ? item.text : '').join('');
+      if (tabIdx > 0 && preText.length <= 28) {
+        inline = normalized.map((item, idx) => idx === tabIdx ? {
+          type: 'wordTocTab',
+          attrs: { leader: 'none', align: 'hanging', hangPt: Math.abs(Number(attrs.firstLine)), preChars: preText.length },
+          marks: item.marks?.filter(mark => mark.type === 'link') || [],
+        } : item);
+      }
+    }
+    if (storyTab) attrs.wordRightTabStop = storyRightStop.pos / 20;
     if (toc?.generated) {
       /// 本地文档保留前导符和显示格式，其他文件从原生域开关还原。
       const saved=scope.part===documentPart?metadata.generatedDirectories?.[generatedDirectoryIndex++]:null;
@@ -628,7 +862,7 @@ export function readDocx(bytes, title) {
     if (toc?.cached && inline.some(node => inlineText(node).trim() || node.type === 'wordTocTab')) {
       attrs.wordToc = toc.attrs;
       attrs.wordToc.level = Number(styleId?.match(/^TOC([1-9])$/i)?.[1] || style.name?.match(/^toc\s*([1-9])$/i)?.[1] || 1);
-      attrs.wordToc.tabStop = inline.find(item=>item.type==='wordTocTab')?.attrs.position ?? null;
+      attrs.wordToc.tabStop = inline.findLast(item=>item.type==='wordTocTab')?.attrs.position ?? null;
       attrs.wordToc.fontSize = inline.reduce((size,item) => {
         const point = parseFloat(item.marks?.find(mark=>mark.type==='textStyle')?.attrs.fontSize);
         return Number.isFinite(point) ? Math.max(size,point) : size;
@@ -638,7 +872,8 @@ export function readDocx(bytes, title) {
     let content = [];
     const emit = () => {
       const type = heading >= 1 && heading <= 6 ? 'heading' : 'paragraph';
-      entries.push({ block: { type, attrs: type === 'heading' ? { ...attrs, level: heading } : attrs, ...(content.length ? { content } : {}) }, list });
+      const entryList = type === 'heading' ? null : list;
+      entries.push({ block: { type, attrs: type === 'heading' ? { ...attrs, level: heading } : attrs, ...(content.length ? { content } : {}) }, list: entryList });
       content = [];
     };
     for (const item of inline) {
@@ -671,31 +906,110 @@ export function readDocx(bytes, title) {
     return entries;
   }
 
+  const tableConditionCache = new Map();
+  function tableStyleConditions(styleId) {
+    if (!styleId || !styles.has(styleId)) return null;
+    if (tableConditionCache.has(styleId)) return tableConditionCache.get(styleId);
+    const chain = [];
+    for (let id = styleId; id && styles.has(id) && !chain.includes(id); id = val(styles.get(id), 'basedOn')) chain.push(id);
+    const conds = new Map();
+    for (const id of chain.reverse()) {
+      const sNode = styles.get(id);
+      for (const c of children(sNode, 'tblStylePr')) {
+        const type = attr(c, 'type');
+        if (!type) continue;
+        const prev = conds.get(type) || { p: {}, r: {} };
+        conds.set(type, {
+          p: { ...prev.p, ...getParagraphStyle(child(c, 'pPr')) },
+          r: { ...prev.r, ...getRunStyle(child(c, 'rPr'), theme) },
+        });
+      }
+    }
+    tableConditionCache.set(styleId, conds);
+    return conds;
+  }
+
+  function resolveTableCellStyle(baseCellStyle, tableAttrs, trPr, tcPr, rowIdx, rowCount, colIdx, colEnd, totalCols) {
+    const conds = tableStyleConditions(tableAttrs.wordTableStyleId);
+    if (!conds || !conds.size) return baseCellStyle;
+    const rowCnf = val(trPr, 'cnfStyle') || '';
+    const cellCnf = val(tcPr, 'cnfStyle') || '';
+    const hasCnf = /^[01]{12}$/.test(rowCnf) || /^[01]{12}$/.test(cellCnf);
+    const bit = i => (rowCnf[i] === '1') || (cellCnf[i] === '1');
+    const flags = tableLookFlags(tableAttrs.wordTableLook);
+    const isFirstRow = hasCnf ? bit(0) : (flags.firstRow && rowIdx === 0);
+    const isLastRow = hasCnf ? bit(1) : (flags.lastRow && rowIdx === rowCount - 1 && rowCount > 1);
+    const fullRowSpan = colIdx === 0 && colEnd >= totalCols && totalCols > 1;
+    const isFirstCol = hasCnf ? bit(2) : (flags.firstColumn && colIdx === 0 && !(isFirstRow && fullRowSpan));
+    const isLastCol = hasCnf ? bit(3) : (flags.lastColumn && colEnd >= totalCols && totalCols > 1 && !(isFirstRow && fullRowSpan));
+    const bodyRowIdx = flags.firstRow ? rowIdx - 1 : rowIdx;
+    const isBand1H = hasCnf ? bit(6) : (flags.bandH && !isFirstRow && !isLastRow && bodyRowIdx >= 0 && bodyRowIdx % 2 === 0);
+    const isBand2H = hasCnf ? bit(7) : (flags.bandH && !isFirstRow && !isLastRow && bodyRowIdx >= 0 && bodyRowIdx % 2 === 1);
+    const bodyColIdx = flags.firstColumn ? colIdx - 1 : colIdx;
+    const isBand1V = hasCnf ? bit(4) : (flags.bandV && !isFirstCol && !isLastCol && bodyColIdx >= 0 && bodyColIdx % 2 === 0);
+    const isBand2V = hasCnf ? bit(5) : (flags.bandV && !isFirstCol && !isLastCol && bodyColIdx >= 0 && bodyColIdx % 2 === 1);
+    const isNE = hasCnf ? bit(8) : (isFirstRow && isLastCol);
+    const isNW = hasCnf ? bit(9) : (isFirstRow && isFirstCol && !fullRowSpan);
+    const isSE = hasCnf ? bit(10) : (isLastRow && isLastCol);
+    const isSW = hasCnf ? bit(11) : (isLastRow && isFirstCol);
+    const activeOrder = [
+      isBand1V && 'band1Vert', isBand2V && 'band2Vert',
+      isBand1H && 'band1Horz', isBand2H && 'band2Horz',
+      isFirstCol && 'firstCol', isLastCol && 'lastCol',
+      isLastRow && 'lastRow', isFirstRow && 'firstRow',
+      isSE && 'seCell', isSW && 'swCell', isNE && 'neCell', isNW && 'nwCell',
+    ].filter(Boolean);
+    if (!activeOrder.length) return baseCellStyle;
+    let p = { ...baseCellStyle?.p };
+    let r = { ...baseCellStyle?.r };
+    for (const key of activeOrder) {
+      const region = conds.get(key);
+      if (!region) continue;
+      p = { ...p, ...region.p };
+      r = { ...r, ...region.r };
+    }
+    return { ...baseCellStyle, p, r };
+  }
+
   function readTable(node) {
     const table = readTableAttrs(node, styles);
-    const revision=readBlockRevision(child(children(node,'tr')[0],'trPr'));
-    if (revision) table.wordBlockRevision=revision;
+    const trNodes = children(node, 'tr');
+    const revision = readBlockRevision(child(trNodes[0], 'trPr'));
+    if (revision) table.wordBlockRevision = revision;
     const cellStyle = inherited(table.wordTableStyleId);
     const widths = children(child(node, 'tblGrid'), 'gridCol').map(column => Number(attr(column, 'w')) / 15);
+    const totalCols = widths.length || Math.max(1, ...trNodes.map(r => children(r, 'tc').reduce((s, c) => s + Math.max(1, Number(val(child(c, 'tcPr'), 'gridSpan')) || 1), 0)));
     let merging = new Map();
-    const rows = children(node, 'tr').map(row => {
+    const rows = trNodes.map((row, rowIdx) => {
       let index = 0;
-      const attrs = readRowAttrs(child(row, 'trPr'));
+      const trPr = child(row, 'trPr');
+      const attrs = readRowAttrs(trPr);
+      const gridBefore = Math.max(0, Math.trunc(Number(val(trPr, 'gridBefore')) || 0));
+      const gridAfter = Math.max(0, Math.trunc(Number(val(trPr, 'gridAfter')) || 0));
+      const rowCells = children(row, 'tc');
       const cells = [];
       const continued = new Map();
-      for (const cell of children(row, 'tc')) {
+      for (const [ci, cell] of rowCells.entries()) {
         const properties = child(cell, 'tcPr');
-        const colspan = Math.max(1, Math.min(64, Number(val(properties, 'gridSpan')) || 1));
+        let colspan = Math.max(1, Math.min(64, Number(val(properties, 'gridSpan')) || 1));
+        if (ci === 0 && gridBefore > 0) colspan += gridBefore;
+        if (ci === rowCells.length - 1 && gridAfter > 0 && index + colspan + gridAfter <= totalCols) colspan += gridAfter;
         const merge = child(properties, 'vMerge');
         const previous = merging.get(index);
         if (merge && attr(merge) !== 'restart' && previous && previous.attrs.colspan === colspan) {
           previous.attrs.rowspan++;
           continued.set(index, previous);
         } else {
-          const colwidth = widths.slice(index, index + colspan);
-          const content = readBlocks(cell, cellStyle);
+          const gridSlice = widths.slice(index, index + colspan);
+          const explicitTcW = child(properties, 'tcW');
+          const explicitDxa = attr(explicitTcW, 'type') === 'dxa' ? float(attr(explicitTcW, 'w')) : null;
+          const colwidth = gridSlice.length === colspan && gridSlice.every(width => width > 0)
+            ? gridSlice
+            : (colspan === 1 && explicitDxa > 0 ? [explicitDxa / 15] : null);
+          const condCellStyle = resolveTableCellStyle(cellStyle, table, trPr, properties, rowIdx, trNodes.length, index, index + colspan, totalCols);
+          const content = readBlocks(cell, condCellStyle);
           const value = { type: attrs.repeatHeader ? 'tableHeader' : 'tableCell', attrs: {
-            ...readCellAttrs(properties), colspan, rowspan: 1, colwidth: colwidth.length === colspan && colwidth.every(width => width > 0) ? colwidth : null,
+            ...readCellAttrs(properties), colspan, rowspan: 1, colwidth,
           }, content: content.length ? content : [paragraph()] };
           if (merge) continued.set(index, value);
           cells.push(value);
@@ -772,7 +1086,7 @@ export function readDocx(bytes, title) {
   /// 恢复文档设计面板设置和原有主题，供再次编辑和保存。
   /// 本机编辑器从文档属性恢复绘图参考线配置。
   const { wordStyleSet, themeColors, themeFonts, themeEffects, paragraphSpacing, customSpacing, wordThemeColors, wordThemeFonts, drawingGrid, defaultTextFormat,gridDefaultSpacing }=metadata;
-  const customTheme=(!metadata.theme||metadata.theme==='custom')?wordCustomTheme(themeRoot):null;
+  const customTheme=(!metadata.theme||metadata.theme==='custom')?wordCustomTheme(themeRoot,{imported:!metadata.customThemeApplied}):null;
   const styleManagement=metadata.styleManagement||pageSettings.styleProtection?
     wordStyleManagement({...metadata.styleManagement,protection:pageSettings.styleProtection||metadata.styleManagement?.protection}):undefined;
   const layout=normalizeLayout({ ...sections.at(-1), watermark:metadata.watermark, theme:metadata.theme||(customTheme?'custom':'office'), wordStyleSet,
@@ -794,7 +1108,7 @@ export function readDocx(bytes, title) {
   }
   const references=wordReferenceChanges(metadata.wordReferenceChanges);
   if (references.length) document.content.attrs={wordReferenceChanges:references};
-  return {...document,...vba,own,nativeStyles,nativeTheme,warnings:[...warnings]};
+  return {...document,...vba,own,nativeStyles,nativeTheme,...(nativeFonts?{nativeFonts}:{}),warnings:[...warnings]};
 }
 
 export function writeDocx(document, content = document.content, format = document.format === 'docm' ? 'docm' : 'docx') {
@@ -830,17 +1144,19 @@ export function writeDocx(document, content = document.content, format = documen
   if (content.content?.some(node=>node.type==='tableOfContents')) {
     collectBookmarks(content);
     let page=1;
-    for (const node of content.content) {
+    for (const [blockIdx, node] of content.content.entries()) {
       if (node.type==='pageBreak'&&!['column','continuousSection'].includes(node.attrs?.kind)) { page++; continue; }
       const level=node.attrs?.wordOutlineLevel||(node.type==='heading'?node.attrs?.level:null);
       const title=(node.content||[]).map(inlineText).join('').trim();
       if (!level||!title) continue;
+      const measuredPage = Number(document.headingPages?.[blockIdx]);
+      const effectivePage = Number.isInteger(measuredPage) && measuredPage >= 1 ? measuredPage : page;
       let index=directoryHeadings.length+1;
       let name;
       do { name='_TocElectron'+index++; } while (directoryNames.has(name));
       directoryNames.add(name);
       directoryBookmarks.set(node,name);
-      directoryHeadings.push({level,title,page,name});
+      directoryHeadings.push({level,title,page:effectivePage,name});
     }
   }
   const comparisonRevisions={};
@@ -1035,8 +1351,11 @@ export function writeDocx(document, content = document.content, format = documen
     /// Word 以字符样式作为底层定义，同时接收当前文字的直接格式。
     /// 已删除的字符样式回到继承格式，文字及独立字符属性继续保存。
     const runId=layout.styleManagement?.entries?.[style.wordRunStyleId]?.removed?null:style.wordRunStyleId;
-    const properties = w('rStyle',runId) + font + (marks.has('bold') ? '<w:b/>' : '') + (marks.has('italic') ? '<w:i/>' : '') + (marks.has('strike') ? '<w:strike/>' : '') +
-      w('color', color(style.color)) + w('spacing', float(style.letterSpacing) == null ? null : pts(style.letterSpacing)) +
+    const boldXml = marks.has('bold') ? '<w:b/>' : (style.boldOff ? '<w:b w:val="0"/>' : '');
+    const italicXml = marks.has('italic') ? '<w:i/>' : (style.italicOff ? '<w:i w:val="0"/>' : '');
+    const posXml = float(style.textPosition) != null && style.textPosition !== 0 ? w('position', Math.round(style.textPosition * 2)) : '';
+    const properties = w('rStyle',runId) + font + boldXml + italicXml + (marks.has('strike') ? '<w:strike/>' : '') +
+      w('color', color(style.color)) + w('spacing', float(style.letterSpacing) == null ? null : pts(style.letterSpacing)) + posXml +
       w('w',float(style.textScale)>=1 && float(style.textScale)<=600 ? Math.round(style.textScale) : null) +
       (Number.isFinite(size) && size > 0 ? w('sz', Math.round(size * 2)) + w('szCs', Math.round(size * 2)) : '') + w('highlight', highName) +
       underlineXml + (!highName && shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${shade}"/>` : '') +
@@ -1094,10 +1413,25 @@ export function writeDocx(document, content = document.content, format = documen
     return output;
   }
 
+  const nativeStyleIdsByName = new Map();
+  if (document.nativeStyles) {
+    try {
+      const parsedStyles = new DOMParser().parseFromString(document.nativeStyles, 'application/xml');
+      for (const s of children(parsedStyles.documentElement, 'style')) {
+        const sId = attr(s, 'styleId');
+        const sName = (val(s, 'name') || '').trim().toLowerCase();
+        if (sId && sName && !nativeStyleIdsByName.has(sName)) nativeStyleIdsByName.set(sName, sId);
+      }
+    } catch { /* 使用标准内置样式标识回退。 */ }
+  }
+
   function p(node, number, section = '') {
     const a = node.attrs || {};
     const revision=wordBlockRevision(a.wordBlockRevision);
-    const generatedStyle = node.type === 'heading' ? `Heading${a.level || 1}` : ({ title: 'Title', subtitle: 'Subtitle', caption: 'Caption', quote: 'Quote' })[a.paragraphStyle];
+    const stdParagraphName = ({ title: 'Title', subtitle: 'Subtitle', caption: 'Caption', quote: 'Quote' })[a.paragraphStyle];
+    const generatedStyle = node.type === 'heading'
+      ? (nativeStyleIdsByName.get(`heading ${a.level || 1}`) || `Heading${a.level || 1}`)
+      : (stdParagraphName ? (nativeStyleIdsByName.get(stdParagraphName.toLowerCase()) || stdParagraphName) : undefined);
     /// 已删除的段落样式不再写入引用，段落结构和直接格式继续保存。
     const style = layout.styleManagement?.entries?.[a.wordStyleId]?.removed?generatedStyle:a.wordStyleId || generatedStyle;
     const line = a.lineSpacingPoints > 0 && ['exact','atLeast'].includes(a.lineSpacingRule)
@@ -1109,24 +1443,43 @@ export function writeDocx(document, content = document.content, format = documen
       const lines=a['space'+side+'Lines'],points=a['space'+side];
       return lines!=null?` w:${key}Lines="${Math.round(lines*100)}"`:points==null?'':` w:${key}="${pts(points)}"`;
     }).join('')+line;
-    const indent = [a.indentLeft == null ? '' : ` w:left="${pts(a.indentLeft)}"`, a.indentRight == null ? '' : ` w:right="${pts(a.indentRight)}"`, a.firstLine == null ? '' : ` w:${a.firstLine < 0 ? 'hanging' : 'firstLine'}="${Math.abs(pts(a.firstLine))}"`].join('');
-    const numberXml = number ? `<w:numPr>${w('ilvl', number.level)}${w('numId', number.id)}</w:numPr>` : '';
+    const firstLineXml = a.firstLine == null
+      ? ''
+      : (number && a.firstLine === 0)
+        ? ' w:firstLineChars="0"'
+        : ` w:${a.firstLine < 0 ? 'hanging' : 'firstLine'}="${Math.abs(pts(a.firstLine))}"`;
+    const indent = [a.indentLeft == null ? '' : ` w:left="${pts(a.indentLeft)}"`, a.indentRight == null ? '' : ` w:right="${pts(a.indentRight)}"`, firstLineXml].join('');
+    const resolvedNumber = number || (a.wordHeadingNumber?.wordNumbering
+      ? numbering.register(
+          { type: 'orderedList', attrs: { wordNumbering: a.wordHeadingNumber.wordNumbering, start: a.wordHeadingNumber.wordNumbering.firstVisible ?? 1 } },
+          a.wordHeadingNumber.wordNumbering.level ?? 0,
+        )
+      : null);
+    const numberXml = resolvedNumber ? `<w:numPr>${w('ilvl', resolvedNumber.level)}${w('numId', resolvedNumber.id)}</w:numPr>` : '';
     const shading = color(a.shade);
-    const keep = ['keepNext', 'keepLines', 'pageBreakBefore', 'widowControl'].map(name => a[name] == null ? '' : w(name, a[name] ? 1 : 0)).join('');
+    const keep = ['keepNext', 'keepLines', 'pageBreakBefore', 'widowControl', 'contextualSpacing'].map(name => a[name] == null ? '' : w(name, a[name] ? 1 : 0)).join('');
     const tab = node.content?.find(item => item.type === 'wordTocTab')?.attrs;
     /// 默认目录制表位置使用实际纸张正文宽度，手动目录也保留右对齐页码。
     const margins=effectiveMargins(layout);
     const bodyWidth=Math.max(10,dimensions(layout)[0]-margins.left-margins.right)*72/25.4;
     const tabPosition = float(tab?.position)??(tab&&/^TOC[1-9]$/.test(a.wordStyleId||'')?bodyWidth:null);
     const leader = ['dot','hyphen','underscore','heavy','middleDot'].includes(tab?.leader) ? tab.leader : 'none';
-    const tabs = tabPosition == null ? '' : `<w:tabs><w:tab w:val="right" w:leader="${leader}" w:pos="${pts(tabPosition)}"/></w:tabs>`;
+    const tabs = Array.isArray(a.wordTabs) && a.wordTabs.length
+      ? `<w:tabs>${a.wordTabs.map(t => `<w:tab w:val="${esc(t.val || 'left')}"${t.leader && t.leader !== 'none' ? ` w:leader="${esc(t.leader)}"` : ''} w:pos="${Math.round(t.pos)}"/>`).join('')}</w:tabs>`
+      : (tabPosition == null ? '' : `<w:tabs><w:tab w:val="right" w:leader="${leader}" w:pos="${pts(tabPosition)}"/></w:tabs>`);
+    const dropCapXml = a.wordDropCap && ['drop', 'margin'].includes(a.wordDropCap.mode)
+      ? `<w:framePr w:dropCap="${a.wordDropCap.mode}" w:lines="${Math.max(1, Math.min(10, Math.round(Number(a.wordDropCap.lines) || 3)))}" w:wrap="around"${a.wordDropCap.hSpace > 0 ? ` w:hSpace="${pts(a.wordDropCap.hSpace)}"` : ''}/>`
+      : '';
     const outline = a.wordOutlineLevel >= 1 && a.wordOutlineLevel <= 9 ? w('outlineLvl',a.wordOutlineLevel-1) : '';
     const markerFonts = a.wordParagraphFonts;
     const western = markerFonts?.latin;
     const eastern = markerFonts?.eastAsia;
     const markerFamily = western || eastern ? `<w:rFonts${western?` w:ascii="${esc(western)}" w:hAnsi="${esc(western)}"`:''}${eastern?` w:eastAsia="${esc(eastern)}"`:''}/>` : '';
-    const marker = el('rPr',markerFamily + (a.wordParagraphFontSize > 0 ? w('sz', Math.round(a.wordParagraphFontSize*2)) : '')+revisionXml(revision,null,true));
-    const properties = w('pStyle', style) + keep + numberXml + (a.suppressLineNumbers==null?'':w('suppressLineNumbers',a.suppressLineNumbers?1:0)) +
+    const markerBold = typeof a.wordParagraphBold === 'boolean' ? (a.wordParagraphBold ? '<w:b/><w:bCs/>' : '<w:b w:val="0"/><w:bCs w:val="0"/>') : '';
+    const markerColor = color(a.wordParagraphColor) ? w('color', color(a.wordParagraphColor)) : '';
+    const markerSize = a.wordParagraphFontSize > 0 ? w('sz', Math.round(a.wordParagraphFontSize*2)) + w('szCs', Math.round(a.wordParagraphFontSize*2)) : '';
+    const marker = el('rPr',markerFamily + markerBold + markerColor + markerSize + revisionXml(revision,null,true));
+    const properties = w('pStyle', style) + keep + dropCapXml + numberXml + (a.suppressLineNumbers==null?'':w('suppressLineNumbers',a.suppressLineNumbers?1:0)) +
       writeParagraphBorders(a.paragraphBorders) +
       (shading ? `<w:shd w:val="clear" w:fill="${shading}"/>` : '') + (a.direction === 'rtl' ? '<w:bidi/>' : '') +
       tabs + (spacing ? `<w:spacing${spacing}/>` : '') + (indent ? `<w:ind${indent}/>` : '') + w('jc', a.wordDistributed ? 'distribute' : a.textAlign === 'justify' ? 'both' : a.textAlign) + outline + marker + section;
@@ -1167,7 +1520,8 @@ export function writeDocx(document, content = document.content, format = documen
         const width = widths.slice(col, col + span).reduce((sum, value) => sum + value, 0);
         if (rowspan > 1) continuation.set(col, { span, left: rowspan - 1, attrs: cell.attrs, width });
         const tc = writeCellAttrs(cell.attrs, span, width, rowspan > 1 ? 'restart' : null);
-        const tail = cell.content?.at(-1)?.type === 'paragraph' ? '' : '<w:p/>';
+        const lastCellBlock = cell.content?.at(-1)?.type;
+        const tail = !lastCellBlock || lastCellBlock === 'table' || lastCellBlock === 'tableOfContents' ? '<w:p/>' : '';
         cellXml.push(`<w:tc>${tc}${blocks(cell.content || [])}${tail}</w:tc>`);
         col += span;
       }
@@ -1193,6 +1547,12 @@ export function writeDocx(document, content = document.content, format = documen
       switch (node.type) {
         case 'paragraph': case 'heading': {
           const following = nodes[index + 1];
+          const isTrailingAfterTable = depth === 0 && scope === mainScope && index === nodes.length - 1
+            && node.type === 'paragraph' && !(node.content?.length) && index > 0 && nodes[index - 1]?.type === 'table'
+            && !node.attrs?.pageBreakBefore && !node.attrs?.paragraphBorders && !node.attrs?.shade;
+          if (isTrailingAfterTable && !isSection(following)) {
+            return '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:pPr></w:p>';
+          }
           if (!isSection(following)) return p(node);
           attachedSection = following;
           return p(node, null, encodeSection(following));
@@ -1207,26 +1567,34 @@ export function writeDocx(document, content = document.content, format = documen
           return `<w:p>${el('pPr',el('rPr',revisionXml(node.attrs?.wordBlockRevision,null,true)))}<w:r><w:br w:type="${node.attrs?.kind === 'column' ? 'column' : 'page'}"/></w:r></w:p>`;
         }
         case 'tableOfContents': {
-          /// 同时写入完整的缓存目录结果和原生目录域，Word 打开后即可阅读和更新。
+          /// 同时写入完整的书籍式缓存目录结果和原生目录域，Word 打开后即原样显示书籍目录且支持 F9 更新域。
           const settings=wordDirectorySettings(node.attrs?.settings);
-          const start=tocFieldStart(wordDirectoryInstruction(settings)).replace('w:fldCharType="begin"','w:fldCharType="begin" w:dirty="true"');
+          const visibleItems = directoryHeadings.filter(item=>item.level<=settings.levels);
+          const rawStart = tocFieldStart(wordDirectoryInstruction(settings));
+          const start = visibleItems.length ? rawStart : rawStart.replace('w:fldCharType="begin"','w:fldCharType="begin" w:dirty="true"');
           if (scope!==mainScope) return `<w:p>${start}${runs(settings.title)}${tocFieldEnd}</w:p>`;
           const index=generatedDirectories.push(settings)-1;
           const margins=effectiveMargins(layout);
           const width=twips(Math.max(10,dimensions(layout)[0]-margins.left-margins.right));
           const stop=settings.rightAligned?`<w:tabs><w:tab w:val="right" w:pos="${width}" w:leader="${settings.leader}"/></w:tabs>`:'';
-          const rows=directoryHeadings.filter(item=>item.level<=settings.levels).map(item=>{
-            const title=runs(item.title);
+          const rows=visibleItems.map((item, rowIdx)=>{
+            const isTop = item.level === 1;
+            const tocRunPr = (isTop ? '<w:b/><w:bCs/><w:color w:val="111827"/><w:sz w:val="23"/><w:szCs w:val="23"/>' : '<w:b w:val="0"/><w:bCs w:val="0"/><w:color w:val="1F2937"/><w:sz w:val="21"/><w:szCs w:val="21"/>') + '<w:u w:val="none"/>';
+            const title=runs(item.title, tocRunPr);
             const link=settings.hyperlinks?`<w:hyperlink w:anchor="${item.name}" w:history="1">${title}</w:hyperlink>`:title;
-            const page=settings.pageNumbers?(settings.rightAligned?'<w:r><w:tab/></w:r>':runs(' '))+runs(String(item.page)):'';
-            return `<w:p><w:pPr>${w('pStyle','TOC'+item.level)}${stop}</w:pPr>${link}${page}</w:p>`;
+            const tabRun = settings.rightAligned ? `<w:r><w:rPr>${tocRunPr}</w:rPr><w:tab/></w:r>` : runs(' ', tocRunPr);
+            const page=settings.pageNumbers ? tabRun + runs(String(item.page), tocRunPr) : '';
+            const isLast = rowIdx === visibleItems.length - 1;
+            const bottomRule = isLast ? '<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="10" w:color="D1D5DB"/></w:pBdr>' : '';
+            return `<w:p><w:pPr>${w('pStyle','TOC'+item.level)}${bottomRule}${stop}</w:pPr>${link}${page}</w:p>`;
           });
           if (rows.length) {
             rows[0]=rows[0].replace('</w:pPr>','</w:pPr>'+start);
             rows[rows.length-1]=rows.at(-1).replace('</w:p>',tocFieldEnd+'</w:p>');
           } else rows.push(`<w:p>${start}${tocFieldEnd}</w:p>`);
+          const headingRunPr = '<w:b/><w:bCs/><w:color w:val="111827"/><w:spacing w:val="120"/><w:sz w:val="32"/><w:szCs w:val="32"/>';
           return `<w:sdt><w:sdtPr>${w('tag','WordElectronDirectory'+index)}<w:docPartObj>${w('docPartGallery','Table of Contents')}<w:docPartUnique/></w:docPartObj></w:sdtPr>`+
-            `<w:sdtContent><w:p><w:pPr>${w('pStyle','TOCHeading')}</w:pPr>${runs(settings.title)}</w:p>${rows.join('')}</w:sdtContent></w:sdt>`;
+            `<w:sdtContent><w:p><w:pPr>${w('pStyle','TOCHeading')}</w:pPr>${runs(settings.title, headingRunPr)}</w:p>${rows.join('')}</w:sdtContent></w:sdt>`;
         }
         case 'table': return table(node);
         case 'bulletList': case 'orderedList': {
@@ -1328,6 +1696,17 @@ export function writeDocx(document, content = document.content, format = documen
     xml('customXml/itemProps1.xml',`<ds:datastoreItem ds:itemID="{${identity}}" xmlns:ds="${store}"><ds:schemaRefs><ds:schemaRef ds:uri="${bibliographyNamespace}"/></ds:schemaRefs></ds:datastoreItem>`,
       'application/vnd.openxmlformats-officedocument.customXmlProperties+xml');
   }
+  if (document.nativeFonts?.xml && document.nativeFonts?.files) {
+    addRel('fontTable', 'fontTable.xml');
+    parts['word/fontTable.xml'] = strToU8(document.nativeFonts.xml);
+    types.push(`<Override PartName="/word/fontTable.xml" ContentType="${CT}fontTable+xml"/>`);
+    if (document.nativeFonts.relsXml) parts['word/_rels/fontTable.xml.rels'] = strToU8(document.nativeFonts.relsXml);
+    for (const [fontPath, encoded] of Object.entries(document.nativeFonts.files)) {
+      if (typeof encoded === 'string' && /^word\/fonts\//i.test(fontPath)) {
+        parts[fontPath] = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
+      }
+    }
+  }
   outputRelationships('word/document.xml', mainScope);
   /// 标注生成文档的产品名称，重新打开时可识别本应用保存的文档。
   xml('docProps/app.xml', `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>${esc(productName)}</Application></Properties>`, 'application/vnd.openxmlformats-officedocument.extended-properties+xml');
@@ -1335,7 +1714,7 @@ export function writeDocx(document, content = document.content, format = documen
   xml('docProps/core.xml', `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${esc(document.title)}</dc:title>${removePersonalInfo?'':'<dc:creator>作者</dc:creator>'}</cp:coreProperties>`, 'application/vnd.openxmlformats-package.core-properties+xml');
   /// 将设计图库的选中项与已有布局数据写入同一个自定义属性。
   const { themeColors,themeFonts,themeEffects,wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts }=layout;
-  const extra = esc(JSON.stringify({ watermark:layout.watermark, theme:layout.theme, themeColors,themeFonts,themeEffects,
+  const extra = esc(JSON.stringify({ watermark:layout.watermark, theme:layout.theme, customThemeApplied:hasActiveCustomTheme(layout)||undefined, themeColors,themeFonts,themeEffects,
     wordStyleSet,paragraphSpacing,customSpacing,wordThemeColors,wordThemeFonts,drawingGrid:layout.drawingGrid,defaultTextFormat:layout.defaultTextFormat,
     gridDefaultSpacing:layout.gridDefaultSpacing,styleManagement:layout.styleManagement,generatedDirectories,
     noteColumns:layout.noteSettings?.footnote?.columns,citationPlaceholders:document.sources?.filter(source=>source.placeholder).map(source=>source.tag),
@@ -1354,7 +1733,10 @@ export function writeDocx(document, content = document.content, format = documen
     }:{}),resolved:document.notes.filter(note=>note.resolved&&commentIds.has(note.id)).map(note=>`comment-${commentIds.get(note.id)}`) }));
   xml('docProps/custom.xml', `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="WordElectronLayout"><vt:lpwstr>${extra}</vt:lpwstr></property></Properties>`, 'application/vnd.openxmlformats-officedocument.custom-properties+xml');
   xml('_rels/.rels', `<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="${PKG}/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="${R}/extended-properties" Target="docProps/app.xml"/><Relationship Id="rId4" Type="${R}/custom-properties" Target="docProps/custom.xml"/></Relationships>`);
-  const defaults = Object.entries({ rels: 'application/vnd.openxmlformats-package.relationships+xml', xml: 'application/xml', ...imageTypes }).map(([extension, type]) => `<Default Extension="${extension}" ContentType="${type}"/>`).join('');
+  const fontContentTypes = document.nativeFonts?.files
+    ? { odttf: 'application/vnd.openxmlformats-officedocument.obfuscatedFont', ttf: 'application/x-font-ttf', otf: 'application/vnd.ms-opentype' }
+    : {};
+  const defaults = Object.entries({ rels: 'application/vnd.openxmlformats-package.relationships+xml', xml: 'application/xml', ...imageTypes, ...fontContentTypes }).map(([extension, type]) => `<Default Extension="${extension}" ContentType="${type}"/>`).join('');
   xml('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${defaults}${types.join('')}</Types>`);
   return zipSync(parts, { level: 3 });
 }
@@ -1374,17 +1756,20 @@ export function writeDocx(document, content = document.content, format = documen
  */
 function makeStyles(imported,layout,tableStyles) {
   /// 为新建文档写入 11 磅默认字号，已导入的原始样式仍由其自身定义。
-  const base = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="DengXian" w:hAnsi="DengXian" w:eastAsia="DengXian"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
+  const base = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="DengXian" w:hAnsi="DengXian" w:eastAsia="DengXian"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
   const style = (id, name, type, p, r) => `<w:style w:type="${type}" w:styleId="${id}"${id === 'Normal' ? ' w:default="1"' : ''}>${w('name',name)}${id === 'Normal' || type === 'character' ? '' : w('basedOn','Normal')}${el('pPr',p)}${el('rPr',r)}</w:style>`;
-  const normal = style('Normal','Normal','paragraph','','');
-  const headings = [40, 32, 28, 24, 22, 21].map((size, index) => style(`Heading${index+1}`,`heading ${index+1}`,'paragraph',`<w:keepNext/><w:spacing w:before="240" w:after="100"/>${w('outlineLvl',index)}`,`<w:b/>${w('color','2F5496')}${w('sz',size)}`)).join('');
-  const special = style('Title','Title','paragraph','',w('sz','56')) + style('Subtitle','Subtitle','paragraph','',w('color','666666') + w('sz','28')) +
-    style('Caption','Caption','paragraph','',w('color','595959') + w('sz','18')) + style('Quote','Quote','paragraph',w('jc','center'),'<w:i/>') +
+  const normal = style('Normal','Normal','paragraph','<w:spacing w:after="160" w:line="278" w:lineRule="auto"/>','');
+  const headings = [40, 32, 28, 24, 22, 21].map((size, index) => style(`Heading${index+1}`,`heading ${index+1}`,'paragraph',`<w:keepNext/><w:spacing w:before="240" w:after="100"/>${w('outlineLvl',index)}`,`<w:b/><w:bCs/><w:color w:val="111827"/>${w('sz',size)}${w('szCs',size)}`)).join('');
+  const special = style('Title','Title','paragraph','',w('sz','56')+w('szCs','56')) + style('Subtitle','Subtitle','paragraph','',w('color','666666') + w('sz','28') + w('szCs','28')) +
+    style('Caption','Caption','paragraph','',w('color','595959') + w('sz','18') + w('szCs','18')) + style('Quote','Quote','paragraph',w('jc','center'),'<w:i/>') +
     style('FootnoteReference','footnote reference','character','',w('vertAlign','superscript')) + style('EndnoteReference','endnote reference','character','',w('vertAlign','superscript')) +
     style('Index1','index 1','paragraph','','') + style('TableofAuthorities','table of authorities','paragraph','','') +
     '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>' + quickStylesXml()+
-    style('TOCHeading','TOC Heading','paragraph','<w:keepNext/>',w('sz','32')+w('color','2F5496'))+
-    Array.from({length:9},(_,index)=>style('TOC'+(index+1),'toc '+(index+1),'paragraph',`<w:ind w:left="${240*index}"/>`,'')).join('');
+    style('TOCHeading','TOC Heading','paragraph','<w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="7" w:color="1F2937"/></w:pBdr><w:spacing w:before="120" w:after="200"/><w:jc w:val="center"/>','<w:b/><w:bCs/><w:color w:val="111827"/><w:spacing w:val="120"/>'+w('sz','32')+w('szCs','32'))+
+    Array.from({length:9},(_,index)=>style('TOC'+(index+1),'toc '+(index+1),'paragraph',
+      index===0?'<w:spacing w:before="120" w:after="50" w:line="310" w:lineRule="auto"/>':`<w:ind w:left="${240*index}"/><w:spacing w:before="40" w:after="40" w:line="310" w:lineRule="auto"/>`,
+      index===0?'<w:b/><w:bCs/><w:color w:val="111827"/>'+w('sz','23')+w('szCs','23'):'<w:color w:val="1F2937"/>'+w('sz','21')+w('szCs','21')
+    )).join('');
   /// 表格的基础样式先于引用它的着色样式写入。
   const palette=wordDesignColors(layout);
   const tableDefinitions=tableStyles.size?[...new Set(['TableNormal',...tableStyles])].map(key=>writeTableStyle(key,palette)).join(''):'';
@@ -1399,12 +1784,14 @@ function makeStyles(imported,layout,tableStyles) {
   }
   const nativeEntries = children(native.documentElement,'style');
   const existing = new Set(nativeEntries.map(node => attr(node,'styleId')));
-  /// 保留每种样式类型在原文档中声明的默认条目。
+  const existingNames = new Set(nativeEntries.map(node => (val(node,'name') || '').trim().toLowerCase()).filter(Boolean));
+  /// 保留每种样式类型在原文档中声明的默认条目，并避免按不同 styleId 重复注入同名内置样式。
   const defaultTypes=new Set(nativeEntries.filter(node=>['1','on','true'].includes(attr(node,'default'))).map(node=>attr(node,'type')));
   const additions = children(defaults.documentElement,'style');
   for (const newStyle of additions) {
     const id = attr(newStyle,'styleId');
-    if (existing.has(id)) continue;
+    const styleName = (val(newStyle,'name') || '').trim().toLowerCase();
+    if (existing.has(id) || (styleName && existingNames.has(styleName))) continue;
     const copy = native.importNode(newStyle,true);
     if (defaultTypes.has(attr(copy,'type'))) copy.removeAttributeNS(W,'default');
     native.documentElement.append(copy);

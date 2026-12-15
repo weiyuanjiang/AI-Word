@@ -55,6 +55,35 @@ function viewWidth(node) {
   return null;
 }
 
+function readFloatingTable(node) {
+  if (!node) return null;
+  const spec = {
+    horzAnchor: attr(node, 'horzAnchor') || null,
+    vertAnchor: attr(node, 'vertAnchor') || null,
+    tblpXSpec: attr(node, 'tblpXSpec') || null,
+    tblpYSpec: attr(node, 'tblpYSpec') || null,
+    tblpX: float(attr(node, 'tblpX')),
+    tblpY: float(attr(node, 'tblpY')),
+    leftFromText: float(attr(node, 'leftFromText')),
+    rightFromText: float(attr(node, 'rightFromText')),
+    topFromText: float(attr(node, 'topFromText')),
+    bottomFromText: float(attr(node, 'bottomFromText')),
+  };
+  return Object.values(spec).some(v => v != null) ? spec : null;
+}
+
+function writeFloatingTable(fp) {
+  if (!fp || typeof fp !== 'object') return '';
+  const attrs = [];
+  for (const k of ['leftFromText', 'rightFromText', 'topFromText', 'bottomFromText', 'tblpX', 'tblpY']) {
+    if (float(fp[k]) != null) attrs.push(`w:${k}="${Math.round(Number(fp[k]))}"`);
+  }
+  for (const k of ['horzAnchor', 'vertAnchor', 'tblpXSpec', 'tblpYSpec']) {
+    if (typeof fp[k] === 'string' && /^[\w-]{1,32}$/.test(fp[k])) attrs.push(`w:${k}="${esc(fp[k])}"`);
+  }
+  return attrs.length ? `<w:tblpPr ${attrs.join(' ')}/>` : '';
+}
+
 export function readTableAttrs(node, styles) {
   const properties = child(node, 'tblPr');
   const tableStyleId = val(properties,'tblStyle');
@@ -71,12 +100,37 @@ export function readTableAttrs(node, styles) {
     inherited.map(style=>readBorders(child(style,'tblBorders')));
   const borders = Object.assign({}, ...styleBorders,readBorders(child(properties,'tblBorders')));
   const cellMargins = Object.assign({},...layers.map(layer=>readMargins(child(layer,'tblCellMar'))));
+  const layoutType = attr(setting('tblLayout'), 'type');
+  const tblWNode = setting('tblW');
+  const gridCols = [];
+  const tblGrid = child(node, 'tblGrid');
+  if (tblGrid) {
+    for (const col of tblGrid.children || []) {
+      if (col.localName === 'gridCol') {
+        const wVal = float(attr(col, 'w'));
+        if (wVal > 0) gridCols.push(wVal);
+      }
+    }
+  }
+  const gridSumDxa = gridCols.reduce((sum, v) => sum + v, 0);
+  const floatingTable = readFloatingTable(setting('tblpPr'));
+  const isAutoWidth = !tblWNode || attr(tblWNode, 'type') === 'auto';
+  let preferred = viewWidth(tblWNode);
+  if (layoutType !== 'fixed' && gridSumDxa > 0 && !(floatingTable && isAutoWidth)) {
+    const gridPx = gridSumDxa / 15;
+    if (!preferred || (preferred.unit === 'px' && gridPx > preferred.value + 0.5)) {
+      preferred = { value: gridPx, unit: 'px' };
+    }
+  }
+  const hasFixedDxaGrid = preferred?.unit === 'px' && preferred.value > 0 && gridCols.length > 0 && !(floatingTable && isAutoWidth);
   return {
     alignment: alignments.has(alignment) ? alignment : alignment === 'end' ? 'right' : 'left',
-    preferredWidth: viewWidth(setting('tblW')),
-    layout: attr(setting('tblLayout'), 'type') === 'fixed' ? 'fixed' : 'autofit',
+    preferredWidth: preferred,
+    layout: layoutType === 'fixed' || (!layoutType && hasFixedDxaGrid) ? 'fixed' : 'autofit',
+    explicitLayout: layoutType === 'fixed' ? 'fixed' : layoutType === 'autofit' ? 'autofit' : null,
     indent: indent == null ? null : indent / 15,
     cellMargins: Object.keys(cellMargins).length ? cellMargins : null,
+    floatingTable,
     nativeTable: true,
     wordTableStyleId: tableStyleId,
     wordTableStyleName: tableStyleName,
@@ -103,12 +157,16 @@ export function readCellAttrs(properties) {
   const shading = attr(child(properties, 'shd'), 'fill');
   const alignment = val(properties, 'vAlign');
   const direction = val(properties, 'textDirection');
+  const noWrap = Boolean(on(child(properties, 'noWrap')));
+  const fitText = Boolean(on(child(properties, 'tcFitText')));
   return {
     backgroundColor: /^[0-9a-f]{6}$/i.test(shading || '') ? `#${shading}` : null,
     verticalAlign: vertical.has(alignment) ? alignment : null,
     cellMargins: readMargins(child(properties, 'tcMar')),
     textDirection: directions.has(direction) ? direction : null,
     wordBorders: child(properties,'tcBorders') ? readBorders(child(properties,'tcBorders')) : null,
+    noWrap: noWrap || null,
+    fitText: fitText || null,
   };
 }
 
@@ -119,10 +177,10 @@ export function writeTableAttrs(attrs = {}) {
     preferred.unit === 'pct' ? { type: 'pct', value: Math.round(width * 50) } : { type: 'dxa', value: dxa(width) };
   const borders = attrs.nativeTable ? writeBorders('tblBorders',attrs.wordBorders) :
     writeBorders('tblBorders',Object.fromEntries(tableEdges.map(side=>[side,{style:'single',size:4,color:'B7B7B7'}])));
-  return `<w:tblPr>${w('tblStyle',attrs.wordTableStyleId)}<w:tblW w:w="${size.value}" w:type="${size.type}"/>${w('jc', alignments.has(attrs.alignment) ? attrs.alignment : null)}` +
+  return `<w:tblPr>${w('tblStyle',attrs.wordTableStyleId)}${writeFloatingTable(attrs.floatingTable)}<w:tblW w:w="${size.value}" w:type="${size.type}"/>${w('jc', alignments.has(attrs.alignment) ? attrs.alignment : null)}` +
     (float(attrs.indent) == null ? '' : `<w:tblInd w:w="${dxa(attrs.indent)}" w:type="dxa"/>`) +
     borders +
-    (attrs.layout ? `<w:tblLayout w:type="${attrs.layout === 'fixed' ? 'fixed' : 'autofit'}"/>` : '') +
+    (attrs.explicitLayout ? `<w:tblLayout w:type="${attrs.explicitLayout === 'fixed' ? 'fixed' : 'autofit'}"/>` : (!attrs.nativeTable && attrs.layout ? `<w:tblLayout w:type="${attrs.layout === 'fixed' ? 'fixed' : 'autofit'}"/>` : '')) +
     encodeMargins('tblCellMar', attrs.cellMargins) + nativeXml(attrs.wordTableLook) + w('tblCaption', attrs.altTitle) + w('tblDescription', attrs.altDescription) + '</w:tblPr>';
 }
 
@@ -150,6 +208,9 @@ export function writeCellAttrs(attrs, span, width, merge) {
     (merge === 'continue' ? '<w:vMerge/>' : merge === 'restart' ? w('vMerge', 'restart') : '') +
     writeBorders('tcBorders',cell.wordBorders) +
     (shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${shade}"/>` : '') +
-    encodeMargins('tcMar', cell.cellMargins) + w('textDirection', directions.has(cell.textDirection) ? cell.textDirection : null) +
+    encodeMargins('tcMar', cell.cellMargins) +
+    (cell.noWrap ? '<w:noWrap/>' : '') +
+    (cell.fitText ? '<w:tcFitText/>' : '') +
+    w('textDirection', directions.has(cell.textDirection) ? cell.textDirection : null) +
     w('vAlign', vertical.has(cell.verticalAlign) ? cell.verticalAlign : null));
 }

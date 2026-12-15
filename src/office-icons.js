@@ -261,8 +261,8 @@ const wordTabImages = {
  */
 export function nativeImageFor(marker) {
   const glyph=marker.dataset.icon;
-  /// 文件导航和搜索框使用线条图标，避免将通用图形误映射为功能区命令图像。
-  if (marker.closest('.backstage-nav, .recent-search, .nav-search')) return null;
+  /// 文件导航、搜索框和 AI 协作界面使用现代线条矢量图标，避免被误映射为旧版功能区命令位图。
+  if (marker.closest('.backstage-nav, .recent-search, .nav-search, .ai-sidebar, .ai-inline-bar, .ai-canvas-review-bar, .ai-settings-dialog, .ai-entry-btn, .ai-mini-trigger')) return null;
   if (glyph==='ChevronDown' || marker.classList.contains('chevron') || marker.closest('.close-button, .window-button')) return null;
   const control=marker.closest('button');
   const action=control?.dataset.menu||control?.dataset.action;

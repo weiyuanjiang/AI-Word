@@ -1,0 +1,1955 @@
+/** @file ai-ui.js
+ *  @brief 极简 Cursor 风格 AI 侧边栏、两栏式多服务商 API 设置、模型下拉菜单与行内编辑浮窗控制器。
+ */
+import { escapeHtml as h, clamp } from './model.js';
+import { $, icon, paintIcons } from './ui.js';
+import {
+  streamDiffIntoRange,
+  streamWordBlocks,
+} from './ai-diff.js';
+import {
+  AI_PROVIDERS,
+  activeModelLabel,
+  bindAiStreamEvents,
+  buildAgentMessages,
+  buildAskMessages,
+  createDefaultAiConfig,
+  getActiveEndpoint,
+  getConfiguredModelGroups,
+  normalizeAiConfig,
+  parseMarkdownToWordBlocks,
+  parseStructuredEditResponse,
+  providerById,
+  runApiStream,
+} from './ai-engine.js';
+import { createAiStageStore } from './ai-stage.js';
+import { WORD_SKILLS, getSkillById, resolvePromptSkill } from './ai-skills.js';
+import { runWordAgentTask } from './ai-agent.js';
+
+const QUICK_ACTIONS = [
+  { icon: 'FileBarChart', label: '商业报告', skillId: 'business-report', prompt: '请起草一份季度经营分析报告，设置页眉页码、自动目录、规范对比表格和营收趋势柱状图' },
+  { icon: 'Landmark', label: '公文排版', skillId: 'gov-doc', prompt: '请按正式公文标准（GB/T 9704）起草或规范当前文档' },
+  { icon: 'Sparkles', label: '纯排版美化', skillId: 'format-only', prompt: '请不改动原文文字，仅对当前文档进行专业 Word 排版美化（页面边距、页码、标题样式、正文首行缩进与行距）' },
+  { icon: 'WandSparkles', label: '润色全文', skillId: 'word-pro', prompt: '请先读取文档内容，对表达不够流畅专业的段落进行精准润色' },
+  { icon: 'Table2', label: '插入表格', skillId: 'word-pro', prompt: '请根据当前主题插入一张素雅规范、列宽合理且垂直居中的 Word 结构化对比表格' },
+  { icon: 'ChartColumn', label: '插入图表', skillId: 'word-pro', prompt: '请根据当前文档内容插入一张直观的原生 Word 数据柱形图' },
+];
+
+const INLINE_PRESETS = [
+  { label: '润色', prompt: '润色这段文字，使表达更专业流畅' },
+  { label: '正式', prompt: '改写为更正式的商务书面语' },
+  { label: '精简', prompt: '精简这段文字，保留核心意思' },
+  { label: '扩写', prompt: '适度扩写这段文字，补充细节' },
+  { label: '英文', prompt: '将这段文字翻译为地道英文' },
+];
+
+function renderMarkdown(raw) {
+  const src = String(raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!src) return '';
+  const inline = text => h(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+
+  const lines = src.split('\n');
+  const html = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith('```')) {
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      html.push(`<pre class="ai-md-pre"><code>${h(codeLines.join('\n'))}</code></pre>`);
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const lvl = Math.min(4, headingMatch[1].length + 2);
+      html.push(`<h${lvl} class="ai-md-heading">${inline(headingMatch[2].trim())}</h${lvl}>`);
+      i++;
+      continue;
+    }
+
+    if (/^>\s?/.test(trimmed)) {
+      const qLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        qLines.push(inline(lines[i].trim().replace(/^>\s?/, '')));
+        i++;
+      }
+      html.push(`<blockquote class="ai-md-quote">${qLines.join('<br>')}</blockquote>`);
+      continue;
+    }
+
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${inline(lines[i].trim().replace(/^[-*•]\s+/, ''))}</li>`);
+        i++;
+      }
+      html.push(`<ul>${items.join('')}</ul>`);
+      continue;
+    }
+
+    if (/^\d+[.)、]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+[.)、]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${inline(lines[i].trim().replace(/^\d+[.)、]\s+/, ''))}</li>`);
+        i++;
+      }
+      html.push(`<ol>${items.join('')}</ol>`);
+      continue;
+    }
+
+    const pLines = [];
+    while (
+      i < lines.length
+      && lines[i].trim()
+      && !lines[i].trim().startsWith('```')
+      && !/^(#{1,4})\s+/.test(lines[i].trim())
+      && !/^>\s?/.test(lines[i].trim())
+      && !/^[-*•]\s+/.test(lines[i].trim())
+      && !/^\d+[.)、]\s+/.test(lines[i].trim())
+    ) {
+      pLines.push(inline(lines[i].trim()));
+      i++;
+    }
+    if (pLines.length) {
+      html.push(`<p>${pLines.join('<br>')}</p>`);
+    }
+  }
+
+  return html.join('');
+}
+
+function formatTime(ts) {
+  const date = new Date(ts);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+export function createAiWorkspace(host) {
+  const { desktop, getEditor, isEditable, isOpen, notify, hideMiniToolbar } = host;
+  bindAiStreamEvents(desktop);
+  const stage = createAiStageStore(host);
+
+  const toggleBtn = $('#ai-toggle-btn');
+  const toggleBadge = $('#ai-toggle-badge');
+  const resizer = $('#ai-resizer');
+  const sidebar = $('#ai-sidebar');
+  const reviewBar = $('#ai-canvas-review-bar');
+  const inlineBar = $('#ai-inline-bar');
+  const settingsDialog = $('#ai-settings-dialog');
+
+  const uiState = {
+    open: false,
+    width: 368,
+    mode: 'agent', // 'agent' | 'ask'
+    activeSkillId: 'word-pro',
+    skillMenuOpen: false,
+    skillQuery: '',
+    config: createDefaultAiConfig(),
+    sessions: [],
+    currentSessionId: '',
+    historyOpen: false,
+    modelMenuOpen: false,
+    modelSearch: '',
+    refreshingProvider: '',
+    streaming: false,
+    abortController: null,
+    useSelection: true,
+    capturedSelection: null,
+    activeHunkId: '',
+    inline: {
+      open: false,
+      from: 0,
+      to: 0,
+      text: '',
+      hunkId: '',
+      lastPrompt: '',
+      status: 'idle',
+      streaming: false,
+    },
+    hunkRecords: new Map(),
+  };
+
+  function createSession() {
+    const id = crypto.randomUUID();
+    const session = { id, title: '新对话', createdAt: Date.now(), messages: [] };
+    uiState.sessions.unshift(session);
+    if (uiState.sessions.length > 20) uiState.sessions.length = 20;
+    uiState.currentSessionId = id;
+    return session;
+  }
+
+  function currentSession() {
+    return uiState.sessions.find(s => s.id === uiState.currentSessionId) || createSession();
+  }
+
+  createSession();
+
+  async function persistAiConfig() {
+    try {
+      await desktop?.aiSaveConfig?.(uiState.config);
+    } catch {
+      /// 忽略本地持久化失败。
+    }
+  }
+
+  async function loadConfig() {
+    try {
+      const saved = await desktop?.aiGetConfig?.();
+      uiState.config = normalizeAiConfig(saved);
+    } catch {
+      uiState.config = createDefaultAiConfig();
+    }
+    renderComposerModel();
+    if (uiState.open) renderThread(false);
+  }
+
+  function readCurrentSelection() {
+    const ed = getEditor();
+    if (!ed?.state) return null;
+    const { from, to, empty } = ed.state.selection;
+    if (empty || to <= from) return null;
+    const text = ed.state.doc.textBetween(from, to, '\n');
+    if (!text.trim()) return null;
+    return { from, to, text };
+  }
+
+  function syncHunks() {
+    const units = stage.listPendingUnits();
+    const liveIds = new Set(units.map(item => item.id));
+    const liveAtomToCluster = new Map();
+
+    for (const unit of units) {
+      const prev = uiState.hunkRecords.get(unit.id);
+      uiState.hunkRecords.set(unit.id, {
+        id: unit.id,
+        unitIds: unit.unitIds || [unit.id],
+        kind: unit.kind || 'content',
+        objectType: unit.objectType || '',
+        summary: unit.summary || prev?.summary || '文档修改',
+        detail: unit.detail || prev?.detail || '',
+        beforeDesc: unit.beforeDesc || prev?.beforeDesc || '',
+        afterDesc: unit.afterDesc || prev?.afterDesc || '',
+        canCompare: Boolean(unit.canCompare),
+        previewOriginal: Boolean(unit.previewOriginal),
+        deletedText: unit.deletedText || '',
+        insertedText: unit.insertedText || '',
+        added: unit.added || 0,
+        removed: unit.removed || 0,
+        status: 'pending',
+      });
+      for (const atomId of (unit.unitIds || [unit.id])) {
+        liveAtomToCluster.set(atomId, unit.id);
+      }
+    }
+    for (const [id, rec] of uiState.hunkRecords.entries()) {
+      if (rec.status === 'pending' && !liveIds.has(id)) {
+        /// 若旧的单条 ID 已被并入更大的连续合并块，从旧 pending 集合移除；否则标记为已接受。
+        const mergedIntoLive = (rec.unitIds || [id]).some(a => liveAtomToCluster.has(a));
+        if (mergedIntoLive) uiState.hunkRecords.delete(id);
+        else rec.status = 'accepted';
+      }
+    }
+
+    /// 同步会话中每条消息关联的展示 hunkIds，使其与文档中的连续合并块 1-to-1 对应。
+    const session = currentSession();
+    for (const msg of session.messages) {
+      if (msg.role !== 'assistant' || !msg.rawUnitIds?.length) continue;
+      const mapped = [];
+      const seen = new Set();
+      for (const atomId of msg.rawUnitIds) {
+        const liveClusterId = liveAtomToCluster.get(atomId);
+        const key = liveClusterId || atomId;
+        if (!seen.has(key) && uiState.hunkRecords.has(key)) {
+          seen.add(key);
+          mapped.push(key);
+        }
+      }
+      /// 保留已结算（已接受/已拒绝）的合并块历史记录
+      for (const existingId of (msg.hunkIds || [])) {
+        const rec = uiState.hunkRecords.get(existingId);
+        if (rec && rec.status !== 'pending' && !seen.has(existingId)) {
+          seen.add(existingId);
+          mapped.push(existingId);
+        }
+      }
+      msg.hunkIds = mapped;
+    }
+
+    const pendingCount = units.length;
+    const totalAdded = units.reduce((sum, item) => sum + (item.added || 0), 0);
+    const totalRemoved = units.reduce((sum, item) => sum + (item.removed || 0), 0);
+
+    if (toggleBadge) {
+      toggleBadge.hidden = pendingCount === 0;
+      toggleBadge.textContent = String(pendingCount);
+    }
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('is-active', uiState.open);
+      toggleBtn.setAttribute('aria-pressed', String(uiState.open));
+    }
+
+    renderPendingBanner(pendingCount, totalAdded, totalRemoved);
+    renderCanvasReviewBar(pendingCount, totalAdded, totalRemoved, units);
+    if (uiState.open) renderThread(false);
+
+    if (uiState.inline.open && uiState.inline.status === 'review' && uiState.inline.hunkId && !liveAtomToCluster.has(uiState.inline.hunkId) && !liveIds.has(uiState.inline.hunkId)) {
+      closeInlineBar();
+    }
+  }
+
+  function renderPendingBanner(count, added, removed) {
+    const banner = $('#ai-pending-banner', sidebar);
+    if (!banner) return;
+    if (!count) { banner.hidden = true; return; }
+    banner.hidden = false;
+    const statsHtml = (added || removed)
+      ? `<span class="ai-diff-stats"><span class="ai-stat-add">+${added}</span><span class="ai-stat-del">-${removed}</span></span>`
+      : '';
+    banner.innerHTML = `
+      <div class="ai-pending-info">
+        <span class="ai-review-dot"></span>
+        <span>${count} 个改动块</span>
+        ${statsHtml}
+      </div>
+      <div class="ai-pending-actions">
+        <button type="button" class="ai-mini-btn is-reject" data-ai-cmd="rejectAll">拒绝</button>
+        <button type="button" class="ai-mini-btn is-accept" data-ai-cmd="acceptAll">全部接受</button>
+      </div>
+    `;
+  }
+
+  function renderCanvasReviewBar(count, added, removed, units) {
+    if (!reviewBar) return;
+    if (!count || !isOpen()) { reviewBar.hidden = true; return; }
+    const streamingAny = units.some(item => item.streaming);
+    const statsHtml = (added || removed)
+      ? `<span class="ai-diff-stats"><span class="ai-stat-add">+${added}</span><span class="ai-stat-del">-${removed}</span></span>`
+      : '';
+    reviewBar.hidden = false;
+    reviewBar.innerHTML = `
+      <div class="ai-review-summary">
+        <span class="ai-review-dot"></span>
+        <span>${streamingAny ? '正在写入…' : `${count} 个改动块`}</span>
+        ${statsHtml}
+      </div>
+      <span class="ai-review-divider" aria-hidden="true"></span>
+      <div class="ai-review-nav">
+        <button type="button" class="ai-icon-btn" data-ai-cmd="prevHunk" title="上一处" aria-label="上一处">${icon('ChevronUp')}</button>
+        <button type="button" class="ai-icon-btn" data-ai-cmd="nextHunk" title="下一处" aria-label="下一处">${icon('ChevronDown')}</button>
+      </div>
+      <div class="ai-review-actions">
+        <button type="button" class="ai-btn-reject-all" data-ai-cmd="rejectAll" ${streamingAny ? 'disabled' : ''}>${icon('X')}<span>拒绝</span></button>
+        <button type="button" class="ai-btn-accept-all" data-ai-cmd="acceptAll" ${streamingAny ? 'disabled' : ''}>${icon('Check')}<span>全部接受</span></button>
+      </div>
+    `;
+    paintIcons(reviewBar);
+  }
+
+  function handleAcceptHunk(id) {
+    const rec = uiState.hunkRecords.get(id);
+    if (rec) rec.status = 'accepted';
+    stage.acceptUnit(id);
+    syncHunks();
+  }
+
+  function handleRejectHunk(id) {
+    const rec = uiState.hunkRecords.get(id);
+    if (rec) rec.status = 'rejected';
+    stage.rejectUnit(id);
+    syncHunks();
+  }
+
+  function handleCompareHunk(id) {
+    stage.toggleCompareUnit(id);
+    syncHunks();
+  }
+
+  function handleAcceptAll() {
+    const units = stage.listPendingUnits();
+    if (!units.length) return;
+    for (const item of units) {
+      const rec = uiState.hunkRecords.get(item.id);
+      if (rec) rec.status = 'accepted';
+    }
+    stage.acceptAll();
+    syncHunks();
+    notify(`已接受 ${units.length} 个改动块`);
+  }
+
+  function handleRejectAll() {
+    const units = stage.listPendingUnits();
+    if (!units.length) return;
+    for (const item of units) {
+      const rec = uiState.hunkRecords.get(item.id);
+      if (rec) rec.status = 'rejected';
+    }
+    stage.rejectAll();
+    syncHunks();
+    notify(`已还原 ${units.length} 个改动块`);
+  }
+
+  function jumpHunk(step) {
+    const units = stage.listPendingUnits().filter(u => u.kind !== 'layout');
+    if (!units.length) return;
+    const idx = units.findIndex(item => item.id === uiState.activeHunkId);
+    const nextIdx = idx < 0 ? (step > 0 ? 0 : units.length - 1) : (idx + step + units.length) % units.length;
+    uiState.activeHunkId = units[nextIdx].id;
+    stage.focusUnit(uiState.activeHunkId, true);
+  }
+
+  function focusHunk(id, scroll = true) {
+    uiState.activeHunkId = id;
+    stage.focusUnit(id, scroll);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 侧边栏骨架与底部模型下拉选择器                                       */
+  /* ---------------------------------------------------------------- */
+  function initSidebarDom() {
+    if (!sidebar) return;
+    sidebar.innerHTML = `
+      <header class="ai-sidebar-header">
+        <div class="ai-mode-switch" role="tablist" aria-label="AI 模式">
+          <button type="button" class="ai-mode-tab is-active" data-ai-mode="agent" role="tab" aria-selected="true">编辑</button>
+          <button type="button" class="ai-mode-tab" data-ai-mode="ask" role="tab" aria-selected="false">问答</button>
+        </div>
+        <div class="ai-header-actions">
+          <button type="button" class="ai-icon-btn" data-ai-cmd="newChat" title="新对话" aria-label="新对话">${icon('Plus')}</button>
+          <button type="button" class="ai-icon-btn" data-ai-cmd="toggleHistory" title="历史记录" aria-label="历史记录">${icon('History')}</button>
+          <button type="button" class="ai-icon-btn" data-ai-cmd="openSettings" title="API 与模型设置" aria-label="API 与模型设置">${icon('Settings')}</button>
+          <button type="button" class="ai-icon-btn" data-ai-cmd="closeSidebar" title="关闭 (Alt+L)" aria-label="关闭">${icon('X')}</button>
+        </div>
+      </header>
+      <div id="ai-history-popover" class="ai-history-popover" hidden></div>
+      <div id="ai-pending-banner" class="ai-pending-banner" hidden></div>
+      <div id="ai-thread" class="ai-thread" aria-live="polite"></div>
+      <div class="ai-composer-wrap">
+        <div id="ai-skill-popover" class="ai-skill-popover" hidden></div>
+        <div id="ai-model-popover" class="ai-model-popover" hidden></div>
+        <div class="ai-composer-box">
+          <div id="ai-composer-context" class="ai-composer-context"></div>
+          <textarea id="ai-composer-input" class="ai-composer-input" rows="2" placeholder="输入指令，或输入 / 选择排版技能…" aria-label="输入 AI 指令"></textarea>
+          <div class="ai-composer-footer">
+            <button type="button" id="ai-model-trigger" class="ai-model-trigger is-empty" data-ai-cmd="toggleModelMenu" aria-haspopup="listbox" aria-expanded="false">
+              <span class="ai-model-dot"></span>
+              <span id="ai-model-label">配置模型</span>
+              ${icon('ChevronDown', 'chevron')}
+            </button>
+            <button type="button" id="ai-send-btn" class="ai-send-btn" data-ai-cmd="submit" title="发送 (Enter)" aria-label="发送">
+              ${icon('ArrowUp')}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+    paintIcons(sidebar);
+    renderComposerContext();
+    renderComposerModel();
+    renderThread(false);
+  }
+
+  function renderComposerModel() {
+    const label = $('#ai-model-label', sidebar);
+    const dot = $('.ai-model-dot', sidebar);
+    const trigger = $('#ai-model-trigger', sidebar);
+    const active = activeModelLabel(uiState.config);
+    if (label) label.textContent = active || '配置模型';
+    if (dot) dot.classList.toggle('is-ready', Boolean(active));
+    if (trigger) {
+      trigger.classList.toggle('is-empty', !active);
+      trigger.setAttribute('aria-expanded', String(uiState.modelMenuOpen));
+      trigger.title = active ? `当前模型：${active}（点击下拉切换）` : '点击配置 API Key 与模型';
+    }
+  }
+
+  async function refreshProviderModels(providerId, { silent = false } = {}) {
+    const entry = uiState.config.providers?.[providerId];
+    if (!entry?.apiKey || !desktop?.aiListModels) return;
+    uiState.refreshingProvider = providerId;
+    if (uiState.modelMenuOpen) renderModelPopover();
+    try {
+      const res = await desktop.aiListModels({ ...entry, providerId });
+      if (Array.isArray(res?.models) && res.models.length) {
+        entry.models = res.models;
+        if (uiState.config.activeProvider === providerId && !entry.models.includes(uiState.config.activeModel)) {
+          uiState.config.activeModel = res.models[0];
+        }
+        await persistAiConfig();
+        renderComposerModel();
+        if (!silent) notify(`${providerById(providerId).name} 已同步 ${res.models.length} 个模型`);
+      } else if (!silent) {
+        notify('未获取到模型列表');
+      }
+    } catch (err) {
+      if (!silent) notify(`刷新失败：${err?.message || String(err)}`);
+    } finally {
+      uiState.refreshingProvider = '';
+      if (uiState.modelMenuOpen) renderModelPopover();
+    }
+  }
+
+  function renderModelPopover() {
+    const pop = $('#ai-model-popover', sidebar);
+    const trigger = $('#ai-model-trigger', sidebar);
+    if (!pop) return;
+    pop.hidden = !uiState.modelMenuOpen;
+    trigger?.setAttribute('aria-expanded', String(uiState.modelMenuOpen));
+    if (!uiState.modelMenuOpen) return;
+
+    const groups = getConfiguredModelGroups(uiState.config);
+    const totalCount = groups.reduce((s, g) => s + g.models.length, 0);
+    const q = uiState.modelSearch.trim().toLowerCase();
+    const filteredGroups = groups
+      .map(g => ({ ...g, models: q ? g.models.filter(m => m.toLowerCase().includes(q) || g.providerName.toLowerCase().includes(q)) : g.models }))
+      .filter(g => g.models.length > 0);
+
+    pop.innerHTML = `
+      ${totalCount > 6 ? `
+        <div class="ai-model-search-wrap">
+          ${icon('Search')}
+          <input id="ai-model-search" class="ai-model-search" type="search" value="${h(uiState.modelSearch)}" placeholder="搜索模型…" autocomplete="off">
+        </div>
+      ` : ''}
+      <div class="ai-model-popover-body" role="listbox" aria-label="选择模型">
+        ${filteredGroups.length ? filteredGroups.map(g => `
+          <div class="ai-model-group-head">
+            <span>${h(g.providerName)}</span>
+            <button type="button" class="ai-model-refresh-link${uiState.refreshingProvider === g.providerId ? ' is-loading' : ''}" data-ai-refresh-provider="${h(g.providerId)}" ${uiState.refreshingProvider === g.providerId ? 'disabled' : ''}>
+              ${icon('RefreshCw')}
+            </button>
+          </div>
+          ${g.models.map(modelId => {
+            const active = uiState.config.activeProvider === g.providerId && uiState.config.activeModel === modelId;
+            return `
+              <button type="button" class="ai-model-option${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-ai-pick-provider="${h(g.providerId)}" data-ai-pick-model="${h(modelId)}">
+                <span class="ai-model-option-name" title="${h(modelId)}">${h(modelId)}</span>
+                ${active ? icon('Check', 'ai-model-option-check') : ''}
+              </button>
+            `;
+          }).join('')}
+        `).join('') : `<div class="ai-models-empty">无匹配模型</div>`}
+      </div>
+      <div class="ai-model-popover-footer">
+        <button type="button" class="ai-model-settings-btn" data-ai-cmd="openSettings">
+          ${icon('Settings')}<span>API 与模型设置</span>
+        </button>
+      </div>
+    `;
+    paintIcons(pop);
+  }
+
+  function renderSkillPopover() {
+    const pop = $('#ai-skill-popover', sidebar);
+    const trigger = $('#ai-skill-trigger', sidebar);
+    if (!pop) return;
+    pop.hidden = !uiState.skillMenuOpen;
+    trigger?.setAttribute('aria-expanded', String(uiState.skillMenuOpen));
+    if (!uiState.skillMenuOpen) return;
+
+    const q = uiState.skillQuery.trim().toLowerCase();
+    const list = q
+      ? WORD_SKILLS.filter(s => s.slash.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+      : WORD_SKILLS;
+
+    pop.innerHTML = `
+      <div class="ai-skill-pop-head">
+        <span>Word 排版技能（输入 / 快速切换）</span>
+      </div>
+      <div class="ai-skill-pop-list" role="listbox" aria-label="选择 Word 技能">
+        ${list.length ? list.map(s => {
+          const active = s.id === uiState.activeSkillId;
+          return `
+            <button type="button" class="ai-skill-option${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-ai-pick-skill="${h(s.id)}">
+              <div class="ai-skill-option-top">
+                <span class="ai-skill-option-name">${h(s.name)}</span>
+                <span class="ai-skill-slash">${h(s.slash)}</span>
+                ${s.badge ? `<span class="ai-skill-badge">${h(s.badge)}</span>` : ''}
+                ${active ? icon('Check', 'ai-model-option-check') : ''}
+              </div>
+              <div class="ai-skill-option-desc">${h(s.description)}</div>
+            </button>
+          `;
+        }).join('') : '<div class="ai-models-empty">无匹配技能</div>'}
+      </div>
+    `;
+    paintIcons(pop);
+  }
+
+  function renderComposerContext() {
+    const wrap = $('#ai-composer-context', sidebar);
+    if (!wrap) return;
+    const sel = uiState.capturedSelection;
+    const selActive = Boolean(sel && uiState.useSelection);
+    const skill = getSkillById(uiState.activeSkillId);
+    const isCustomSkill = skill.id !== 'word-pro';
+
+    wrap.innerHTML = `
+      <div class="ai-composer-context-left">
+        <button type="button" id="ai-skill-trigger" class="ai-ctx-chip ai-skill-chip${isCustomSkill ? ' is-active' : ''}" data-ai-cmd="toggleSkillMenu" aria-haspopup="listbox" aria-expanded="${uiState.skillMenuOpen}" title="切换 Word 排版技能 (${h(skill.slash)})">
+          ${icon('SlidersHorizontal')}<span>${h(skill.name)}</span>${icon('ChevronDown', 'ai-chip-caret')}
+        </button>
+        <button type="button" class="ai-ctx-chip${!selActive ? ' is-active' : ''}" data-ai-cmd="scopeDoc" title="编辑整篇文档">
+          ${icon('FileText')}<span>全文</span>
+        </button>
+        ${sel ? `
+          <button type="button" class="ai-ctx-chip${selActive ? ' is-active' : ''}" data-ai-cmd="scopeSel" title="仅编辑选中文本">
+            ${icon('TextCursorInput')}<span>选区 ${sel.text.length}字</span>
+          </button>
+        ` : ''}
+      </div>
+      <button type="button" class="ai-ctx-chip" data-ai-cmd="openInline" title="选区行内改写 (Alt+K)">
+        ${icon('Sparkles')}<span>Alt+K</span>
+      </button>
+    `;
+    paintIcons(wrap);
+  }
+
+  function updateSendButton() {
+    const btn = $('#ai-send-btn', sidebar);
+    if (!btn) return;
+    if (uiState.streaming) {
+      btn.classList.add('is-stop');
+      btn.dataset.aiCmd = 'stop';
+      btn.title = '停止';
+      btn.innerHTML = icon('Square');
+    } else {
+      btn.classList.remove('is-stop');
+      btn.dataset.aiCmd = 'submit';
+      btn.title = '发送 (Enter)';
+      btn.innerHTML = icon('ArrowUp');
+    }
+    paintIcons(btn);
+  }
+
+  function renderToolSteps(msg) {
+    if (!Array.isArray(msg.toolSteps) || !msg.toolSteps.length) return '';
+    const running = msg.toolSteps.some(s => s.status === 'running');
+    const items = msg.toolSteps.map(step => {
+      const iconHtml = step.status === 'running'
+        ? '<span class="ai-spinner ai-step-spinner"></span>'
+        : step.status === 'error'
+          ? '<span class="ai-step-dot is-err">!</span>'
+          : '<span class="ai-step-dot is-ok">✓</span>';
+      const jumpAttr = step.unitId ? ` data-ai-jump="${h(step.unitId)}"` : '';
+      const sum = step.summary ? `<span class="ai-step-summary">${h(step.summary)}</span>` : '';
+      return `
+        <div class="ai-tool-step is-${step.status}${step.unitId ? ' is-clickable' : ''}"${jumpAttr}>
+          ${iconHtml}
+          <span class="ai-step-label">${h(step.label)}</span>
+          ${sum}
+        </div>
+      `;
+    }).join('');
+    return `
+      <details class="ai-tool-steps" ${running || msg.toolSteps.length <= 5 ? 'open' : ''}>
+        <summary class="ai-tool-steps-head">
+          ${icon('Wrench')}
+          <span>${running ? `正在操作 Word（第 ${msg.toolSteps.length} 步）…` : `已执行 ${msg.toolSteps.length} 项 Word 工具`}</span>
+          ${icon('ChevronDown', 'ai-steps-chevron')}
+        </summary>
+        <div class="ai-tool-steps-body">${items}</div>
+      </details>
+    `;
+  }
+
+  function unitKindLabel(rec) {
+    if (rec.kind === 'layout') return '版式';
+    if (rec.kind === 'delete_block') return '删除';
+    if (rec.kind === 'object') return rec.objectType === 'wordChart' ? '图表' : rec.objectType === 'tableOfContents' ? '目录' : '对象';
+    if (rec.kind === 'format') return '格式';
+    return '';
+  }
+
+  function renderHunksCard(msg) {
+    if (!msg.hunkIds?.length) return '';
+    const uniqueIds = [...new Set(msg.hunkIds)];
+    const records = uniqueIds.map(id => uiState.hunkRecords.get(id)).filter(Boolean);
+    if (!records.length) return '';
+    const totalAdded = records.reduce((s, r) => s + (r.added || 0), 0);
+    const totalRemoved = records.reduce((s, r) => s + (r.removed || 0), 0);
+
+    const rows = records.map(rec => {
+      const statusLabel = rec.status === 'accepted' ? '已接受' : rec.status === 'rejected' ? '已拒绝' : (rec.previewOriginal ? '查看原样' : '待确认');
+      const kindTag = unitKindLabel(rec);
+      const delLine = rec.deletedText
+        ? `<div class="ai-diff-line is-del">− ${h(rec.deletedText.slice(0, 60))}</div>`
+        : rec.beforeDesc
+          ? `<div class="ai-diff-line is-del">− 原样：${h(rec.beforeDesc)}</div>`
+          : '';
+      const addLine = rec.insertedText
+        ? `<div class="ai-diff-line is-add">+ ${h(rec.insertedText.slice(0, 60))}</div>`
+        : rec.afterDesc
+          ? `<div class="ai-diff-line is-add">+ 新样：${h(rec.afterDesc)}</div>`
+          : '';
+      const detailLine = !delLine && !addLine && rec.detail ? `<div class="ai-diff-line is-meta">${h(rec.detail)}</div>` : '';
+      return `
+        <div class="ai-hunk-row" data-ai-jump="${h(rec.id)}">
+          <div class="ai-hunk-row-top">
+            <span class="ai-hunk-title-wrap">
+              ${kindTag ? `<span class="ai-unit-kind-badge is-${h(rec.kind)}">${h(kindTag)}</span>` : ''}
+              <span class="ai-hunk-title">${h(rec.summary)}</span>
+              <span class="ai-status-pill is-${rec.status}">${statusLabel}</span>
+            </span>
+            ${rec.status === 'pending' ? `
+              <span class="ai-hunk-row-btns">
+                ${rec.canCompare ? `<button type="button" class="ai-hunk-mini is-compare${rec.previewOriginal ? ' is-active' : ''}" data-ai-card-compare="${h(rec.id)}" title="${rec.previewOriginal ? '切回修改后效果' : '对比修改前原样'}">⇄</button>` : ''}
+                <button type="button" class="ai-hunk-mini is-accept" data-ai-card-accept="${h(rec.id)}" title="接受">✓</button>
+                <button type="button" class="ai-hunk-mini is-reject" data-ai-card-reject="${h(rec.id)}" title="拒绝">✕</button>
+              </span>
+            ` : ''}
+          </div>
+          ${delLine || addLine || detailLine ? `<div class="ai-hunk-diff-preview">${delLine}${addLine}${detailLine}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    const statsHtml = (totalAdded || totalRemoved)
+      ? `<span class="ai-diff-stats"><span class="ai-stat-add">+${totalAdded}</span><span class="ai-stat-del">-${totalRemoved}</span></span>`
+      : '';
+
+    return `
+      <div class="ai-changes-card">
+        <div class="ai-changes-header">
+          <span>文档改动 · ${records.length} 个变动块</span>
+          ${statsHtml}
+        </div>
+        ${rows}
+      </div>
+    `;
+  }
+
+  function formatThoughtDuration(ms) {
+    if (!ms || ms < 150) return '';
+    const sec = ms / 1000;
+    return sec >= 10 ? `${Math.round(sec)} 秒` : `${sec.toFixed(1)} 秒`;
+  }
+
+  function thoughtSummaryLabel(msg) {
+    const dur = formatThoughtDuration(msg.thoughtDurationMs);
+    if (msg.thoughtActive) {
+      return dur ? `思考中（${dur}）…` : '思考中…';
+    }
+    return dur ? `已思考 ${dur}` : '已思考';
+  }
+
+  function renderThoughtCard(msg) {
+    if (!msg.thoughtText) return '';
+    const isOpen = msg.thoughtActive ? true : Boolean(msg.thoughtExpanded);
+    const activeCls = msg.thoughtActive ? ' is-active' : '';
+    const leadHtml = msg.thoughtActive
+      ? '<span class="ai-spinner ai-thought-spinner"></span>'
+      : icon('Sparkles', 'ai-thought-icon');
+    return `
+      <details class="ai-thought-card${activeCls}" data-ai-thought="${h(msg.id)}" ${isOpen ? 'open' : ''}>
+        <summary class="ai-thought-head">
+          ${leadHtml}
+          <span class="ai-thought-title">${h(thoughtSummaryLabel(msg))}</span>
+          ${icon('ChevronDown', 'ai-steps-chevron')}
+        </summary>
+        <div class="ai-thought-body">${h(msg.thoughtText)}</div>
+      </details>
+    `;
+  }
+
+  /**
+   * @brief 高频流式增量更新可折叠思考卡片内容，保留完整头部不截断，彻底消除整段重排抖动。
+   */
+  function updateThoughtDom(msg) {
+    const thread = $('#ai-thread', sidebar);
+    if (!thread) return;
+    const card = thread.querySelector(`[data-ai-thought="${CSS.escape(msg.id)}"]`);
+    if (!card) {
+      renderThread(true);
+      const mounted = thread.querySelector(`[data-ai-thought="${CSS.escape(msg.id)}"] .ai-thought-body`);
+      if (mounted) mounted.scrollTop = mounted.scrollHeight;
+      return;
+    }
+    card.classList.toggle('is-active', Boolean(msg.thoughtActive));
+    if (msg.thoughtActive) {
+      if (!card.open) card.open = true;
+    } else if (!msg.thoughtExpanded) {
+      card.open = false;
+    }
+    const titleEl = card.querySelector('.ai-thought-title');
+    if (titleEl) titleEl.textContent = thoughtSummaryLabel(msg);
+    const bodyEl = card.querySelector('.ai-thought-body');
+    if (bodyEl) {
+      bodyEl.textContent = msg.thoughtText || '';
+      if (card.open) bodyEl.scrollTop = bodyEl.scrollHeight;
+    }
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  function renderLiveStreamBox(msg) {
+    if (!msg.liveStream?.active) return '';
+    const title = msg.liveStream.title || msg.statusText || '正在规划 Word 操作…';
+    const lines = msg.liveStream.lines || '';
+    return `
+      <div class="ai-live-stream" data-ai-live-stream="${h(msg.id)}">
+        <div class="ai-live-stream-head">
+          <span class="ai-spinner"></span>
+          <span class="ai-live-stream-title">${h(title)}</span>
+        </div>
+        ${lines ? `<div class="ai-live-stream-body">${h(lines)}</div>` : ''}
+      </div>
+    `;
+  }
+
+  /**
+   * @brief 高频流式增量原地更新正在思考/构思的滚动预览盒，避免整条消息列表重绘闪烁。
+   */
+  function updateLiveStreamDom(msg) {
+    const thread = $('#ai-thread', sidebar);
+    if (!thread) return;
+    const box = thread.querySelector(`[data-ai-live-stream="${CSS.escape(msg.id)}"]`);
+    if (!box) {
+      renderThread(true);
+      const mounted = thread.querySelector(`[data-ai-live-stream="${CSS.escape(msg.id)}"] .ai-live-stream-body`);
+      if (mounted) mounted.scrollTop = mounted.scrollHeight;
+      return;
+    }
+    const titleEl = box.querySelector('.ai-live-stream-title');
+    if (titleEl) titleEl.textContent = msg.liveStream?.title || msg.statusText || '正在规划 Word 操作…';
+    const lines = msg.liveStream?.lines || '';
+    let bodyEl = box.querySelector('.ai-live-stream-body');
+    if (lines) {
+      if (!bodyEl) {
+        bodyEl = document.createElement('div');
+        bodyEl.className = 'ai-live-stream-body';
+        box.append(bodyEl);
+      }
+      bodyEl.textContent = lines;
+      bodyEl.scrollTop = bodyEl.scrollHeight;
+    } else if (bodyEl) {
+      bodyEl.remove();
+    }
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  function renderThread(scrollToBottom = true) {
+    const thread = $('#ai-thread', sidebar);
+    if (!thread) return;
+    const session = currentSession();
+    const ready = Boolean(getActiveEndpoint(uiState.config));
+
+    if (!session.messages.length) {
+      thread.innerHTML = `
+        <div class="ai-welcome">
+          <div class="ai-welcome-logo"><img src="./ai-word-logo.png" alt="AI-Word"></div>
+          <h3>AI 助手</h3>
+          ${!ready ? `
+            <button type="button" class="ai-setup-cta" data-ai-cmd="openSettings">
+              ${icon('KeyRound')}<span>配置 API Key 开始使用</span>
+            </button>
+          ` : ''}
+          <div class="ai-quick-pills">
+            ${QUICK_ACTIONS.map((item, idx) => `
+              <button type="button" class="ai-quick-pill" data-ai-quick="${idx}">
+                ${icon(item.icon)}<span>${h(item.label)}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+      paintIcons(thread);
+      return;
+    }
+
+    thread.innerHTML = session.messages.map(msg => {
+      if (msg.role === 'user') {
+        const metaTags = [
+          msg.skillLabel ? `<span class="ai-context-tag is-skill">${h(msg.skillLabel)}</span>` : '',
+          msg.scopeLabel ? `<span class="ai-context-tag">${h(msg.scopeLabel)}</span>` : '',
+        ].filter(Boolean).join('');
+        const tag = metaTags ? `<div class="ai-msg-user-meta">${metaTags}</div>` : '';
+        return `<div class="ai-msg"><div class="ai-msg-user">${tag}<div class="ai-msg-user-text">${h(msg.text)}</div></div></div>`;
+      }
+      const thoughtHtml = renderThoughtCard(msg);
+      const stepsHtml = renderToolSteps(msg);
+      const liveHtml = renderLiveStreamBox(msg);
+      const thinking = !liveHtml && !msg.thoughtActive && msg.statusText
+        ? `<div class="ai-thinking-bar"><span class="ai-spinner"></span><span>${h(msg.statusText)}</span></div>`
+        : '';
+      const body = msg.text ? `<div class="ai-assistant-body">${renderMarkdown(msg.text)}</div>` : '';
+      const card = renderHunksCard(msg);
+      const err = msg.error
+        ? `<div class="ai-msg-error"><span>${h(msg.error)}</span>${msg.needSetup ? `<button type="button" class="ai-mini-btn" data-ai-cmd="openSettings">前往设置 API Key</button>` : ''}</div>`
+        : '';
+      const applyBtn = msg.suggestionText && !msg.statusText
+        ? `<div><button type="button" class="ai-mini-btn is-accept" data-ai-apply-suggestion="${h(msg.id)}">${icon('Plus')}写入文档</button></div>`
+        : '';
+      return `<div class="ai-msg ai-msg-assistant">${thoughtHtml}${stepsHtml}${liveHtml}${thinking}${body}${card}${applyBtn}${err}</div>`;
+    }).join('');
+
+    paintIcons(thread);
+    for (const liveBody of thread.querySelectorAll('.ai-live-stream-body, .ai-thought-card[open] .ai-thought-body')) {
+      liveBody.scrollTop = liveBody.scrollHeight;
+    }
+    if (scrollToBottom) thread.scrollTop = thread.scrollHeight;
+  }
+
+  function renderHistoryPopover() {
+    const pop = $('#ai-history-popover', sidebar);
+    if (!pop) return;
+    pop.hidden = !uiState.historyOpen;
+    if (!uiState.historyOpen) return;
+    pop.innerHTML = uiState.sessions.map(s => `
+      <button type="button" class="ai-history-item${s.id === uiState.currentSessionId ? ' is-current' : ''}" data-ai-session="${h(s.id)}">
+        <strong>${h(s.title)}</strong>
+        <small>${formatTime(s.createdAt)}</small>
+      </button>
+    `).join('');
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 真实多协议 Word-Native Agent 多轮执行                              */
+  /* ---------------------------------------------------------------- */
+  async function runSidebarPrompt(promptText, overrideSkillId = null) {
+    const rawPrompt = String(promptText || '').trim();
+    if (!rawPrompt || uiState.streaming) return;
+    const ed = getEditor();
+    if (!ed) { notify('请先打开或新建文档'); return; }
+
+    const endpoint = getActiveEndpoint(uiState.config);
+    if (!endpoint) {
+      notify('请先配置 API Key 并选择模型');
+      openSettingsDialog();
+      return;
+    }
+
+    const { skill, cleanPrompt, switchedBySlash } = resolvePromptSkill(rawPrompt, overrideSkillId || uiState.activeSkillId);
+    if (switchedBySlash || overrideSkillId) {
+      uiState.activeSkillId = skill.id;
+      renderComposerContext();
+    }
+
+    const session = currentSession();
+    if (!session.messages.length) {
+      session.title = cleanPrompt.slice(0, 16) + (cleanPrompt.length > 16 ? '…' : '');
+    }
+
+    const liveSel = readCurrentSelection() || uiState.capturedSelection;
+    const selection = uiState.useSelection && liveSel ? liveSel : null;
+    const scopeLabel = selection ? `选区 ${selection.text.length}字` : '';
+    const skillLabel = uiState.mode === 'agent' && skill.id !== 'word-pro' ? `${skill.slash} ${skill.name}` : '';
+
+    session.messages.push({ id: crypto.randomUUID(), role: 'user', text: cleanPrompt, scopeLabel, skillLabel, ts: Date.now() });
+    const assistantMsg = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      text: '',
+      thoughtText: '',
+      thoughtActive: false,
+      thoughtDurationMs: 0,
+      thoughtExpanded: false,
+      statusText: uiState.mode === 'agent' ? '正在规划 Word 操作…' : '思考中…',
+      liveStream: uiState.mode === 'agent' ? { active: true, title: '正在连接模型并规划 Word 操作…', lines: '' } : null,
+      toolSteps: [],
+      rawUnitIds: [],
+      hunkIds: [],
+      suggestionText: '',
+      error: '',
+      needSetup: false,
+      ts: Date.now(),
+    };
+    session.messages.push(assistantMsg);
+
+    uiState.streaming = true;
+    uiState.skillMenuOpen = false;
+    renderSkillPopover();
+    uiState.abortController = new AbortController();
+    const signal = uiState.abortController.signal;
+    updateSendButton();
+    renderThread(true);
+
+    try {
+      if (uiState.mode === 'ask') {
+        const messages = buildAskMessages({
+          prompt: cleanPrompt,
+          fullText: ed.state.doc.textContent,
+          selection,
+          customSystemPrompt: endpoint.systemPrompt,
+          history: session.messages.slice(0, -2),
+        });
+        let askThoughtStart = 0;
+        await runApiStream(desktop, endpoint, messages, {
+          signal,
+          onReasoning: (_chunk, fullReasoning) => {
+            if (!askThoughtStart) askThoughtStart = Date.now();
+            assistantMsg.statusText = '';
+            assistantMsg.thoughtText = fullReasoning;
+            assistantMsg.thoughtActive = true;
+            assistantMsg.thoughtDurationMs = Date.now() - askThoughtStart;
+            updateThoughtDom(assistantMsg);
+          },
+          onDelta: (_chunk, full) => {
+            if (assistantMsg.thoughtActive) {
+              assistantMsg.thoughtActive = false;
+              if (askThoughtStart) assistantMsg.thoughtDurationMs = Date.now() - askThoughtStart;
+            }
+            assistantMsg.statusText = '';
+            assistantMsg.text = full;
+            renderThread(true);
+          },
+        });
+        if (assistantMsg.thoughtActive) {
+          assistantMsg.thoughtActive = false;
+          if (askThoughtStart) assistantMsg.thoughtDurationMs = Date.now() - askThoughtStart;
+        }
+        if (assistantMsg.text) assistantMsg.suggestionText = assistantMsg.text;
+      } else {
+        if (!isEditable()) throw new Error('当前文档为只读状态，请先启用编辑');
+        const beforeAtoms = new Set(stage.listPendingUnits().flatMap(u => u.unitIds || [u.id]));
+        const captureNewAtoms = () => {
+          for (const u of stage.listPendingUnits()) {
+            for (const atomId of (u.unitIds || [u.id])) {
+              if (!beforeAtoms.has(atomId) && !assistantMsg.rawUnitIds.includes(atomId)) {
+                assistantMsg.rawUnitIds.push(atomId);
+              }
+            }
+          }
+        };
+        const res = await runWordAgentTask({
+          desktop,
+          endpoint,
+          host,
+          stage,
+          prompt: cleanPrompt,
+          skillId: skill.id,
+          selection,
+          history: session.messages.slice(0, -2),
+          signal,
+          onThoughtUpdate: thought => {
+            const wasActive = assistantMsg.thoughtActive;
+            assistantMsg.thoughtText = thought?.text || assistantMsg.thoughtText;
+            assistantMsg.thoughtActive = Boolean(thought?.active);
+            if (typeof thought?.durationMs === 'number') {
+              assistantMsg.thoughtDurationMs = thought.durationMs;
+            }
+            if (assistantMsg.thoughtActive) {
+              assistantMsg.liveStream = null;
+              assistantMsg.statusText = '';
+              updateThoughtDom(assistantMsg);
+            } else if (wasActive) {
+              renderThread(true);
+            }
+          },
+          onStreamUpdate: info => {
+            assistantMsg.liveStream = info?.active ? info : null;
+            if (info?.active) updateLiveStreamDom(assistantMsg);
+            else renderThread(true);
+          },
+          onAssistantText: full => {
+            assistantMsg.text = full;
+            assistantMsg.liveStream = null;
+            renderThread(true);
+          },
+          onToolStep: steps => {
+            assistantMsg.toolSteps = steps;
+            const running = steps.find(s => s.status === 'running');
+            assistantMsg.statusText = running ? `${running.label}…` : '正在分析下一步…';
+            for (const st of steps) {
+              if (st.unitId && !assistantMsg.rawUnitIds.includes(st.unitId)) {
+                assistantMsg.rawUnitIds.push(st.unitId);
+              }
+            }
+            renderThread(true);
+          },
+          onSync: () => {
+            captureNewAtoms();
+            syncHunks();
+          },
+        });
+        assistantMsg.liveStream = null;
+        assistantMsg.toolSteps = res.toolSteps || assistantMsg.toolSteps;
+        assistantMsg.text = res.text || assistantMsg.text;
+        captureNewAtoms();
+      }
+    } catch (error) {
+      assistantMsg.liveStream = null;
+      if (error?.name === 'AbortError') {
+        assistantMsg.statusText = '';
+        if (!assistantMsg.text) assistantMsg.text = '已停止。';
+      } else {
+        assistantMsg.statusText = '';
+        assistantMsg.error = error?.message || String(error);
+        assistantMsg.needSetup = /API Key|401|403|未配置/i.test(assistantMsg.error);
+      }
+    } finally {
+      assistantMsg.thoughtActive = false;
+      assistantMsg.liveStream = null;
+      assistantMsg.statusText = '';
+      uiState.streaming = false;
+      uiState.abortController = null;
+      updateSendButton();
+      syncHunks();
+      renderThread(true);
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 行内 AI 改写浮窗（Alt+K，极简两行胶囊）                              */
+  /* ---------------------------------------------------------------- */
+  function openInlineBar() {
+    if (!isOpen() || !isEditable()) { notify('当前文档不可编辑'); return; }
+    hideMiniToolbar?.();
+    const ed = getEditor();
+    if (!ed?.view) return;
+    const { from, to } = ed.state.selection;
+    const text = to > from ? ed.state.doc.textBetween(from, to, '\n') : '';
+
+    uiState.inline = { open: true, from, to, text, hunkId: '', lastPrompt: '', status: 'idle', streaming: false };
+    renderInlineBar();
+    positionInlineBar(ed, from, to);
+    requestAnimationFrame(() => $('#ai-inline-input', inlineBar)?.focus());
+  }
+
+  function positionInlineBar(ed, from, to) {
+    if (!inlineBar) return;
+    let anchor = { left: innerWidth / 2 - 205, top: 180, bottom: 200 };
+    try {
+      const s = ed.view.coordsAtPos(from);
+      const e = ed.view.coordsAtPos(to);
+      anchor = { left: Math.min(s.left, e.left), top: Math.min(s.top, e.top), bottom: Math.max(s.bottom, e.bottom) };
+    } catch { /* fallback */ }
+    inlineBar.hidden = false;
+    const barW = inlineBar.offsetWidth || 410;
+    const barH = inlineBar.offsetHeight || 86;
+    const left = clamp(anchor.left, 14, innerWidth - barW - 14);
+    const preferTop = anchor.top - barH - 10;
+    const top = preferTop >= 86 ? preferTop : clamp(anchor.bottom + 10, 86, innerHeight - barH - 36);
+    inlineBar.style.left = `${left}px`;
+    inlineBar.style.top = `${top}px`;
+  }
+
+  function closeInlineBar() {
+    if (!uiState.inline.open) return;
+    if (uiState.inline.streaming) uiState.abortController?.abort();
+    uiState.inline.open = false;
+    if (inlineBar) { inlineBar.hidden = true; inlineBar.replaceChildren(); }
+  }
+
+  function renderInlineBar() {
+    if (!inlineBar || !uiState.inline.open) return;
+    const { text, status, streaming, lastPrompt } = uiState.inline;
+    inlineBar.innerHTML = `
+      <form class="ai-inline-form" id="ai-inline-form">
+        <input id="ai-inline-input" class="ai-inline-input" type="text" value="${h(lastPrompt)}" placeholder="${text.trim() ? `修改选中 ${text.length} 字…` : '在此处生成内容…'}" ${streaming ? 'disabled' : ''}>
+        <button type="submit" class="ai-send-btn${streaming ? ' is-stop' : ''}" data-ai-inline="${streaming ? 'stop' : 'run'}" aria-label="生成">
+          ${streaming ? icon('Square') : icon('ArrowUp')}
+        </button>
+        <button type="button" class="ai-icon-btn" data-ai-inline="close" title="关闭 (Esc)" aria-label="关闭">${icon('X')}</button>
+      </form>
+      <div class="ai-inline-sub">
+        ${status === 'streaming' ? `
+          <span class="ai-pending-info"><span class="ai-spinner"></span><span>正在写入…</span></span>
+          <button type="button" class="ai-mini-btn" data-ai-inline="stop">停止</button>
+        ` : status === 'review' ? `
+          <span>审阅修改</span>
+          <div class="ai-pending-actions">
+            <button type="button" class="ai-mini-btn is-reject" data-ai-inline="reject">拒绝</button>
+            <button type="button" class="ai-mini-btn is-accept" data-ai-inline="accept">接受</button>
+          </div>
+        ` : `
+          <div class="ai-inline-presets">
+            ${INLINE_PRESETS.map((p, idx) => `<button type="button" class="ai-preset-chip" data-ai-inline-preset="${idx}">${h(p.label)}</button>`).join('')}
+          </div>
+        `}
+      </div>
+    `;
+    paintIcons(inlineBar);
+  }
+
+  async function runInlineEdit(promptText) {
+    const prompt = String(promptText || '').trim();
+    const ed = getEditor();
+    if (!prompt || !ed || uiState.inline.streaming) return;
+
+    const endpoint = getActiveEndpoint(uiState.config);
+    if (!endpoint) {
+      closeInlineBar();
+      notify('请先配置 API Key 并选择模型');
+      openSettingsDialog();
+      return;
+    }
+
+    if (uiState.inline.hunkId) {
+      stage.rejectUnit(uiState.inline.hunkId);
+      uiState.inline.hunkId = '';
+    }
+
+    uiState.inline.lastPrompt = prompt;
+    uiState.inline.status = 'streaming';
+    uiState.inline.streaming = true;
+    uiState.abortController = new AbortController();
+    const signal = uiState.abortController.signal;
+    renderInlineBar();
+
+    try {
+      const hasSel = Boolean(uiState.inline.text.trim());
+      const messages = buildAgentMessages({
+        prompt,
+        blocks: [],
+        selection: hasSel ? { text: uiState.inline.text } : null,
+        customSystemPrompt: endpoint.systemPrompt,
+      });
+      const raw = await runApiStream(desktop, endpoint, messages, { signal });
+      const parsed = parseStructuredEditResponse(raw);
+      const firstEdit = parsed?.edits?.[0];
+
+      if (hasSel) {
+        const newText = firstEdit?.newText
+          || (Array.isArray(parsed?.blocks) ? parsed.blocks.map(b => b.text || b.runs?.map(r => r.text).join('') || '').filter(Boolean).join('\n') : raw.trim());
+        const res = await streamDiffIntoRange(ed, {
+          from: uiState.inline.from,
+          to: uiState.inline.to,
+          newText,
+          style: firstEdit?.style || null,
+          summary: firstEdit?.summary || '行内改写',
+          signal,
+        });
+        uiState.inline.hunkId = res.hunkId;
+      } else {
+        const blocks = Array.isArray(parsed?.blocks) && parsed.blocks.length
+          ? parsed.blocks
+          : parseMarkdownToWordBlocks(firstEdit?.newText || raw.trim());
+        const created = await streamWordBlocks(ed, {
+          blocks,
+          atPos: uiState.inline.from,
+          summary: '行内生成',
+          signal,
+        });
+        uiState.inline.hunkId = created[0]?.hunkId || '';
+      }
+      uiState.inline.status = 'review';
+    } catch (error) {
+      if (error?.name !== 'AbortError') notify(error?.message || '生成失败');
+      uiState.inline.status = 'idle';
+    } finally {
+      uiState.inline.streaming = false;
+      uiState.abortController = null;
+      syncHunks();
+      if (uiState.inline.open) renderInlineBar();
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 全新两栏式 API 与模型设置弹窗（无 SK 绝不显示假模型列表）              */
+  /* ---------------------------------------------------------------- */
+  function openSettingsDialog() {
+    if (!settingsDialog) return;
+    uiState.modelMenuOpen = false;
+    renderModelPopover();
+
+    const draft = structuredClone(uiState.config);
+    let selectedId = draft.activeProvider || AI_PROVIDERS[0].id;
+    let showKey = false;
+    let loadingModels = false;
+    let testing = false;
+    let statusMsg = null; // { ok: boolean, text: string }
+
+    const currentEntry = () => draft.providers[selectedId];
+
+    const syncInputsToDraft = () => {
+      const entry = currentEntry();
+      const keyEl = $('#ai-cfg-key', settingsDialog);
+      const urlEl = $('#ai-cfg-url', settingsDialog);
+      if (keyEl) {
+        const nextKey = keyEl.value.trim();
+        if (!nextKey && entry.apiKey) entry.models = [];
+        entry.apiKey = nextKey;
+      }
+      if (urlEl) entry.baseUrl = urlEl.value.trim();
+      const protoEl = $('#ai-cfg-protocol', settingsDialog);
+      if (protoEl) entry.protocol = protoEl.value;
+      const modelSel = $('#ai-cfg-model-select', settingsDialog);
+      if (modelSel && modelSel.value) {
+        draft.activeProvider = selectedId;
+        draft.activeModel = modelSel.value;
+      }
+      const tempEl = $('#ai-cfg-temp', settingsDialog);
+      if (tempEl) draft.temperature = Number(tempEl.value ?? 0.4);
+      const sysEl = $('#ai-cfg-sys', settingsDialog);
+      if (sysEl) draft.systemPrompt = sysEl.value || '';
+    };
+
+    const renderModal = () => {
+      const provider = providerById(selectedId);
+      const entry = currentEntry();
+      const hasKey = Boolean(entry.apiKey);
+      const models = hasKey ? entry.models : [];
+      const activeForThis = draft.activeProvider === selectedId ? draft.activeModel : (models[0] || '');
+
+      settingsDialog.innerHTML = `
+        <div class="ai-settings-shell">
+          <aside class="ai-settings-nav">
+            <div class="ai-settings-nav-title">API 服务商</div>
+            <div class="ai-provider-list">
+              ${AI_PROVIDERS.map(item => {
+                const pEntry = draft.providers[item.id];
+                const configured = Boolean(pEntry?.apiKey);
+                const count = configured ? (pEntry.models?.length || 0) : 0;
+                return `
+                  <button type="button" class="ai-provider-nav-item${selectedId === item.id ? ' is-selected' : ''}" data-ai-provider="${h(item.id)}">
+                    <span class="ai-provider-nav-left">
+                      <span class="ai-model-dot${configured ? ' is-ready' : ''}"></span>
+                      <span>${h(item.name)}</span>
+                    </span>
+                    ${count ? `<span class="ai-provider-count">${count}</span>` : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </aside>
+
+          <section class="ai-settings-main">
+            <header class="ai-settings-head">
+              <div class="ai-settings-head-left">
+                <h2>${h(provider.name)}</h2>
+                <span class="ai-conn-badge${hasKey && models.length ? ' is-ok' : ''}">
+                  ${hasKey ? (models.length ? `已加载 ${models.length} 个模型` : '已填 SK · 待获取模型') : '未配置'}
+                </span>
+              </div>
+              <button type="button" class="ai-icon-btn" data-ai-modal="close" aria-label="关闭">${icon('X')}</button>
+            </header>
+
+            <div class="ai-settings-body">
+              <div class="ai-field">
+                <label for="ai-cfg-key">API Key</label>
+                <div class="ai-input-row">
+                  <input id="ai-cfg-key" type="${showKey ? 'text' : 'password'}" value="${h(entry.apiKey)}" placeholder="${h(provider.keyPlaceholder)}" autocomplete="off">
+                  <button type="button" class="ai-icon-btn" data-ai-modal="toggleKey" title="${showKey ? '隐藏' : '显示'}" aria-label="${showKey ? '隐藏' : '显示'}">${icon(showKey ? 'EyeOff' : 'Eye')}</button>
+                  <button type="button" class="ai-btn-primary" data-ai-modal="fetchModels" ${loadingModels ? 'disabled' : ''}>
+                    ${icon('RefreshCw')}<span>${loadingModels ? '获取中…' : '获取模型'}</span>
+                  </button>
+                </div>
+              </div>
+
+              ${selectedId === 'custom' ? `
+                <div class="ai-field-two">
+                  <div class="ai-field">
+                    <label for="ai-cfg-url">API Base URL</label>
+                    <input id="ai-cfg-url" type="url" value="${h(entry.baseUrl)}" placeholder="https://api.example.com/v1">
+                  </div>
+                  <div class="ai-field">
+                    <label for="ai-cfg-protocol">接口协议</label>
+                    <select id="ai-cfg-protocol">
+                      <option value="openai"${entry.protocol === 'openai' ? ' selected' : ''}>OpenAI 兼容</option>
+                      <option value="anthropic"${entry.protocol === 'anthropic' ? ' selected' : ''}>Claude 原生</option>
+                      <option value="gemini"${entry.protocol === 'gemini' ? ' selected' : ''}>Gemini 原生</option>
+                    </select>
+                  </div>
+                </div>
+              ` : `
+                <div class="ai-field">
+                  <label for="ai-cfg-url">API Base URL</label>
+                  <input id="ai-cfg-url" type="url" value="${h(entry.baseUrl || provider.baseUrl)}" placeholder="${h(provider.baseUrl)}">
+                </div>
+              `}
+
+              <div class="ai-field">
+                <div class="ai-field-head">
+                  <label for="ai-cfg-model-select">可用模型</label>
+                  ${hasKey && models.length ? `<span class="ai-field-meta">保存后可在左下角随时切换</span>` : ''}
+                </div>
+                ${!hasKey ? `
+                  <div class="ai-models-empty">请先填写 API Key，再点击「获取模型」加载可用模型列表</div>
+                ` : models.length ? `
+                  <select id="ai-cfg-model-select" aria-label="选择默认模型">
+                    ${models.map(id => `<option value="${h(id)}"${activeForThis === id ? ' selected' : ''}>${h(id)}</option>`).join('')}
+                  </select>
+                  <div class="ai-input-row">
+                    <input id="ai-cfg-add-model" type="text" placeholder="或手动补充模型 ID（如中转站自定义模型）">
+                    <button type="button" class="ai-btn-secondary" data-ai-modal="addModel">${icon('Plus')}<span>添加</span></button>
+                  </div>
+                ` : `
+                  <div class="ai-models-empty">点击上方「获取模型」自动拉取，或在下方手动添加模型 ID</div>
+                  <div class="ai-input-row">
+                    <input id="ai-cfg-add-model" type="text" placeholder="手动输入模型 ID，如 deepseek-chat / claude-sonnet-4-5">
+                    <button type="button" class="ai-btn-secondary" data-ai-modal="addModel">${icon('Plus')}<span>添加</span></button>
+                  </div>
+                `}
+              </div>
+
+              ${statusMsg ? `<div class="ai-status-msg ${statusMsg.ok ? 'is-ok' : 'is-err'}">${h(statusMsg.text)}</div>` : ''}
+
+              <details class="ai-advanced-details">
+                <summary>${icon('SlidersHorizontal')}<span>高级参数（温度 / 写作偏好）</span></summary>
+                <div class="ai-advanced-grid">
+                  <div class="ai-field">
+                    <label for="ai-cfg-temp">温度 (0 – 2)</label>
+                    <input id="ai-cfg-temp" type="number" min="0" max="2" step="0.1" value="${h(String(draft.temperature ?? 0.4))}">
+                  </div>
+                  <div class="ai-field">
+                    <label for="ai-cfg-sys">全局写作偏好</label>
+                    <textarea id="ai-cfg-sys" rows="2" placeholder="例如：语言简洁正式，保留原有专业术语与数据…">${h(draft.systemPrompt || '')}</textarea>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <footer class="ai-settings-footer">
+              <div class="ai-settings-footer-left">
+                ${hasKey && models.length ? `<button type="button" class="ai-btn-secondary" data-ai-modal="test" ${testing ? 'disabled' : ''}>${icon('Wifi')}<span>${testing ? '测试中…' : '测试连接'}</span></button>` : ''}
+                ${hasKey ? `<button type="button" class="ai-btn-ghost" data-ai-modal="clearProvider">清除此 SK</button>` : ''}
+              </div>
+              <div class="ai-settings-footer-right">
+                <button type="button" class="ai-btn-secondary" data-ai-modal="close">取消</button>
+                <button type="button" class="ai-btn-primary" data-ai-modal="save">${icon('Check')}<span>保存</span></button>
+              </div>
+            </footer>
+          </section>
+        </div>
+      `;
+      paintIcons(settingsDialog);
+    };
+
+    settingsDialog.oninput = event => {
+      if (event.target.id === 'ai-cfg-key') {
+        const entry = currentEntry();
+        const prevHas = Boolean(entry.apiKey);
+        syncInputsToDraft();
+        const nextHas = Boolean(entry.apiKey);
+        if (prevHas !== nextHas) {
+          const pos = event.target.selectionStart;
+          renderModal();
+          const el = $('#ai-cfg-key', settingsDialog);
+          if (el) { el.focus(); if (typeof pos === 'number') el.setSelectionRange(pos, pos); }
+        }
+      }
+    };
+
+    settingsDialog.onclick = async event => {
+      const navBtn = event.target.closest('[data-ai-provider]');
+      if (navBtn) {
+        syncInputsToDraft();
+        selectedId = navBtn.dataset.aiProvider;
+        showKey = false;
+        statusMsg = null;
+        renderModal();
+        return;
+      }
+
+      const btn = event.target.closest('[data-ai-modal]');
+      if (!btn) return;
+      const action = btn.dataset.aiModal;
+
+      if (action === 'close') {
+        settingsDialog.close();
+      } else if (action === 'toggleKey') {
+        syncInputsToDraft();
+        showKey = !showKey;
+        renderModal();
+      } else if (action === 'clearProvider') {
+        const entry = currentEntry();
+        entry.apiKey = '';
+        entry.models = [];
+        if (draft.activeProvider === selectedId) {
+          draft.activeProvider = '';
+          draft.activeModel = '';
+        }
+        statusMsg = null;
+        renderModal();
+      } else if (action === 'addModel') {
+        syncInputsToDraft();
+        const entry = currentEntry();
+        const customId = $('#ai-cfg-add-model', settingsDialog)?.value.trim();
+        if (!entry.apiKey) {
+          statusMsg = { ok: false, text: '请先填写 API Key' };
+          renderModal();
+          return;
+        }
+        if (!customId) return;
+        if (!entry.models.includes(customId)) entry.models.unshift(customId);
+        draft.activeProvider = selectedId;
+        draft.activeModel = customId;
+        statusMsg = { ok: true, text: `已添加模型：${customId}` };
+        renderModal();
+      } else if (action === 'fetchModels') {
+        syncInputsToDraft();
+        const entry = currentEntry();
+        if (!entry.apiKey) {
+          statusMsg = { ok: false, text: '请先填写 API Key' };
+          renderModal();
+          return;
+        }
+        loadingModels = true;
+        statusMsg = { ok: true, text: '正在连接接口获取模型列表…' };
+        renderModal();
+        try {
+          const res = await desktop.aiListModels({ ...entry, providerId: selectedId });
+          if (Array.isArray(res?.models) && res.models.length) {
+            entry.models = res.models;
+            draft.activeProvider = selectedId;
+            if (!res.models.includes(draft.activeModel)) draft.activeModel = res.models[0];
+            statusMsg = { ok: true, text: `成功获取 ${res.models.length} 个可用模型` };
+          } else {
+            statusMsg = { ok: false, text: '接口未返回模型列表，可在下方手动添加模型 ID' };
+          }
+        } catch (err) {
+          statusMsg = { ok: false, text: `获取失败：${err?.message || String(err)}` };
+        } finally {
+          loadingModels = false;
+          renderModal();
+        }
+      } else if (action === 'test') {
+        syncInputsToDraft();
+        const entry = currentEntry();
+        const targetModel = (draft.activeProvider === selectedId && draft.activeModel) || entry.models[0];
+        if (!entry.apiKey || !targetModel) return;
+        testing = true;
+        statusMsg = { ok: true, text: `正在测试 ${targetModel}…` };
+        renderModal();
+        try {
+          await desktop.aiTestConnection({ ...entry, model: targetModel });
+          statusMsg = { ok: true, text: `连接成功：${targetModel} 响应正常` };
+        } catch (err) {
+          statusMsg = { ok: false, text: `测试失败：${err?.message || String(err)}` };
+        } finally {
+          testing = false;
+          renderModal();
+        }
+      } else if (action === 'save') {
+        syncInputsToDraft();
+        const entry = currentEntry();
+        /// 若当前服务商填了 SK 但还没有拉取模型，保存时先尝试自动拉取一次真实模型列表。
+        if (entry.apiKey && !entry.models.length && desktop?.aiListModels) {
+          loadingModels = true;
+          statusMsg = { ok: true, text: '正在验证 SK 并同步模型列表…' };
+          renderModal();
+          try {
+            const res = await desktop.aiListModels({ ...entry, providerId: selectedId });
+            if (Array.isArray(res?.models) && res.models.length) {
+              entry.models = res.models;
+            }
+          } catch {
+            /// 接口不可达时仍保存 SK，用户稍后可点「获取模型」或手动添加。
+          } finally {
+            loadingModels = false;
+          }
+        }
+        if (entry.apiKey && entry.models.length) {
+          draft.activeProvider = selectedId;
+          if (!entry.models.includes(draft.activeModel)) draft.activeModel = entry.models[0];
+        }
+        uiState.config = normalizeAiConfig(draft);
+        await persistAiConfig();
+        renderComposerModel();
+        renderThread(false);
+        settingsDialog.close();
+        const label = activeModelLabel(uiState.config);
+        notify(label ? `已启用模型：${label}` : '配置已保存');
+      }
+    };
+
+    renderModal();
+    if (!settingsDialog.open) settingsDialog.showModal();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 侧边栏开关、拖拽宽度与事件绑定                                       */
+  /* ---------------------------------------------------------------- */
+  function setSidebarOpen(nextOpen) {
+    uiState.open = Boolean(nextOpen);
+    document.body.classList.toggle('ai-sidebar-open', uiState.open);
+    document.documentElement.style.setProperty('--ai-sidebar-width', `${uiState.width}px`);
+    if (sidebar) sidebar.hidden = !uiState.open;
+    if (resizer) resizer.hidden = !uiState.open;
+    if (uiState.open) {
+      const sel = readCurrentSelection();
+      if (sel) { uiState.capturedSelection = sel; uiState.useSelection = true; }
+      renderComposerContext();
+      renderComposerModel();
+      renderThread(true);
+      requestAnimationFrame(() => $('#ai-composer-input', sidebar)?.focus());
+    } else {
+      uiState.historyOpen = false;
+      uiState.modelMenuOpen = false;
+      uiState.skillMenuOpen = false;
+      renderHistoryPopover();
+      renderModelPopover();
+      renderSkillPopover();
+    }
+    syncHunks();
+  }
+
+  function toggleSidebar() {
+    if (!isOpen()) { notify('请先新建或打开文档'); return; }
+    setSidebarOpen(!uiState.open);
+  }
+
+  function initResizer() {
+    if (!resizer || !sidebar) return;
+    resizer.addEventListener('pointerdown', event => {
+      resizer.setPointerCapture(event.pointerId);
+      resizer.classList.add('is-dragging');
+      event.preventDefault();
+    });
+    resizer.addEventListener('pointermove', event => {
+      if (!resizer.hasPointerCapture(event.pointerId)) return;
+      const nextWidth = clamp(window.innerWidth - event.clientX, 310, Math.min(580, Math.floor(window.innerWidth * 0.5)));
+      uiState.width = nextWidth;
+      document.documentElement.style.setProperty('--ai-sidebar-width', `${nextWidth}px`);
+      sidebar.style.setProperty('--ai-sidebar-width', `${nextWidth}px`);
+    });
+    const endDrag = () => resizer.classList.remove('is-dragging');
+    resizer.addEventListener('pointerup', endDrag);
+    resizer.addEventListener('pointercancel', endDrag);
+  }
+
+  function bindEvents() {
+    toggleBtn?.addEventListener('click', () => toggleSidebar());
+
+    sidebar?.addEventListener('click', event => {
+      const modeBtn = event.target.closest('[data-ai-mode]');
+      if (modeBtn) {
+        uiState.mode = modeBtn.dataset.aiMode === 'ask' ? 'ask' : 'agent';
+        for (const tab of sidebar.querySelectorAll('[data-ai-mode]')) {
+          const active = tab.dataset.aiMode === uiState.mode;
+          tab.classList.toggle('is-active', active);
+          tab.setAttribute('aria-selected', String(active));
+        }
+        const input = $('#ai-composer-input', sidebar);
+        if (input) input.placeholder = uiState.mode === 'agent' ? '输入指令，或输入 / 选择排版技能…' : '向文档提问…';
+        return;
+      }
+
+      const quickBtn = event.target.closest('[data-ai-quick]');
+      if (quickBtn) {
+        const item = QUICK_ACTIONS[Number(quickBtn.dataset.aiQuick)];
+        if (item) {
+          uiState.mode = 'agent';
+          for (const tab of sidebar.querySelectorAll('[data-ai-mode]')) {
+            const active = tab.dataset.aiMode === 'agent';
+            tab.classList.toggle('is-active', active);
+            tab.setAttribute('aria-selected', String(active));
+          }
+          void runSidebarPrompt(item.prompt, item.skillId || null);
+        }
+        return;
+      }
+
+      const pickSkill = event.target.closest('[data-ai-pick-skill]');
+      if (pickSkill) {
+        uiState.activeSkillId = pickSkill.dataset.aiPickSkill;
+        uiState.skillMenuOpen = false;
+        uiState.skillQuery = '';
+        renderSkillPopover();
+        renderComposerContext();
+        const input = $('#ai-composer-input', sidebar);
+        if (input && input.value.startsWith('/')) {
+          input.value = input.value.replace(/^\/[^\s]*\s*/, '');
+        }
+        input?.focus();
+        return;
+      }
+
+      const cardCompare = event.target.closest('[data-ai-card-compare]');
+      if (cardCompare) { event.stopPropagation(); handleCompareHunk(cardCompare.dataset.aiCardCompare); return; }
+      const cardAccept = event.target.closest('[data-ai-card-accept]');
+      if (cardAccept) { event.stopPropagation(); handleAcceptHunk(cardAccept.dataset.aiCardAccept); return; }
+      const cardReject = event.target.closest('[data-ai-card-reject]');
+      if (cardReject) { event.stopPropagation(); handleRejectHunk(cardReject.dataset.aiCardReject); return; }
+      const jumpRow = event.target.closest('[data-ai-jump]');
+      if (jumpRow) { focusHunk(jumpRow.dataset.aiJump, true); return; }
+
+      const applySuggestion = event.target.closest('[data-ai-apply-suggestion]');
+      if (applySuggestion) {
+        const msg = currentSession().messages.find(m => m.id === applySuggestion.dataset.aiApplySuggestion);
+        const ed = getEditor();
+        if (msg?.suggestionText && ed && isEditable()) {
+          void streamWordBlocks(ed, { blocks: parseMarkdownToWordBlocks(msg.suggestionText), summary: 'AI 写入' }).then(() => syncHunks());
+        }
+        return;
+      }
+
+      const sessionBtn = event.target.closest('[data-ai-session]');
+      if (sessionBtn) {
+        uiState.currentSessionId = sessionBtn.dataset.aiSession;
+        uiState.historyOpen = false;
+        renderHistoryPopover();
+        renderThread(true);
+        return;
+      }
+
+      const refreshBtn = event.target.closest('[data-ai-refresh-provider]');
+      if (refreshBtn) {
+        event.stopPropagation();
+        void refreshProviderModels(refreshBtn.dataset.aiRefreshProvider, { silent: false });
+        return;
+      }
+
+      const pickModel = event.target.closest('[data-ai-pick-model]');
+      if (pickModel) {
+        uiState.config.activeProvider = pickModel.dataset.aiPickProvider;
+        uiState.config.activeModel = pickModel.dataset.aiPickModel;
+        uiState.modelMenuOpen = false;
+        uiState.modelSearch = '';
+        renderModelPopover();
+        renderComposerModel();
+        void persistAiConfig();
+        notify(`已切换模型：${uiState.config.activeModel}`);
+        return;
+      }
+
+      const cmdBtn = event.target.closest('[data-ai-cmd]');
+      if (!cmdBtn) return;
+      const cmd = cmdBtn.dataset.aiCmd;
+      if (cmd === 'submit') {
+        const input = $('#ai-composer-input', sidebar);
+        const val = input?.value || '';
+        if (val.trim()) { input.value = ''; input.style.height = 'auto'; void runSidebarPrompt(val); }
+      } else if (cmd === 'stop') {
+        uiState.abortController?.abort();
+      } else if (cmd === 'newChat') {
+        createSession();
+        uiState.historyOpen = false;
+        renderHistoryPopover();
+        renderThread(false);
+        $('#ai-composer-input', sidebar)?.focus();
+      } else if (cmd === 'toggleHistory') {
+        uiState.historyOpen = !uiState.historyOpen;
+        if (uiState.historyOpen) {
+          uiState.modelMenuOpen = false;
+          uiState.skillMenuOpen = false;
+          renderModelPopover();
+          renderSkillPopover();
+        }
+        renderHistoryPopover();
+      } else if (cmd === 'toggleSkillMenu') {
+        uiState.skillMenuOpen = !uiState.skillMenuOpen;
+        uiState.skillQuery = '';
+        if (uiState.skillMenuOpen) {
+          uiState.modelMenuOpen = false;
+          uiState.historyOpen = false;
+          renderModelPopover();
+          renderHistoryPopover();
+        }
+        renderSkillPopover();
+      } else if (cmd === 'toggleModelMenu') {
+        const groups = getConfiguredModelGroups(uiState.config);
+        /// 尚未配置任何 SK 时直接打开 API 设置弹窗，免去多点一次。
+        if (!groups.length) {
+          openSettingsDialog();
+          return;
+        }
+        uiState.modelMenuOpen = !uiState.modelMenuOpen;
+        uiState.modelSearch = '';
+        if (uiState.modelMenuOpen) {
+          uiState.historyOpen = false;
+          uiState.skillMenuOpen = false;
+          renderHistoryPopover();
+          renderSkillPopover();
+        }
+        renderModelPopover();
+        if (uiState.modelMenuOpen) requestAnimationFrame(() => $('#ai-model-search', sidebar)?.focus());
+      } else if (cmd === 'openSettings') {
+        uiState.modelMenuOpen = false;
+        uiState.skillMenuOpen = false;
+        renderModelPopover();
+        renderSkillPopover();
+        openSettingsDialog();
+      } else if (cmd === 'closeSidebar') {
+        setSidebarOpen(false);
+      } else if (cmd === 'acceptAll') {
+        handleAcceptAll();
+      } else if (cmd === 'rejectAll') {
+        handleRejectAll();
+      } else if (cmd === 'scopeDoc') {
+        uiState.useSelection = false;
+        renderComposerContext();
+      } else if (cmd === 'scopeSel') {
+        uiState.useSelection = true;
+        renderComposerContext();
+      } else if (cmd === 'openInline') {
+        openInlineBar();
+      }
+    });
+
+    sidebar?.addEventListener('toggle', event => {
+      const card = event.target;
+      if (card instanceof HTMLDetailsElement && card.dataset.aiThought) {
+        const msg = currentSession().messages.find(m => m.id === card.dataset.aiThought);
+        if (msg && !msg.thoughtActive) {
+          msg.thoughtExpanded = card.open;
+        }
+      }
+    }, true);
+
+    sidebar?.addEventListener('input', event => {
+      if (event.target.id === 'ai-composer-input') {
+        event.target.style.height = 'auto';
+        event.target.style.height = `${Math.min(150, Math.max(46, event.target.scrollHeight))}px`;
+        const val = event.target.value;
+        /// 在输入框开头键入 / 时自动弹出 Word 排版技能快捷面板。
+        const slashMatch = val.match(/^\/([^\s]*)$/);
+        if (slashMatch && uiState.mode === 'agent') {
+          uiState.skillMenuOpen = true;
+          uiState.skillQuery = slashMatch[1] || '';
+          uiState.modelMenuOpen = false;
+          renderModelPopover();
+          renderSkillPopover();
+        } else if (uiState.skillMenuOpen && uiState.skillQuery !== '' || (uiState.skillMenuOpen && !val.startsWith('/'))) {
+          uiState.skillMenuOpen = false;
+          uiState.skillQuery = '';
+          renderSkillPopover();
+        }
+      } else if (event.target.id === 'ai-model-search') {
+        uiState.modelSearch = event.target.value;
+        const caret = event.target.selectionStart;
+        renderModelPopover();
+        const searchEl = $('#ai-model-search', sidebar);
+        if (searchEl) { searchEl.focus(); if (typeof caret === 'number') searchEl.setSelectionRange(caret, caret); }
+      }
+    });
+
+    sidebar?.addEventListener('keydown', event => {
+      if (event.target.id === 'ai-composer-input' && event.key === 'Escape' && uiState.skillMenuOpen) {
+        event.preventDefault();
+        uiState.skillMenuOpen = false;
+        uiState.skillQuery = '';
+        renderSkillPopover();
+        return;
+      }
+      if (event.target.id === 'ai-composer-input' && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        const val = event.target.value;
+        if (val.trim() && !uiState.streaming) {
+          event.target.value = '';
+          event.target.style.height = 'auto';
+          void runSidebarPrompt(val);
+        }
+      }
+    });
+
+    document.addEventListener('pointerdown', event => {
+      if (uiState.modelMenuOpen && !event.target.closest('#ai-model-popover, #ai-model-trigger')) {
+        uiState.modelMenuOpen = false;
+        renderModelPopover();
+      }
+      if (uiState.skillMenuOpen && !event.target.closest('#ai-skill-popover, #ai-skill-trigger, #ai-composer-input')) {
+        uiState.skillMenuOpen = false;
+        uiState.skillQuery = '';
+        renderSkillPopover();
+      }
+      if (uiState.historyOpen && !event.target.closest('#ai-history-popover, [data-ai-cmd="toggleHistory"]')) {
+        uiState.historyOpen = false;
+        renderHistoryPopover();
+      }
+    });
+
+    reviewBar?.addEventListener('click', event => {
+      const btn = event.target.closest('[data-ai-cmd]');
+      if (!btn) return;
+      const cmd = btn.dataset.aiCmd;
+      if (cmd === 'acceptAll') handleAcceptAll();
+      else if (cmd === 'rejectAll') handleRejectAll();
+      else if (cmd === 'prevHunk') jumpHunk(-1);
+      else if (cmd === 'nextHunk') jumpHunk(1);
+    });
+
+    inlineBar?.addEventListener('click', event => {
+      const preset = event.target.closest('[data-ai-inline-preset]');
+      if (preset) {
+        const item = INLINE_PRESETS[Number(preset.dataset.aiInlinePreset)];
+        if (item) void runInlineEdit(item.prompt);
+        return;
+      }
+      const btn = event.target.closest('[data-ai-inline]');
+      if (!btn) return;
+      const action = btn.dataset.aiInline;
+      if (action === 'close') closeInlineBar();
+      else if (action === 'stop') uiState.abortController?.abort();
+      else if (action === 'accept') { if (uiState.inline.hunkId) handleAcceptHunk(uiState.inline.hunkId); closeInlineBar(); }
+      else if (action === 'reject') { if (uiState.inline.hunkId) handleRejectHunk(uiState.inline.hunkId); closeInlineBar(); }
+    });
+
+    inlineBar?.addEventListener('submit', event => {
+      event.preventDefault();
+      const input = $('#ai-inline-input', inlineBar);
+      if (input?.value.trim()) void runInlineEdit(input.value);
+    });
+
+    inlineBar?.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (uiState.inline.status === 'review' && uiState.inline.hunkId) handleRejectHunk(uiState.inline.hunkId);
+        closeInlineBar();
+      } else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && uiState.inline.status === 'review') {
+        event.preventDefault();
+        if (uiState.inline.hunkId) handleAcceptHunk(uiState.inline.hunkId);
+        closeInlineBar();
+      }
+    });
+  }
+
+  initSidebarDom();
+  initResizer();
+  bindEvents();
+  void loadConfig();
+
+  return {
+    toggleSidebar,
+    setSidebarOpen,
+    openInlineBar,
+    closeInlineBar,
+    openSettingsDialog,
+    acceptHunk: handleAcceptHunk,
+    rejectHunk: handleRejectHunk,
+    compareHunk: handleCompareHunk,
+    acceptAll: handleAcceptAll,
+    rejectAll: handleRejectAll,
+    focusHunk,
+    resetStage() {
+      stage.resetForNewDocument();
+      uiState.hunkRecords.clear();
+      syncHunks();
+    },
+    isInlineOpen: () => uiState.inline.open,
+    isSettingsOpen: () => Boolean(settingsDialog?.open),
+    syncSelection() {
+      const sel = readCurrentSelection();
+      if (sel) { uiState.capturedSelection = sel; uiState.useSelection = true; }
+      else if (!uiState.streaming) uiState.capturedSelection = null;
+      if (uiState.open) renderComposerContext();
+    },
+    syncDocument() {
+      syncHunks();
+      if (uiState.open) renderComposerContext();
+    },
+    handleShortcut(event) {
+      if (!isOpen()) return false;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if ((event.altKey && !mod && !event.shiftKey && key === 'l') || (mod && event.shiftKey && !event.altKey && key === 'l')) {
+        toggleSidebar();
+        return true;
+      }
+      if ((event.altKey && !mod && !event.shiftKey && key === 'k') || (mod && event.shiftKey && !event.altKey && key === 'k')) {
+        openInlineBar();
+        return true;
+      }
+      if (mod && event.shiftKey && !event.altKey && event.key === 'Enter') {
+        if (stage.hasPending()) { handleAcceptAll(); return true; }
+      }
+      if (mod && event.shiftKey && !event.altKey && event.key === 'Backspace') {
+        if (stage.hasPending()) { handleRejectAll(); return true; }
+      }
+      return false;
+    },
+  };
+}

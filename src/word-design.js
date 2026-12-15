@@ -29,12 +29,16 @@ const officeTheme=presets.themes['Office Theme'];
 const currentTheme=layout=>(layout.theme==='custom'&&layout.customTheme?.elements
   ? [layout.customTheme.name,layout.customTheme.colors,layout.customTheme.elements] : presets.themes[layout.theme])||presets.themes['Office Theme'];
 
+/** @brief 判断文档是否主动应用了用户切换或导入的自定义主题（区别于打开外部 DOCX 自带的被动 theme1.xml）。 */
+export const hasActiveCustomTheme=layout=>Boolean(layout?.customTheme&&!layout.customTheme.imported);
+
 /**
  * @brief 从标准 DrawingML 主题中读取可编辑的设计资源。
  * @param {string|Element} source 本地主题部件。
+ * @param {{imported?:boolean}} [options] 是否来自导入文档原始自带的主题部件。
  * @returns {object|null} 已校验的名称、颜色与主题元素。
  */
-export function wordCustomTheme(source) {
+export function wordCustomTheme(source,{imported=false}={}) {
   /// 只接受具有完整颜色和字体方案的 DrawingML 主题根。
   const root=typeof source==='string'?parse(source):source;
   if (root?.localName!=='theme'||root.namespaceURI!==drawingNamespace) return null;
@@ -46,7 +50,7 @@ export function wordCustomTheme(source) {
     return /^[a-f\d]{6}$/i.test(value||'')?'#'+value:null;
   });
   if (colors.includes(null)) return null;
-  return {name:(root.getAttribute('name')||'自定义主题').slice(0,100),colors,elements:new XMLSerializer().serializeToString(elements)};
+  return {name:(root.getAttribute('name')||'自定义主题').slice(0,100),colors,elements:new XMLSerializer().serializeToString(elements),...(imported?{imported:true}:{})};
 }
 
 /** @brief 提供设计选项卡中的可编辑段落间距方案，单位为磅。 */
@@ -166,17 +170,20 @@ export function wordDesignRules(layout,root) {
   /// 即使导入文档继续使用自己的字体，也为新版表格提供稳定的主题色。
   const headingColors=wordDesignColors(layout);
   const tableTheme=tableStyleTheme(headingColors);
-  /// 在文档未应用内置主题时保留现有样式与字体。
-  if (!layout.wordStyleSet&&!layout.themeFonts&&!layout.wordThemeFonts&&!layout.themeColors&&!layout.wordThemeColors&&
-      !presets.themes[layout.theme]&&!layout.customTheme&&!layout.paragraphSpacing&&!layout.defaultTextFormat) return `${root}{${tableTheme}}`;
+  const activeTheme=Boolean(presets.themes[layout.theme]||hasActiveCustomTheme(layout));
+  const activeFonts=Boolean(layout.themeFonts||layout.wordThemeFonts||activeTheme);
+  const activeColors=Boolean(layout.themeColors||layout.wordThemeColors||activeTheme);
+  /// 在文档未主动应用内置主题、配色或字体集时保留 styles.xml 原有样式与字体（不以被动 theme1.xml 强行覆盖标题为蓝色）。
+  if (!layout.wordStyleSet&&!activeFonts&&!activeColors&&!layout.paragraphSpacing&&!layout.defaultTextFormat) return `${root}{${tableTheme}}`;
   const fonts=wordDesignFonts(layout);
   const styles=styleEntries(layout.wordStyleSet).map(style=>{
     const selector=styleSelectors[attr(style,'styleId')];
     return selector?`${root} ${selector}{${designStyle(style,layout,fonts)}}`:'';
   });
   const fontRule=(type)=>fonts[type].filter(Boolean).map(name=>JSON.stringify(name)).join(',');
-  /// 先写主题字体和标题强调色，再由具体样式、段距选项和直接格式覆盖。
+  /// 先写主动选定的主题字体和标题强调色，再由具体样式、段距选项和直接格式覆盖。
   const headings=['h1','h2','h3','h4','h5','h6'].map(tag=>`${root} ${tag}`).join(',');
+  const headingDeclarations=[activeFonts&&`font-family:${fontRule(0)},sans-serif`,activeColors&&`color:${headingColors[4]}`].filter(Boolean).join(';');
   const spacing=wordDesignSpacing(layout);
   /// 正文默认格式按普通段落选择器生成，局部编辑通过行内声明优先。
   let defaults='';
@@ -186,7 +193,8 @@ export function wordDesignRules(layout,root) {
       `margin-inline-start:${format.left}pt;margin-inline-end:${format.right}pt;text-indent:${format.firstLine}pt;text-align:${format.align}}`;
   }
   /// 表格样式、标题和正文使用相同的主题配色。
-  return `${root}{font-family:${fontRule(1)},sans-serif;${tableTheme}}${headings}{font-family:${fontRule(0)},sans-serif;color:${headingColors[4]}}`+
+  const rootDecl=[activeFonts&&`font-family:${fontRule(1)},sans-serif`,tableTheme].filter(Boolean).join(';');
+  return `${root}{${rootDecl}}${headingDeclarations?`${headings}{${headingDeclarations}}`:''}`+
     styles.join('')+defaults+(spacing?`${root} p{line-height:${spacing[2]};margin-bottom:${spacing[1]}pt${spacing[3]!=null?`;margin-top:${spacing[3]}pt`:''}}`:'');
 }
 
@@ -257,7 +265,8 @@ export function applyWordDesignStyles(root,layout) {
   }
   const spacing=wordDesignSpacing(layout);
   const normal=Array.from(root.children).find(style=>attr(style,'styleId')==='Normal');
-  if (normal&&(spacing||layout.themeFonts||layout.wordThemeFonts||presets.themes[layout.theme]||layout.customTheme||layout.defaultTextFormat)) {
+  const activeCustom=hasActiveCustomTheme(layout);
+  if (normal&&(spacing||layout.themeFonts||layout.wordThemeFonts||presets.themes[layout.theme]||activeCustom||layout.defaultTextFormat)) {
     /// 将主题正文字体和段距写入正文样式，以便其他 Word 客户端采用相同设置。
     const childOrAppend=(parent,name)=>{
       const created=item(parent,name)||root.ownerDocument.createElementNS(wordNamespace,`w:${name}`);
@@ -271,7 +280,7 @@ export function applyWordDesignStyles(root,layout) {
       node.setAttributeNS(wordNamespace,'w:line',String(Math.round(spacing[2]*240)));
       node.setAttributeNS(wordNamespace,'w:lineRule','auto');
     }
-    if (layout.themeFonts||layout.wordThemeFonts||presets.themes[layout.theme]||layout.customTheme) {
+    if (layout.themeFonts||layout.wordThemeFonts||presets.themes[layout.theme]||activeCustom) {
       const node=childOrAppend(childOrAppend(normal,'rPr'),'rFonts');
       const [,font]=wordDesignFonts(layout);
       node.removeAttributeNS(wordNamespace,'asciiTheme');

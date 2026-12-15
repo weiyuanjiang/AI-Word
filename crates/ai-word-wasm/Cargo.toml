@@ -1,0 +1,12 @@
+[package]
+name = "ai-word-wasm"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ai-word-core = { path = "../ai-word-core" }
+serde_json = "1.0"

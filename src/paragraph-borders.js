@@ -60,14 +60,39 @@ export function writeParagraphBorders(borders) {
  * @param {object|null} borders 段落边框定义。
  * @returns {string} 段落四边的 CSS 声明。
  */
-export function paragraphBorderCss(borders) {
-  /// 浏览器显示四周边框，段落之间的边框仍保留在文档数据中。
-  return paragraphBorderSides.filter(side=>side!=='between').map(side=>{
+export function paragraphBorderCss(borders, attrs = null) {
+  /// 浏览器显示四周边框与 OOXML w:space 边框内间距；遵循 ECMA-376 §17.3.1.24 左右边框向外扩展且不侵占正文文本栏宽。
+  const active = side => {
+    const edge = normalizeParagraphBorder(borders?.[side]);
+    return edge && !['nil', 'none'].includes(edge.style) ? edge : null;
+  };
+  const decls = paragraphBorderSides.filter(side=>side!=='between').map(side=>{
     const edge=normalizeParagraphBorder(borders?.[side]);
     if (!edge) return '';
     if (['nil','none'].includes(edge.style)) return `border-${side}:none`;
     const style=({double:'double',triple:'double',dotted:'dotted',dashed:'dashed',dotDash:'dashed',dotDotDash:'dotted'})[edge.style] || 'solid';
     const color=edge.color==='auto' ? '#000000' : `#${edge.color}`;
-    return `border-${side}:${Math.max(edge.size/8,0.25)}pt ${style} ${color}`;
-  }).filter(Boolean).join(';');
+    const pad=edge.space>0 ? `;padding-${side}:${edge.space}pt` : '';
+    return `border-${side}:${Math.max(edge.size/8,0.25)}pt ${style} ${color}${pad}`;
+  }).filter(Boolean);
+  if (attrs && typeof attrs === 'object') {
+    const leftEdge = active('left');
+    const rightEdge = active('right');
+    const topOrBottom = active('top') || active('bottom');
+    const indentLeft = Number(attrs.indentLeft) || 0;
+    const indentRight = Number(attrs.indentRight) || 0;
+    const firstLine = Number(attrs.firstLine) || 0;
+    if (leftEdge) {
+      const outset = leftEdge.space + Math.max(leftEdge.size / 8, 0.25);
+      decls.push(`margin-left:${Math.round((indentLeft - outset) * 100) / 100}pt`);
+    } else if (topOrBottom && firstLine < 0 && indentLeft > 0) {
+      decls.push(`margin-left:${Math.round((indentLeft + firstLine) * 100) / 100}pt`);
+      decls.push(`padding-left:${Math.round(Math.abs(firstLine) * 100) / 100}pt`);
+    }
+    if (rightEdge) {
+      const outset = rightEdge.space + Math.max(rightEdge.size / 8, 0.25);
+      decls.push(`margin-right:${Math.round((indentRight - outset) * 100) / 100}pt`);
+    }
+  }
+  return decls.join(';');
 }

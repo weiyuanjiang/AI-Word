@@ -39,12 +39,17 @@ export function planColumns(groups,width,height) {
   const placements=[];
   const dividers=[];
   let page=0,column=0,y=0,rowTop=0;
+  let activeGroupHeight=groups[0]?.maxHeight??height;
+  let pageLimit=activeGroupHeight;
   const advancePage=()=>{
     page++;
     column=0;
     y=rowTop=0;
+    pageLimit=activeGroupHeight;
   };
   for (const [index,group] of groups.entries()) {
+    activeGroupHeight=group.maxHeight??height;
+    if (y===0 && rowTop===0 && column===0) pageLimit=activeGroupHeight;
     const slots=columnSlots(group.layout,width);
     const start=placements.length;
     const explicit=new Set();
@@ -67,31 +72,33 @@ export function planColumns(groups,width,height) {
         advancePage();
         explicit.add(page);
       }
-      // Keep a paragraph together in unequal columns. Very tall blocks get
-      // the ordinary editable column view so their contents can still fragment.
-      if (Math.min(...block.heights)>height) return null;
+      if (Math.min(...block.heights)>Math.max(pageLimit,activeGroupHeight)+4) return null;
       let attempts=0;
       while (true) {
-        const size=block.heights[column];
-        let groupHeight=size;
+        const atTop = y === 0 && rowTop === 0;
+        const topDeduct = atTop ? Math.min(block.heights[column], block.topMargin || 0) : 0;
+        const size=Math.max(0, block.heights[column] - topDeduct);
+        let groupBlockHeight=size;
         for (let next=blockIndex;group.blocks[next]?.keepNext;next++) {
           const nextBlock=group.blocks[next+1];
           if (!nextBlock||nextBlock.break||nextBlock.pageBreakBefore) break;
-          groupHeight+=nextBlock.heights[column];
+          groupBlockHeight+=nextBlock.heights[column];
         }
-        if (groupHeight>height-rowTop) groupHeight=size;
-        if (y+groupHeight<=height+.5) break;
+        if (groupBlockHeight>pageLimit-rowTop) groupBlockHeight=size;
+        if (y+groupBlockHeight<=pageLimit+.5 || (atTop && size<=pageLimit+4)) break;
         advanceColumn();
         if (++attempts>slots.length*2) return null;
       }
-      const size=block.heights[column];
-      placements.push({block,page,column,left:slots[column].left,width:slots[column].width,y,height:size,rowTop,section:index});
+      const atTop = y === 0 && rowTop === 0;
+      const topDeduct = atTop ? Math.min(block.heights[column], block.topMargin || 0) : 0;
+      const size=Math.max(0, block.heights[column] - topDeduct);
+      placements.push({block,page,column,left:slots[column].left,width:slots[column].width,y,height:size,rowTop,section:index,suppressTopMargin:topDeduct>0});
       y+=size;
     }
     if (group.after==='continuous'&&slots.length>1&&!noColumnBalance(group.layout)&&!explicit.has(page)) {
       const row=placements.slice(start).filter(item=>item.page===page);
       if (row.length && row[0].column===0) {
-        const balanced=balanceRow(row,slots,rowTop,height-rowTop);
+        const balanced=balanceRow(row,slots,rowTop,pageLimit-rowTop);
         placements.splice(placements.length-row.length,row.length,...balanced);
       }
     }

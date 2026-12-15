@@ -65,7 +65,7 @@ function spanColumn(view,definition,metrics) {
   const root=view.dom;
   root.classList.remove('word-column-positioned');
   root.classList.add('word-column-flow');
-  const height=Math.max(20,metrics.pageHeight-metrics.top-metrics.bottom-2);
+  const height=Math.max(20,metrics.pageHeight-metrics.top-metrics.bottom);
   const step=metrics.pageHeight+metrics.gap;
   const gap=Math.min(definition.gap,Math.max(0,root.offsetWidth-definition.count*12)/Math.max(1,definition.count-1));
   setMetric(root.style,'--word-column-count',String(definition.count));
@@ -120,15 +120,19 @@ function clear(view) {
   renderPlan(view,'',[]);
 }
 
-function sectionSize(layout) {
+const mmToPx = 96 / 25.4;
+
+function sectionHorizontalGeometry(layout) {
   const margins=effectiveMargins(layout);
-  return JSON.stringify([...dimensions(layout),margins.top,margins.right,margins.bottom,margins.left]);
+  return JSON.stringify([...dimensions(layout),margins.right,margins.left]);
 }
 
-function groupBlocks(view,sections,width) {
+function groupBlocks(view,sections,width,metrics) {
   const groups=sections.map(({layout})=>{
     const format=columnDefinition(layout);
-    return {layout,slots:columnSlots(layout,width),separator:format.separator,unequal:Boolean(format.widths),blocks:[],after:null};
+    const m=effectiveMargins(layout);
+    const maxHeight=metrics ? Math.max(20,metrics.pageHeight-(m.top+m.bottom)*mmToPx) : null;
+    return {layout,slots:columnSlots(layout,width),separator:format.separator,unequal:Boolean(format.widths),maxHeight,blocks:[],after:null};
   });
   const markers=[];
   let current=0;
@@ -197,8 +201,10 @@ function measureGroups(view,groups) {
   }
   doc.body.append(host);
   try {
+    const win = doc.defaultView;
     for (const {block,slots,sizes} of pending) {
       block.compact=[];
+      block.topMargin = parseFloat(win.getComputedStyle(block.source).marginTop) || 0;
       block.heights=slots.map(({width},index)=>{
         const {normal,compact}=sizes.get(round(width));
         const ordinary=normal.getBoundingClientRect().height;
@@ -229,17 +235,21 @@ function drawDividers(view,dividers,step,evenOffset) {
 }
 
 function positionColumns(view,sections,metrics) {
-  if (!sections.every(section=>sectionSize(section.layout)===sectionSize(sections[0].layout))) return null;
+  if (!sections.every(section=>sectionHorizontalGeometry(section.layout)===sectionHorizontalGeometry(sections[0].layout))) return null;
   const root=view.dom;
   const width=root.getBoundingClientRect().width/metrics.zoom;
-  const height=metrics.pageHeight-metrics.top-metrics.bottom-2;
+  const height=metrics.pageHeight-metrics.top-metrics.bottom;
   if (width<=0||height<=20) return null;
   const step=metrics.pageHeight+metrics.gap;
-  const signature=JSON.stringify([round(width),round(height),step,sections.map(({layout})=>[columnDefinition(layout),noColumnBalance(layout)]),
+  const wrapSig=Array.from(root.querySelectorAll('.word-wrap-flow'),el=>`${el.childNodes.length}:${el.firstElementChild?.style?.width||''}`).join('|');
+  const signature=JSON.stringify([round(width),round(height),step,wrapSig,sections.map(({layout})=>{
+    const m=effectiveMargins(layout);
+    return [columnDefinition(layout),noColumnBalance(layout),round(m.top),round(m.bottom)];
+  }),
     getComputedStyle(root).lineHeight,getComputedStyle(root).letterSpacing,metrics.evenOffset||0]);
   const current=positionedPlans.get(root);
   if (current?.doc===view.state.doc&&current.signature===signature&&root.classList.contains('word-column-positioned')) return current.plan.pages;
-  const {groups,markers,childCount,complete}=groupBlocks(view,sections,width);
+  const {groups,markers,childCount,complete}=groupBlocks(view,sections,width,metrics);
   if (!complete) return null;
   measureGroups(view,groups);
   const plan=planColumns(groups,width,height);
@@ -251,9 +261,10 @@ function positionColumns(view,sections,metrics) {
   const parts=markers.map(marker=>Decoration.node(marker.pos,marker.end,{class:'word-column-hidden'}));
   for (const item of plan.placements) {
     const mirror=item.page%2===1?(metrics.evenOffset||0):0;
+    const topSuppress=item.suppressTopMargin ? ';margin-top:0' : '';
     parts.push(Decoration.node(item.pos,item.end,{
       class:item.compact?'word-positioned-block word-justify-fit':'word-positioned-block','data-word-column-lane':String(item.column),
-      style:`--word-column-top:${item.page*step+item.y}px;--word-column-left:${item.left+mirror}px;--word-column-width:${item.width}px`,
+      style:`--word-column-top:${item.page*step+item.y}px;--word-column-left:${item.left+mirror}px;--word-column-width:${item.width}px${topSuppress}`,
     }));
   }
   if (plan.dividers.length) {

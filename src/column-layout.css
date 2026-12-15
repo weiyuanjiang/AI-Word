@@ -28,7 +28,7 @@
   height:var(--word-column-document-height);
 }
 .document .word-positioned-block {
-  position:absolute;
+  position:absolute !important;
   top:var(--word-column-top);
   left:var(--word-column-left);
   width:var(--word-column-width);
@@ -50,6 +50,11 @@
   column-count:auto;
 }
 .word-column-measure-slot { display:flow-root; }
+.word-column-measure-slot .word-object:is([data-word-wrap='square'],[data-word-wrap='tight'],[data-word-wrap='through']) .word-object-frame {
+  position:absolute;
+  float:none;
+  margin:0;
+}
 .document .word-justify-fit { word-spacing:-.15em; }
 .word-dialog.office-column-dialog { width:min(437px,calc(100vw - 24px)); }
 .office-column-presets { display:flex; justify-content:space-around; gap:5px; align-items:start; }

@@ -2,34 +2,17 @@
   "name": "ai-word",
   "productName": "AI-Word",
   "version": "0.6.3",
-  "description": "AI-Word 本地文档编辑器",
+  "description": "AI-Word 本地文档编辑器（纯 Rust + WebAssembly 原生内核）",
   "author": "AI-Word",
   "private": true,
   "type": "module",
-  "main": "electron/main.cjs",
   "scripts": {
-    "build": "vite build --base=./",
-    "start": "npm run build && electron .",
-    "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder --win portable"
-  },
-  "build": {
-    "appId": "local.word.electron",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**",
-      "electron/**",
-      "package.json",
-      "!node_modules/**/*"
-    ],
-    "win": {
-      "icon": "public/ai-word.ico",
-      "signExecutable": false,
-      "target": "portable"
-    },
-    "artifactName": "AI-Word-${version}-${arch}.${ext}"
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:web": "vite build --base=./",
+    "build": "node scripts/build-wasm.mjs && vite build --base=./ && cargo build -p ai-word-desktop --release",
+    "start": "cargo run -p ai-word-desktop --release",
+    "dist": "node scripts/package-release.mjs",
+    "test": "node tests/word-ui.mjs && node tests/ai-ui.mjs"
   },
   "dependencies": {
     "@tiptap/core": "3.35.0",
@@ -56,8 +39,6 @@
     "wink-lemmatizer": "3.0.4"
   },
   "devDependencies": {
-    "electron": "45.4.1",
-    "electron-builder": "26.18.0",
     "playwright-core": "1.65.1",
     "vite": "8.3.8"
   }

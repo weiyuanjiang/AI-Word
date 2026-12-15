@@ -1,6 +1,7 @@
 import { dimensions, effectiveMargins, lineNumberSettings, pageBorderSettings, pageSides } from './model.js';
 import { DOMSerializer, Fragment } from '@tiptap/pm/model';
 import { fieldName } from './word-fields.js';
+import { formatWordOrdinal } from './word-numbering.js';
 
 const mmToPx = 96/25.4;
 const ptToPx = 96/72;
@@ -77,13 +78,17 @@ function visualLines(element) {
   const range=doc.createRange();
   const rects=[];
   const floating='[data-word-object]:not([data-word-wrap="inline"])';
+  if (element.hasAttribute('data-word-toc-row')) {
+    const rect=element.getBoundingClientRect();
+    return rect.height>0 ? [rect] : [];
+  }
   for (let text=walker.nextNode();text;text=walker.nextNode()) {
     if (!text.nodeValue || text.parentElement.closest(`.page-spacer,${floating}`)) continue;
     range.selectNodeContents(text);
     for (const rect of range.getClientRects()) if (rect.height>0) rects.push(rect);
   }
-  for (const item of element.querySelectorAll('br, img, .word-field')) {
-    if (item.closest(`.word-wrap-flow,${floating}`)) continue;
+  for (const item of element.querySelectorAll('br:not(.ProseMirror-trailingBreak), img, .word-field')) {
+    if (item.closest(`.word-wrap-flow,.page-spacer,${floating}`)) continue;
     const rect=item.getBoundingClientRect();
     if (rect.height>0) rects.push(rect);
   }
@@ -160,7 +165,72 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
   const display=Boolean(metrics && count);
   const hasStory=sections.some(section=>section.layout.nativeSection?.stories?.length);
   sheet.classList.toggle('word-native-stories',display && hasStory);
-  if (!display || !hasStory && !sections.some(section=>section.layout.border||section.layout.lineNumbers)) {
+  if (!display) {
+    overlay?.remove();
+    return;
+  }
+  const step=metrics.pageHeight+metrics.gap;
+  const origin=sheet.getBoundingClientRect().top;
+  const starts=[{page:1,layout:sections[0].layout}];
+  for (const [index,section] of sections.slice(0,-1).entries()) {
+    const marker=editor.view.nodeDOM(section.pos);
+    if (!marker?.getBoundingClientRect) continue;
+    const following=Math.floor((marker.getBoundingClientRect().bottom-origin)/metrics.zoom/step)+1;
+    const page=Math.max(starts.at(-1).page,following);
+    if (page>starts.at(-1).page) starts.push({page,layout:sections[index+1].layout});
+  }
+  /// 预计算每一页所属分节的逻辑页码（支持 pgNumType 罗马数字、字母与重新起始编号）及节内总页数。
+  const pageNumbers = new Array(count + 1);
+  const sectionPageCounts = new Map();
+  let runningPage = 0;
+  for (let index = 1; index <= count; index++) {
+    const sectionIdx = starts.findLastIndex(start => start.page <= index);
+    const section = starts[sectionIdx];
+    const startOverride = section.layout.pageNumberStart;
+    if (index === section.page && startOverride != null && Number.isFinite(Number(startOverride))) {
+      runningPage = Number(startOverride);
+    } else {
+      runningPage = index === 1 ? 1 : runningPage + 1;
+    }
+    const fmt = section.layout.pageNumberFormat || 'decimal';
+    pageNumbers[index] = {
+      text: formatWordOrdinal(runningPage, fmt),
+      sectionIdx,
+    };
+    sectionPageCounts.set(sectionIdx, (sectionPageCounts.get(sectionIdx) || 0) + 1);
+  }
+  /// 同步文档正文（如封面表格「共 X 页」）中的 NUMPAGES / PAGE / SECTIONPAGES 域显示值，不触发脏标记。
+  const fieldUpdates = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== 'wordField') return;
+    const name = fieldName(node.attrs.instruction);
+    let nextVal = null;
+    if (name === 'NUMPAGES') {
+      nextVal = String(count);
+    } else if (name === 'PAGE' || name === 'SECTIONPAGES') {
+      const dom = editor.view.nodeDOM(pos);
+      const p = dom?.getBoundingClientRect
+        ? 1 + Math.max(0, Math.min(count - 1, Math.floor((dom.getBoundingClientRect().top - origin) / metrics.zoom / step)))
+        : 1;
+      const pInfo = pageNumbers[p];
+      nextVal = name === 'PAGE'
+        ? (pInfo?.text ?? String(p))
+        : String(sectionPageCounts.get(pInfo?.sectionIdx) || count);
+    }
+    if (nextVal !== null && node.attrs.value !== nextVal) {
+      fieldUpdates.push({ pos, attrs: { ...node.attrs, value: nextVal } });
+    }
+  });
+  if (fieldUpdates.length) {
+    const tr = editor.state.tr.setMeta('addToHistory', false).setMeta('preventUpdate', true).setMeta('skipRevision', true);
+    for (const u of fieldUpdates) tr.setNodeMarkup(u.pos, undefined, u.attrs);
+    editor.view.dispatch(tr);
+  }
+  const notes = Array.isArray(metrics?.notes) ? metrics.notes : [];
+  const footnoteMap = new Map(notes.filter(n => n.kind === 'footnote').map(n => [n.id, n]));
+  const endnoteMap = new Map(notes.filter(n => n.kind === 'endnote').map(n => [n.id, n]));
+  const hasNotes = footnoteMap.size > 0 || endnoteMap.size > 0;
+  if (!hasStory && !hasNotes && !sections.some(section=>section.layout.border||section.layout.lineNumbers)) {
     overlay?.remove();
     return;
   }
@@ -172,28 +242,48 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
   }
   const owner=overlay.ownerDocument;
   const content=owner.createDocumentFragment();
-  const step=metrics.pageHeight+metrics.gap;
   const [width]=dimensions(layout);
-  const origin=sheet.getBoundingClientRect().top;
-  const starts=[{page:1,layout:sections[0].layout}];
   const serializer=hasStory ? DOMSerializer.fromSchema(editor.schema) : null;
   const prepared=new WeakMap();
   function storyTemplate(story) {
     if (prepared.has(story)) return prepared.get(story);
     const source=Fragment.fromArray(story.content.map(node=>editor.schema.nodeFromJSON(node)));
     const rendered=serializer.serializeFragment(source,{document:owner});
+    for (const tbl of rendered.querySelectorAll('table')) {
+      if (tbl.querySelector(':scope > colgroup')) continue;
+      const firstRow = tbl.querySelector(':scope > tbody > tr, :scope > tr');
+      if (!firstRow) continue;
+      const widths = [];
+      for (const cell of firstRow.children) {
+        const raw = cell.getAttribute('colwidth');
+        if (raw) {
+          for (const part of raw.split(',')) {
+            const w = parseFloat(part);
+            widths.push(Number.isFinite(w) && w > 0 ? w : null);
+          }
+        } else {
+          const span = Math.max(1, Number(cell.getAttribute('colspan')) || 1);
+          for (let s = 0; s < span; s++) widths.push(null);
+        }
+      }
+      if (widths.some(Boolean)) {
+        const colgroup = owner.createElement('colgroup');
+        for (const w of widths) {
+          const col = owner.createElement('col');
+          if (w) col.style.width = `${w}px`;
+          colgroup.append(col);
+        }
+        tbl.prepend(colgroup);
+      }
+    }
     prepared.set(story,rendered);
     return rendered;
   }
-  for (const [index,section] of sections.slice(0,-1).entries()) {
-    const marker=editor.view.nodeDOM(section.pos);
-    if (!marker?.getBoundingClientRect) continue;
-    const following=Math.floor((marker.getBoundingClientRect().bottom-origin)/metrics.zoom/step)+1;
-    const page=Math.max(starts.at(-1).page,following);
-    if (page>starts.at(-1).page) starts.push({page,layout:sections[index+1].layout});
-  }
   for (let index=1;index<=count;index++) {
     const section=starts.findLast(start=>start.page<=index);
+    const pageInfo = pageNumbers[index];
+    const formattedPage = pageInfo?.text ?? String(index);
+    const sectionTotal = String(sectionPageCounts.get(pageInfo?.sectionIdx) || count);
     const variant=index===section.page && section.layout.differentFirstPage ? 'first' :
       section.layout.evenAndOdd && index%2===0 ? 'even' : 'default';
     if (hasStory) for (const kind of ['header','footer']) {
@@ -210,10 +300,11 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
       label.style.right=`${margin.right}mm`;
       label.style.top=`${(index-1)*step+(kind==='header'?(section.layout.headerDistance??12.7)*mmToPx:metrics.pageHeight-(section.layout.footerDistance??12.7)*mmToPx)}px`;
       if (unchanged) label.append(storyTemplate(story).cloneNode(true));
-      else label.textContent=[visible.text,visible.pageNumber?String(index):''].filter(Boolean).join('\n');
+      else label.textContent=[visible.text,visible.pageNumber?formattedPage:''].filter(Boolean).join('\n');
       for (const token of label.querySelectorAll('[data-word-field]')) {
         const name=fieldName(token.dataset.wordField);
-        if (name==='PAGE') token.textContent=String(index);
+        if (name==='PAGE') token.textContent=formattedPage;
+        if (name==='SECTIONPAGES') token.textContent=sectionTotal;
         if (name==='NUMPAGES') token.textContent=String(count);
       }
       content.append(label);
@@ -238,6 +329,76 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
     label.style.top=`${number.top}px`;
     label.textContent=number.value;
     content.append(label);
+  }
+  if (hasNotes) {
+    const pageFootnotes = new Map();
+    const collectedEndnotes = [];
+    const seenFn = new Set();
+    const seenEn = new Set();
+    for (const ref of editor.view.dom.querySelectorAll('sup[data-footnote]')) {
+      const id = ref.getAttribute('data-footnote');
+      if (footnoteMap.has(id) && !seenFn.has(id)) {
+        seenFn.add(id);
+        const rect = ref.getBoundingClientRect();
+        const p = rect.height > 0
+          ? 1 + Math.max(0, Math.min(count - 1, Math.floor((rect.top - origin) / metrics.zoom / step)))
+          : 1;
+        if (!pageFootnotes.has(p)) pageFootnotes.set(p, []);
+        pageFootnotes.get(p).push(footnoteMap.get(id));
+      } else if (endnoteMap.has(id) && !seenEn.has(id)) {
+        seenEn.add(id);
+        collectedEndnotes.push(endnoteMap.get(id));
+      }
+    }
+    for (const [p, fnList] of pageFootnotes) {
+      const sec = starts.findLast(start => start.page <= p) || starts[0];
+      const margin = effectiveMargins(sec.layout, p);
+      const box = owner.createElement('div');
+      box.className = 'word-page-footnotes document';
+      box.style.left = `${margin.left}mm`;
+      box.style.right = `${margin.right}mm`;
+      box.style.top = `${(p - 1) * step + metrics.pageHeight - margin.bottom * mmToPx - 4}px`;
+      const sep = owner.createElement('div');
+      sep.className = 'word-note-separator';
+      box.append(sep);
+      for (const fn of fnList) {
+        const item = owner.createElement('div');
+        item.className = 'word-page-note-item';
+        const sup = owner.createElement('sup');
+        sup.textContent = fn.label || '1';
+        item.append(sup, ' ' + (fn.text || ''));
+        box.append(item);
+      }
+      content.append(box);
+    }
+    if (collectedEndnotes.length) {
+      const lastPage = count;
+      const sec = starts.findLast(start => start.page <= lastPage) || starts[0];
+      const margin = effectiveMargins(sec.layout, lastPage);
+      const proseChildren = [...editor.view.dom.children].filter(el => !el.classList.contains('page-spacer') && !el.classList.contains('paginated-break'));
+      const lastEl = proseChildren.at(-1);
+      const lastBottom = lastEl?.getBoundingClientRect
+        ? (lastEl.getBoundingClientRect().bottom - origin) / metrics.zoom
+        : ((lastPage - 1) * step + margin.top * mmToPx + 40);
+      const maxEndTop = (lastPage - 1) * step + metrics.pageHeight - margin.bottom * mmToPx - (24 + collectedEndnotes.length * 28);
+      const box = owner.createElement('div');
+      box.className = 'word-page-endnotes document';
+      box.style.left = `${margin.left}mm`;
+      box.style.right = `${margin.right}mm`;
+      box.style.top = `${Math.max((lastPage - 1) * step + margin.top * mmToPx, Math.min(lastBottom + 14, maxEndTop))}px`;
+      const sep = owner.createElement('div');
+      sep.className = 'word-note-separator';
+      box.append(sep);
+      for (const en of collectedEndnotes) {
+        const item = owner.createElement('div');
+        item.className = 'word-page-note-item';
+        const sup = owner.createElement('sup');
+        sup.textContent = en.label || 'i';
+        item.append(sup, ' ' + (en.text || ''));
+        box.append(item);
+      }
+      content.append(box);
+    }
   }
   overlay.replaceChildren(content);
 }

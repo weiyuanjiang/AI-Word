@@ -356,12 +356,12 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     applyPrintTextFlow(flow,layout,language);
     output.body.append(flow);
   }
-  const themedHeading = layout.theme === 'elegant' ? '#365f44' : layout.theme === 'simple' ? '#333333' : '#2f5496';
+  const themedHeading = layout.theme === 'elegant' ? '#365f44' : layout.theme === 'simple' ? '#333333' : '#000000';
   const css = `
     ${pages}
     * { box-sizing:border-box; -webkit-print-color-adjust:exact; }
     html,body { margin:0; color:#202020; background:${layout.color}; }
-    .document { font:11pt/1.16 DengXian, "Microsoft YaHei", sans-serif; white-space:pre-wrap; text-align:left; overflow-wrap:break-word; ${layout.hyphens ? 'hyphens:auto;' : ''} }
+    .document { font:11pt/1.16 DengXian, "Microsoft YaHei", sans-serif; white-space:pre-wrap; text-align:left; text-autospace:normal; overflow-wrap:break-word; ${layout.hyphens ? 'hyphens:auto;' : ''} }
     .print-column-run { min-height:1px; }
     .print-column-run + .print-column-run { break-before:page; }
     .print-column-page { position:relative; box-sizing:border-box; }

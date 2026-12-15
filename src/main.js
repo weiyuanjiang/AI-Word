@@ -6,6 +6,7 @@ import './word-import-layout.css';
 import './word-equations.css';
 import './word-ink-tools.css';
 import './word-menu-states.css';
+import './ai-ui.css';
 /** @brief 渲染进程标题与应用发布名称一致。 */
 import { productName } from '../package.json';
 import * as fileScreens from './backstage.js';
@@ -47,6 +48,7 @@ import { fontPickerMenu, fontSizePoints } from './font-picker.js';
 import { wordSelectionFont } from './word-typography.js';
 import { loadQuickTables, quickTableMenu } from './quick-table-gallery.js';
 import { loadWordMapBoundaries } from './chart-map-boundaries.js';
+import { rustWasmReady } from './rust-wasm.js';
 import { dismissMapDataWindow } from './chart-tools.js';
 import { showTrustCenter } from './word-trust-ui.js';
 import { tableDesignSelection } from './table-design.js';
@@ -57,6 +59,7 @@ import { activeQuickStyle, quickCustomStyleRules, quickStyleChoices } from './wo
 import { wordManagedStyleRules, wordStyleChoices, wordUsedStyles } from './word-style-management.js';
 import { bibliographyStyle, normalizeBibliographySource } from './word-bibliography.js';
 import { wordReviewAppearance, wordReviewRules } from './word-review-options.js';
+import { createAiWorkspace } from './ai-ui.js';
 
 const desktop = window.desktop;
 const { renderBackstage, renderRecent } = fileScreens;
@@ -176,6 +179,16 @@ const keyTips = createKeyTips({ tab:()=>state.tab,backstage:()=>state.backstage,
 const macroTools = createMacroTools({ state,currentEditor:()=>editor,isEditable:()=>state.open&&isEditable(),desktop,notify,setLayout,
   openWord: (mode,name) => fileTask(() => openDocumentInWord(mode,name)),
   refresh:() => { updateMacroIndicators(); syncRibbon(); } });
+const aiWorkspace = createAiWorkspace({
+  desktop,
+  getEditor: () => editor,
+  getDocument: () => state.document,
+  setLayout,
+  isEditable: () => state.open && isEditable(),
+  isOpen: () => state.open && !state.backstage,
+  notify,
+  hideMiniToolbar,
+});
 
 function updateMacroIndicators() {
   state.macroStatus=macroTools.status();
@@ -515,9 +528,10 @@ function syncPage() {
     /// 竖排文档的文字栏高度取真实正文范围，独立于页面空白的显示方式。
     sheet.style.setProperty('--word-text-body-height',`${Math.max(10,height-margins.top-margins.bottom)}mm`);
     sheet.style.setProperty('--zoom',state.prefs.zoom/100);
-    sheet.style.setProperty('--columns',layout.columns);
+    sheet.style.setProperty('--columns',sections().length>1 && state.mode!=='web' ? 1 : layout.columns);
+    sheet.style.setProperty('--word-line-unit',lineGrid(layout)?'1.25':'1.16');
     sheet.style.setProperty('--page-color',layout.color);
-    sheet.style.setProperty('--heading-color',layout.theme==='elegant'?'#365f44':layout.theme==='simple'?'#333333':'#2f5496');
+    sheet.style.setProperty('--heading-color',layout.theme==='elegant'?'#365f44':layout.theme==='simple'?'#333333':'#000000');
     for (const [name,value] of Object.entries(margins)) sheet.style.setProperty(`--margin-${name}`,`${value}mm`);
     sheet.style.setProperty('--header-distance',`${layout.headerDistance??15}mm`);
     sheet.style.setProperty('--footer-distance',`${layout.footerDistance??17.5}mm`);
@@ -605,10 +619,9 @@ function schedulePagination() {
     const height=mmToPixels(dimensions(layout)[1]-(compact?margins.top+margins.bottom-3:0));
     const metrics = { pageHeight:height,top:mmToPixels(compact?1.5:margins.top),bottom:mmToPixels(compact?1.5:margins.bottom),
       zoom:state.prefs.zoom/100,gap:compact?2:canvasPageGap,flipMargins:facingPages(layout),
-      evenOffset:mmToPixels(effectiveMargins(layout,2).left-margins.left) };
+      evenOffset:mmToPixels(effectiveMargins(layout,2).left-margins.left),notes:state.document.notes };
     for (const [view,region,sheet] of [[primaryEditor,canvas,page],[lowerEditor,lowerCanvas,lowerPage]]) {
       if (!view) continue;
-      region.classList.toggle('page-flow',paged);
       /// 设置阅读语言以便 Chromium 离线文字排版选择对应的断字规则。
       const prose=view.view.dom;
       prose.lang=state.prefs.language||'zh-CN';
@@ -618,12 +631,49 @@ function schedulePagination() {
       else delete prose.dataset.wordFlow;
       /// 文档的正文样式与分页使用同一项字符网格开关。
       const gridFont=state.document.layout.styleManagement?.entries?.Normal?.font||state.document.layout.defaultTextFormat;
-      const singleCount=paginateEditor(view,paged?metrics:null,layout.documentGrid==='snapToChars'&&gridFont?.snapToGrid!==false,{sections:layouts,mixed:vertical&&!flow});
-      const count=paginateColumns(view,layouts,multi?metrics:null)??singleCount;
+      const snapGrid=layout.documentGrid==='snapToChars'&&gridFont?.snapToGrid!==false;
+      const sectionDisp={sections:layouts,mixed:vertical&&!flow};
+      let activeMetrics = metrics;
+      let count = multi ? paginateColumns(view,layouts,activeMetrics) : null;
+      const useSingleFlow = paged || (sheetMode && !flow && count == null);
+      region.classList.toggle('page-flow', useSingleFlow);
+      let singleCount = paginateEditor(view,useSingleFlow?activeMetrics:null,snapGrid,sectionDisp);
+      count ??= singleCount;
       region.classList.toggle('page-segmented',count>1);
-      sheet.style.minHeight = count>1 ? `${height*count+metrics.gap*(count-1)}px` : '';
-      const estimate=Math.max(1,Math.ceil((sheet.getBoundingClientRect().height/metrics.zoom-1)/height));
-      renderPageAppearance(view,sheet,layouts,layout,sheetMode?{...metrics,gap:count>1?metrics.gap:0}:null,count||estimate);
+      sheet.style.minHeight = count>1 ? `${height*count+activeMetrics.gap*(count-1)}px` : '';
+      let estimate=Math.max(1,Math.ceil((sheet.getBoundingClientRect().height/activeMetrics.zoom-1)/height));
+      renderPageAppearance(view,sheet,layouts,layout,sheetMode?{...activeMetrics,gap:count>1?activeMetrics.gap:0}:null,count||estimate);
+      /// 遵循 Word 正页边距规则：当原生页眉或页脚实际高度超出设定页边距时自动下推正文，杜绝页眉与正文或续表重叠。
+      if (paged && !compact) {
+        const stepPx = height + (count > 1 ? activeMetrics.gap : 0);
+        let neededTop = activeMetrics.top;
+        let neededBottom = activeMetrics.bottom;
+        for (const hdr of sheet.querySelectorAll(':scope > .word-page-appearance > .word-native-header')) {
+          const localTop = ((parseFloat(hdr.style.top) || 0) % stepPx + stepPx) % stepPx;
+          const h = hdr.getBoundingClientRect().height / activeMetrics.zoom;
+          if (h > 0) neededTop = Math.max(neededTop, localTop + h + 3);
+        }
+        for (const ftr of sheet.querySelectorAll(':scope > .word-page-appearance > .word-native-footer')) {
+          const anchorTop = ((parseFloat(ftr.style.top) || 0) % stepPx + stepPx) % stepPx;
+          const localBottom = Math.max(0, height - anchorTop);
+          const h = ftr.getBoundingClientRect().height / activeMetrics.zoom;
+          if (h > 0) neededBottom = Math.max(neededBottom, localBottom + h + 3);
+        }
+        const wrap = sheet.parentElement;
+        if (wrap) {
+          wrap.style.setProperty('--margin-top', `${neededTop > activeMetrics.top + 1 ? (neededTop * 25.4 / 96).toFixed(2) : margins.top}mm`);
+          wrap.style.setProperty('--margin-bottom', `${neededBottom > activeMetrics.bottom + 1 ? (neededBottom * 25.4 / 96).toFixed(2) : margins.bottom}mm`);
+        }
+        if (neededTop > activeMetrics.top + 1 || neededBottom > activeMetrics.bottom + 1) {
+          activeMetrics = { ...activeMetrics, top: neededTop, bottom: neededBottom };
+          singleCount = paginateEditor(view, activeMetrics, snapGrid, sectionDisp);
+          count = paginateColumns(view, layouts, multi ? activeMetrics : null) ?? singleCount;
+          region.classList.toggle('page-segmented', count > 1);
+          sheet.style.minHeight = count > 1 ? `${height * count + activeMetrics.gap * (count - 1)}px` : '';
+          estimate = Math.max(1, Math.ceil((sheet.getBoundingClientRect().height / activeMetrics.zoom - 1) / height));
+          renderPageAppearance(view, sheet, layouts, layout, { ...activeMetrics, gap: count > 1 ? activeMetrics.gap : 0 }, count || estimate);
+        }
+      }
       /// 横页用可编辑的横向分栏布局，依据内容溢出计算页数和画布宽度。
       if (state.mode==='side') {
         const step=sidePageWidth()/metrics.zoom;
@@ -631,6 +681,25 @@ function schedulePagination() {
         sheet.style.setProperty('--side-page-count',horizontalCount);
         canvasPageCounts.set(region,horizontalCount);
       } else canvasPageCounts.set(region,count);
+      if (region === canvas) {
+        const sheetRect = sheet.getBoundingClientRect();
+        const stepPx = (height + ((count || 1) > 1 ? activeMetrics.gap : 0)) * activeMetrics.zoom;
+        if (sheetRect.height > 10 && stepPx > 20) {
+          const hp = {};
+          let cIdx = 0;
+          view.state.doc.forEach((node, pos) => {
+            const idx = cIdx++;
+            const lvl = node.attrs?.wordOutlineLevel || (node.type.name === 'heading' ? node.attrs?.level : null);
+            if (!lvl) return;
+            const dom = view.view.nodeDOM(pos);
+            if (dom?.getBoundingClientRect) {
+              const relY = Math.max(0, dom.getBoundingClientRect().top - sheetRect.top);
+              hp[idx] = Math.max(1, Math.floor(relY / stepPx) + 1);
+            }
+          });
+          state.headingPages = hp;
+        }
+      }
     }
     syncStatus();
   });
@@ -788,6 +857,7 @@ function renderShell() {
   workspace.hidden = showingFile;
   backstage.hidden = !showingFile;
   if (showingFile) {
+    aiWorkspace.closeInlineBar();
     renderBackstage(state,backstage);
     if (state.open && state.backstage === 'print') {
       void renderPrintPreview($('#backstage-preview'));
@@ -799,6 +869,7 @@ function renderShell() {
     updatePane();
     syncStatus();
   }
+  aiWorkspace.syncDocument();
   $('#edit-mode-label').textContent = ['read','native'].includes(state.mode) || state.restricted ? '查看' : state.tracking ? '审阅' : '编辑';
   updateMacroIndicators();
   keyTips.sync();
@@ -945,6 +1016,7 @@ function onEditorUpdate({ editor: instance, transaction, appendedTransactions=[]
     else if (state.navTab === 'headings') renderNavigation();
     syncRibbon();
     if (['comments','revisions','objects'].includes(state.side)) updatePane();
+    aiWorkspace.syncDocument();
     schedulePagination();
   },80);
 }
@@ -997,11 +1069,15 @@ function applySharedDocument(next) {
 
 function mountEditor(content,mount,region) {
   const instance = createEditor(document.createElement('div'),content,{
-    update:onEditorUpdate,selection:() => { if(editor===instance){ if(activeSection().index!==visibleSection)syncPage();syncRibbon();syncStatus(); } },trackTyping:() => state.tracking&&!state.merge.preview,
+    update:onEditorUpdate,selection:() => { if(editor===instance){ if(activeSection().index!==visibleSection)syncPage();syncRibbon();syncStatus();aiWorkspace.syncSelection(); } },trackTyping:() => state.tracking&&!state.merge.preview,
     editable:isEditable,openLink:url => desktop.openLink(url).catch(report),revisionAuthor:()=>state.prefs.author||'作者',
     trackFormatting:()=>state.prefs.reviewAppearance?.trackFormat!==false,
     editTextBox:()=>void dispatch('editTextBox'),editEquation:()=>void dispatch('equationEdit'),
     allowTextDrag:()=>state.prefs.allowTextDrag!==false,
+    onAcceptAiHunk: id => aiWorkspace.acceptHunk(id),
+    onRejectAiHunk: id => aiWorkspace.rejectHunk(id),
+    onCompareAiHunk: id => aiWorkspace.compareHunk(id),
+    onFocusAiHunk: (id, scroll) => aiWorkspace.focusHunk(id, scroll),
     /// 目录使用活动视图的真实页码，未排版时保留显式分页的结果。
     pageAt:position=>app.pageAt(position),
     /// 编辑器在每次输入和超链接操作时读取当前设置。
@@ -1034,10 +1110,15 @@ function mountEditor(content,mount,region) {
   return instance;
 }
 
+window.addEventListener('word-embedded-font-loaded', () => {
+  if (state.open && !workspace.hidden) schedulePagination();
+});
+
 function updateDocument(next,shared) {
   /// 浮动工作表只归属当前文档，切换时释放它的输入和事件处理器。
   dismissMapDataWindow();
   closeNativeLayout();
+  aiWorkspace.resetStage?.();
   const previous = primaryEditor;
   const newEditor = mountEditor(contentWithLayout(next.content,next.layout),$('#editor'),canvas);
   previous?.destroy();
@@ -1211,8 +1292,38 @@ async function saveDocument({ force = false, title = state.document.title, forma
   const data = content || (state.merge.preview && state.merge.original) || editor.getJSON();
   if (fileFormat === 'txt' && current.path && !force) throw new Error('文本副本请通过“另存为”保存。');
   const plainDoc = fileFormat === 'txt' ? editor.schema.nodeFromJSON(data) : null;
+  let headingPages = null;
+  if (!plainDoc && !content && !state.merge.preview && primaryEditor?.view) {
+    try {
+      const sheetRect = page.getBoundingClientRect();
+      const zoom = (state.prefs.zoom || 100) / 100;
+      const layoutForStep = reviewSectionLayout(activeSection());
+      const phPx = dimensions(layoutForStep)[1] * 96 / 25.4;
+      const totalCount = canvasPageCounts.get(canvas) || 1;
+      const stepPx = (phPx + (totalCount > 1 ? canvasPageGap : 0)) * zoom;
+      if (stepPx > 20) {
+        headingPages = {};
+        let childIdx = 0;
+        primaryEditor.state.doc.forEach((node, pos) => {
+          const idx = childIdx++;
+          const lvl = node.attrs?.wordOutlineLevel || (node.type.name === 'heading' ? node.attrs?.level : null);
+          if (!lvl) return;
+          const dom = primaryEditor.view.nodeDOM(pos);
+          if (dom?.getBoundingClientRect) {
+            const box = dom.getBoundingClientRect();
+            if (box.height > 0 && sheetRect.height > 10) {
+              const relY = Math.max(0, box.top - sheetRect.top);
+              headingPages[idx] = Math.max(1, Math.floor(relY / stepPx) + 1);
+            }
+          }
+        });
+        if (!Object.keys(headingPages).length) headingPages = null;
+      }
+    } catch { /* 回退显式分页符页码估算 */ }
+  }
+  headingPages ||= state.headingPages || null;
   const bytes = plainDoc ? new TextEncoder().encode(plainDoc.textBetween(0,plainDoc.content.size,'\r\n')) :
-    writeDocx({ ...saving, title, removePersonalInfo:state.trust?.removePersonalInfo===true },data,fileFormat);
+    writeDocx({ ...saving, title, headingPages, removePersonalInfo:state.trust?.removePersonalInfo===true },data,fileFormat);
   state.recent = await desktop.write(path.path,bytes);
   if (update && !plainDoc && state.document === current) {
     current.path = path.path;
@@ -1715,6 +1826,10 @@ function showMiniToolbar(event) {
   const {selection}=editor.state;
   if (!(selection instanceof TextSelection) || selection.empty || !editor.state.doc.textBetween(selection.from,selection.to,'').trim()) return;
   miniToolbar.innerHTML=miniFormatRibbon(context());
+  const lastRow = miniToolbar.querySelector('.r-row:last-child');
+  if (lastRow) {
+    lastRow.insertAdjacentHTML('beforeend', `<button type="button" class="ai-mini-trigger" data-action="aiInlineEdit" title="AI 行内改写 (Alt+K)">${icon('Sparkles')}<span>AI 改写</span></button>`);
+  }
   paintIcons(miniToolbar);
   miniToolbar.hidden=false;
   miniToolbar.style.left=`${clamp(event.clientX-10,4,innerWidth-miniToolbar.offsetWidth-4)}px`;
@@ -2160,6 +2275,9 @@ async function manageWordStyles(initial) {
 }
 
 const commands = {
+  aiToggle: () => aiWorkspace.toggleSidebar(),
+  aiInlineEdit: () => aiWorkspace.openInlineBar(),
+  aiSettings: () => aiWorkspace.openSettingsDialog(),
   /**
    * @brief 应用文档级设计图库方案并同步功能区。
    * @param {string} value 以逗号分隔的方案类别和标识。
@@ -2683,11 +2801,22 @@ document.addEventListener('pointerout',event=>{
   if (row&&!row.contains(event.relatedTarget)) previewWordMenuChoice(null,row.closest('.popup'));
 });
 
-document.addEventListener('keyup',event => keyTips.keyup(event),true);
+let skipAltKeyTip = false;
+document.addEventListener('keyup',event => {
+  if (skipAltKeyTip && event.key === 'Alt') { skipAltKeyTip = false; keyTips.clear(); return; }
+  keyTips.keyup(event);
+},true);
 document.addEventListener('keydown',event => {
-  /// 信任中心独立管理键盘操作，后台编辑快捷键在其打开时保持停用。
-  if ($('#dialog').open || $('.trust-dialog[open]') || event.isComposing) return;
+  /// 信任中心和 AI 设置弹窗独立管理键盘操作，后台编辑快捷键在其打开时保持停用。
+  if ($('#dialog').open || $('.trust-dialog[open]') || aiWorkspace.isSettingsOpen() || event.isComposing) return;
   const stop = () => { event.preventDefault(); event.stopPropagation(); };
+  if (aiWorkspace.handleShortcut(event)) {
+    if (event.altKey) { skipAltKeyTip = true; keyTips.clear(); }
+    stop();
+    return;
+  }
+  /// 光标位于 AI 侧边栏或行内 AI 浮窗输入控件内时，不拦截用户的正常文字编辑按键。
+  if (event.target.closest?.('#ai-sidebar, #ai-inline-bar')) return;
   if (handleRibbonFontKey(event)) { stop(); return; }
   if (handleWordMenuKey(event)) { stop(); return; }
   /// 用户在功能区设置中指定的按键优先进入正常编辑命令。
@@ -2703,6 +2832,7 @@ document.addEventListener('keydown',event => {
   if (event.key==='Escape') {
     if (!popup.hidden) hidePopup();
     else if (!miniToolbar.hidden) hideMiniToolbar();
+    else if (aiWorkspace.isInlineOpen()) aiWorkspace.closeInlineBar();
     /// 结束对象选择时将光标还给正文。
     else if (state.selectingObjects) {
       state.selectingObjects=false;
@@ -2837,6 +2967,16 @@ window.addEventListener('resize',()=>{
   syncStatus();
 });
 window.addEventListener('blur',() => { if(state.open) documentSync.flush().catch(report); });
+let lastWrapRepaginateAt = 0;
+let wrapRepaginateBurst = 0;
+window.addEventListener('word-wrap-flow-updated', () => {
+  const now = performance.now();
+  if (now - lastWrapRepaginateAt > 350) wrapRepaginateBurst = 0;
+  if (wrapRepaginateBurst >= 3) return;
+  wrapRepaginateBurst++;
+  lastWrapRepaginateAt = now;
+  if (state.open) schedulePagination();
+});
 
 /** @brief 拖放使用与打开对话框相同的本地文档扩展名。 */
 const isDocumentFile = file => /\.(?:doc[xm]?|rtf|odt|pdf|txt)$/i.test(file?.name || '');
@@ -2877,6 +3017,7 @@ desktop.onScroll(fraction => {
 });
 
 async function start() {
+  await rustWasmReady;
   const initial = await desktop.initial();
   state.prefs = { ...defaultPreferences,...initial.settings.preferences };
   /// 以主进程载入和迁移后的信任策略初始化文档窗口。

@@ -165,10 +165,16 @@ export function tableStyleTheme(palette) {
  * @returns {object} 可复用于编辑器和打印 HTML 的属性。
  */
 export function tableStylePresentation(attrs) {
-  /// 文档样式之外的底纹和边框由单元格直接设置继续覆盖。
+  /// 文档样式之外的底纹和边框由单元格直接设置继续覆盖；非图库内置的自定义/旧版 Word 表格样式输出作用域属性供 styles.xml 条件规则匹配。
   const style=wordTableStyle(attrs);
-  if (!style) return {};
   const flags=tableLookFlags(attrs.wordTableLook);
+  const lookStr=Object.keys(flags).filter(key=>flags[key]).join(' ');
+  if (!style) {
+    const rawId=attrs?.wordTableStyleId;
+    return typeof rawId==='string' && /^[\w-]{1,100}$/.test(rawId)
+      ? {'data-word-custom-table-style':rawId,'data-word-table-look':lookStr}
+      : {};
+  }
   const color=tint=>tint==null?'transparent':'var(--word-tbl-tone-'+style.accent+'-'+tint+','+tableStyleTint(neutral,tint)+')';
   const border=style.edges.length?'.5pt solid '+color(style.border):'none';
   const lines=grid.map(edge=>'--word-style-border-'+edge+':'+(style.edges.includes(edge)?border:'none'));

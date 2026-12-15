@@ -1,7 +1,7 @@
 /** @file word-ui.mjs
- *  @brief 验证 Word 界面设置、常用格式按钮和文档格式往返。
+ *  @brief 验证纯 Rust 原生桌面内核下的 Word 界面设置、常用格式按钮和文档格式往返。
  */
-import { _electron as electron } from 'playwright-core';
+import { launchRustWordApp } from './rust-app-harness.mjs';
 import { strict as assert } from 'node:assert';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,10 +12,10 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 const dataDirectory = await mkdtemp(join(tmpdir(), 'word-ui-check-'));
 /** @brief 测试保存的文档放在同一独立目录中。 */
 const documentPath = join(dataDirectory, 'format-check.docx');
-/** @brief 启动生产构建，覆盖真实的 Electron 主进程和渲染进程。 */
-const application = await electron.launch({ args: ['.', `--user-data-dir=${dataDirectory}`] });
+/** @brief 启动纯 Rust 原生生产构建，覆盖真实的 Rust 桌面内核与 WebView2 渲染层。 */
+const application = await launchRustWordApp({ userDataDir: dataDirectory });
 /** @brief 获取测试窗口并记录未捕获的页面异常。 */
-const page = await application.firstWindow();
+const { page } = application;
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 
@@ -44,17 +44,16 @@ async function documentPart(name) {
 
 try {
   /// 让保存对话框返回测试目录中的文件，其他应用行为保持真实。
-  await application.evaluate(({ dialog }, filename) => {
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath: filename });
-  }, documentPath);
+  await application.controlTest({ savePath: documentPath });
 
   /// 检查启动页导航图标和空白文档的默认外观。
   await page.locator('[data-action="new"][data-arg="0"]').first().waitFor();
   assert.equal(await page.locator('.backstage-nav [data-arg="home"] svg').count(), 1);
-  /// 检查两个进程使用相同的产品名称，并确保测试目录与会话隔离。
+  /// 检查原生 Rust 进程使用相同的产品名称，并确保测试目录与会话隔离。
   assert.equal(await page.title(), 'AI-Word');
-  assert.equal(await application.evaluate(({app})=>app.getName()), 'AI-Word');
-  assert.equal(await application.evaluate(({app})=>app.getPath('userData')), dataDirectory);
+  const appInfo = await application.controlTest({});
+  assert.equal(appInfo.appName, 'AI-Word');
+  assert.equal(appInfo.userData, dataDirectory);
   /// 从帐户页打开关于窗口并等待实际加载的产品 Logo。
   await page.locator('.backstage-nav [data-arg="account"]').click();
   await page.getByRole('button',{name:'关于 AI-Word',exact:true}).click();
@@ -198,17 +197,11 @@ try {
   await page.locator('[name="skipBackstage"]').check();
   await page.locator('#dialog-form button[type="submit"]').click();
   const shortcutPath = join(dataDirectory,'shortcut-save.docm');
-  await application.evaluate(({ dialog }, filename) => {
-    globalThis.wordTestSaveOptions = null;
-    dialog.showSaveDialog = async (_window,options) => {
-      globalThis.wordTestSaveOptions = options;
-      return { canceled:false, filePath:filename };
-    };
-  },shortcutPath);
+  await application.controlTest({ savePath: shortcutPath });
   await page.locator('.document').press('Control+S');
   await page.waitForFunction(() => document.title.includes('shortcut-save'));
-  const saveOptions = await application.evaluate(() => globalThis.wordTestSaveOptions);
-  assert.equal(saveOptions.filters[0].extensions[0], 'docm');
+  const afterSaveInfo = await application.controlTest({});
+  assert.equal(afterSaveInfo.lastSaveExtensions[0], 'docm');
   assert.ok((await readFile(shortcutPath)).byteLength > 0);
   /// 提供本机 Word 生成的样本时，验证图表及嵌入工作簿的完整保留。
   const chartFixture = process.env.WORD_CHART_FIXTURE;
@@ -229,10 +222,7 @@ try {
     await page.locator('[data-action="tab"][data-arg="file"]').click();
     await page.locator('[data-action="closeDocument"]').click();
     const chartCopy = join(dataDirectory,'chart-copy.docx');
-    await application.evaluate(({ dialog }, paths) => {
-      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[paths.source] });
-      dialog.showSaveDialog = async () => ({ canceled:false, filePath:paths.copy });
-    }, { source:extendedFixture, copy:chartCopy });
+    await application.controlTest({ openPath: extendedFixture, savePath: chartCopy });
     await page.locator('[data-action="openBackstage"][data-arg="open"]').first().click();
     await page.locator('[data-action="open"]').first().click();
     await page.locator('.document [data-word-object="wordChart"] .word-chart-preview').waitFor();
@@ -258,10 +248,7 @@ try {
     await page.locator('[data-action="tab"][data-arg="file"]').click();
     await page.locator('[data-action="closeDocument"]').click();
     const secondCopy = join(dataDirectory,'chart-copy-2.docx');
-    await application.evaluate(({ dialog }, paths) => {
-      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[paths.source] });
-      dialog.showSaveDialog = async () => ({ canceled:false, filePath:paths.copy });
-    }, { source:chartCopy, copy:secondCopy });
+    await application.controlTest({ openPath: chartCopy, savePath: secondCopy });
     await page.locator('[data-action="openBackstage"][data-arg="open"]').first().click();
     await page.locator('[data-action="open"]').first().click();
     await page.locator('.document [data-word-object="wordChart"] .word-chart-preview').waitFor();
@@ -281,5 +268,5 @@ try {
   console.log('界面默认值、选项持久化、格式标记、下划线及列表保存检查通过。');
 } finally {
   /// 退出测试应用；测试目录保留用于检查测试结果。
-  await application.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  await application.close();
 }

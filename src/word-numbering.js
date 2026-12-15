@@ -1,11 +1,64 @@
 import { paragraph } from './model.js';
-import { attr, child, children, esc, float, nativeElement, nativeXml, val, w } from './word-xml.js';
+import { attr, child, children, esc, float, nativeElement, nativeXml, on, val, w } from './word-xml.js';
 import { bulletPresets, findNumberingPreset, multilevelPresets, numberingPresets } from './list-presets.js';
 
 const listType = { upperRoman: 'I', lowerRoman: 'i', upperLetter: 'A', lowerLetter: 'a' };
 const abstractTypes = new Set(['singleLevel', 'multilevel', 'hybridMultilevel']);
 const boundedLevel = value => Math.min(8, Math.max(0, Math.trunc(Number(value) || 0)));
 const startAt = value => float(value) == null ? 1 : Math.trunc(Number(value));
+
+const romanPairs = [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']];
+const cjkDigits = ['零','一','二','三','四','五','六','七','八','九'];
+const heavenlyStems = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
+
+export function formatWordOrdinal(rawValue, format = 'decimal') {
+  const n = Math.trunc(Number(rawValue) || 0);
+  if (format === 'none') return '';
+  if (n <= 0) return String(n);
+  switch (format) {
+    case 'decimalZero':
+      return n < 10 ? `0${n}` : String(n);
+    case 'upperRoman':
+    case 'lowerRoman': {
+      let rest = Math.min(n, 3999);
+      let out = '';
+      for (const [unit, glyph] of romanPairs) {
+        while (rest >= unit) { out += glyph; rest -= unit; }
+      }
+      return format === 'lowerRoman' ? out.toLowerCase() : out;
+    }
+    case 'upperLetter':
+    case 'lowerLetter': {
+      const idx = (n - 1) % 26;
+      const repeat = Math.floor((n - 1) / 26) + 1;
+      const ch = String.fromCharCode((format === 'lowerLetter' ? 97 : 65) + idx);
+      return ch.repeat(repeat);
+    }
+    case 'chineseCounting':
+    case 'chineseCountingThousand':
+    case 'japaneseCounting':
+    case 'taiwaneseCounting':
+    case 'ideographDigital': {
+      if (format === 'ideographDigital') return [...String(n)].map(d => cjkDigits[Number(d)] ?? d).join('');
+      if (n < 10) return cjkDigits[n];
+      if (n < 20) return n === 10 ? '十' : `十${cjkDigits[n % 10]}`;
+      if (n < 100) {
+        const tens = Math.floor(n / 10);
+        const ones = n % 10;
+        return `${cjkDigits[tens]}十${ones ? cjkDigits[ones] : ''}`;
+      }
+      return String(n);
+    }
+    case 'ideographTraditional':
+      return heavenlyStems[(n - 1) % heavenlyStems.length] || String(n);
+    case 'decimalEnclosedCircle':
+      return n >= 1 && n <= 20 ? String.fromCodePoint(0x245f + n) : String(n);
+    case 'numberInDash':
+      return `- ${n} -`;
+    default:
+      return String(n);
+  }
+}
 
 function levelDefinitions(root) {
   return new Map(children(root, 'lvl').map(level => [boundedLevel(attr(level, 'ilvl')), level]));
@@ -82,6 +135,12 @@ export function readNumbering(root, styles, warnings, pictureBullets = new Map()
     const kind = format === 'bullet' ? 'bulletList' : 'orderedList';
     if (!counters.has(id)) counters.set(id, new Map());
     const values = counters.get(id);
+    for (let parentLvl = 0; parentLvl < level; parentLvl++) {
+      if (!values.has(parentLvl)) {
+        const parentDef = levels.get(parentLvl) || definition;
+        values.set(parentLvl, startAt(template.overrides[parentLvl] ?? val(parentDef, 'start')));
+      }
+    }
     const first = template.overrides[level] ?? val(definition, 'start');
     const start = values.has(level) ? values.get(level) + 1 : startAt(first);
     values.set(level, start);
@@ -99,9 +158,36 @@ export function readNumbering(root, styles, warnings, pictureBullets = new Map()
     const numberStyle = findNumberingPreset(format,symbol,level);
     /// 识别由本项目创建的多级模板，其他文档继续保留原始编号定义。
     const multiName=template.name?.match(/^word-electron-multilevel-(.+)$/)?.[1];
+    /// 按 OOXML lvlText (%1.%2. 等) 与当前多级计数器精确还原 Word 实际编号前缀及后缀空白。
+    const isLegal = Boolean(on(child(definition, 'isLgl')));
+    const pattern = typeof symbol === 'string' ? symbol : (kind === 'bulletList' ? '•' : `%${level + 1}.`);
+    const formattedLabel = kind === 'bulletList'
+      ? pattern
+      : pattern.replace(/%([1-9])/g, (_match, digit) => {
+          const refLevel = Number(digit) - 1;
+          const refDef = levels.get(refLevel) || definition;
+          const refVal = values.has(refLevel)
+            ? values.get(refLevel)
+            : startAt(template.overrides[refLevel] ?? val(refDef, 'start'));
+          const refFmt = isLegal && refLevel < level ? 'decimal' : (val(refDef, 'numFmt') || 'decimal');
+          return formatWordOrdinal(refVal, refFmt);
+        });
+    const suff = val(definition, 'suff') || 'tab';
+    const levelInd = child(child(definition, 'pPr'), 'ind');
+    const levelLeft = float(attr(levelInd, 'left') ?? attr(levelInd, 'start'));
+    const levelHanging = float(attr(levelInd, 'hanging'));
+    const levelFirst = float(attr(levelInd, 'firstLine'));
+    const levelIndent = {};
+    if (levelLeft != null) levelIndent.indentLeft = levelLeft / 20;
+    if (levelFirst != null || levelHanging != null) levelIndent.firstLine = (levelFirst ?? -levelHanging) / 20;
+    const customOrderedMarker = kind === 'orderedList' && (
+      /%[1-9].*%[1-9]/.test(pattern) ||
+      (!listType[format] && format !== 'decimal' && !findNumberingPreset(format, symbol, level))
+    );
     return { id, level, kind, start, htmlType: listType[format] || null, bulletStyle, bulletSymbol:bulletStyle==='custom'||legacyBullet?symbol:null,
-      bulletFont:kind==='bulletList' && !template.pictures[level]?bulletFont:null,bulletImage:template.pictures[level]||null,
+      bulletFont:!template.pictures[level]?bulletFont:null,bulletImage:template.pictures[level]||null,
       numberStyle,listAlign:val(definition,'lvlJc') || 'left',multilevelStyle:multilevelPresets[multiName]?multiName:null,
+      formattedLabel, pattern, customOrderedMarker, suff, levelIndent,
       wordNumbering: { ...template, level, format, firstVisible: start } };
   }
 
@@ -135,13 +221,18 @@ export function packLists(entries) {
         attrs.start = list.start;
         attrs.type = list.htmlType;
         attrs.numberStyle = list.numberStyle;
+        if (list.bulletFont) attrs.markerFont = list.bulletFont;
+        if (list.customOrderedMarker) attrs.customMarkers = true;
         if (list.multilevelStyle && list.level===0) { attrs.multilevelStyle=list.multilevelStyle; attrs.multilevelId=`imported-${list.id}`; }
       }
       current = { id: list.id, level: list.level, node: { type: list.kind, attrs, content: [] } };
       stack.push(current);
       parent.push(current.node);
     }
-    current.node.content.push({ type: 'listItem', content: block.type === 'paragraph' ? [block] : [paragraph(), block] });
+    const itemBlock = (list.customOrderedMarker && block.type === 'paragraph')
+      ? { ...block, attrs: { ...block.attrs, wordListMarker: list.formattedLabel } }
+      : block;
+    current.node.content.push({ type: 'listItem', content: itemBlock.type === 'paragraph' ? [itemBlock] : [paragraph(), itemBlock] });
   }
   return result;
 }

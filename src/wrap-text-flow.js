@@ -59,7 +59,17 @@ function makeTokens(view,block,measure,availableWidth,scale) {
   block.node.forEach((child,offset) => {
     const start=block.pos+1+offset;
     if (child.type.name==='hardBreak') { tokens.push({lineBreak:true,pos:start}); return; }
-    if (!child.isText) return;
+    if (!child.isText) {
+      if (child.type.name==='bookmark' || child.attrs?.floating) return;
+      if (child.type.name==='image' || child.type.name==='footnote') {
+        const dom=view.nodeDOM(start);
+        const box=dom?.getBoundingClientRect?.();
+        const w=box?.width>0 ? box.width : (Number(child.attrs?.width)||12)*scale;
+        const h=box?.height>0 ? box.height : (Number(child.attrs?.height)||14)*scale;
+        tokens.push({pos:start,end:start+child.nodeSize,width:w,height:h,space:false,chinese:false,last:'\ufffc'});
+      }
+      return;
+    }
     const location=view.domAtPos(start+(child.nodeSize>1?1:0),1);
     const element=location.node.nodeType===3 ? location.node.parentElement : location.node;
     const style=win.getComputedStyle(element);
@@ -168,6 +178,7 @@ function planBlock({tokens,fragments,boundaries,height,indent,align,scale}, outl
       line.height=plan.lineHeight;
       plan=planLine(tokens,offset,stop,outlines,line);
     }
+    if (plan.end <= offset) return null;
     if (needsBreak) advance(tokens[offset].pos,'break');
     let already=0;
     for (const run of plan.segments) {
@@ -206,17 +217,18 @@ function widget(view, operations) {
 const overlap=(a,b) => a.top<b.bottom && a.bottom>b.top && a.left<b.right && a.right>b.left;
 
 function affectsBlock(item,block,outline=item.outline) {
+  if (item.syntheticBlockFloat && block.pos <= item.entry.pos) return false;
   if (item.cell && block.cell!==item.cell) return false;
   if (!item.cell && item.anchorTable && block.table===item.anchorTable) return false;
   return block.fragments.some(bounds=>overlap(outline,bounds));
 }
 
 function acceptsBlock(block) {
-  if (!block.node.textContent || block.node.attrs.paragraphStyle==='dropcap'
+  if (!block.node.textContent || block.node.attrs.paragraphStyle==='dropcap' || block.node.attrs.wordDropCap
     || block.node.content.size>16000 || unsupportedText.test(block.node.textContent)) return false;
   let simple=true;
   block.node.forEach(node=>{
-    if (!node.isText && node.type.name!=='hardBreak' && !node.attrs.floating) simple=false;
+    if (!node.isText && !['hardBreak','bookmark','footnote','image'].includes(node.type.name) && !node.attrs.floating) simple=false;
     if (node.marks.some(mark=>['subscript','superscript','revision'].includes(mark.type.name))) simple=false;
   });
   return simple;
@@ -286,8 +298,8 @@ function cellMinimums(view,items) {
 }
 
 export function createWrapFlow(view, layouts) {
-  for (const item of layouts) item.anchorTable=item.entry.wrapper.closest('table');
-  const drafts=layouts.filter(item=>contourModes.has(item.entry.f.wrap)&&item.outline);
+  for (const item of layouts) item.anchorTable=item.entry.wrapper.closest('table') || item.entry.wrapper.querySelector?.('table') || null;
+  const drafts=layouts.filter(item=>Boolean(item.outline));
   if (!drafts.length) return {positions:new Set(),flow:blankFlow};
   const root=view.dom;
   if (view.composing) return {positions:new Set(),flow:blankFlow};
@@ -306,8 +318,8 @@ export function createWrapFlow(view, layouts) {
   });
   const measure=textMeasurements(root,drafts[0].page.scale);
   for (const block of blocks) if (acceptsBlock(block)) block.setup=configureBlock(view,block,drafts[0].page,measure);
-  const otherFloats=layouts.filter(item=>['square','topAndBottom'].includes(item.entry.f.wrap));
-  let active=drafts.filter(item=>item.entry.wrapper.closest('p,h1,h2,h3,h4,h5,h6')
+  const otherFloats=layouts.filter(item=>!item.outline && ['square','topAndBottom'].includes(item.entry.f.wrap));
+  let active=drafts.filter(item=>(item.syntheticBlockFloat || item.entry.wrapper.closest('p,h1,h2,h3,h4,h5,h6'))
     && !blocks.some(block=>block.node.textContent && affectsBlock(item,block) &&
       (!block.setup || otherFloats.some(other=>affectsBlock(other,block,other.rect)))));
   const fallback=drafts.filter(item=>!active.includes(item));
@@ -355,6 +367,7 @@ export function createWrapFlow(view, layouts) {
 export function updateWrapFlow(view, flow) {
   if (wrapFlowKey.getState(view.state).signature===flow.signature) return;
   view.dispatch(view.state.tr.setMeta(wrapFlowKey,flow).setMeta('addToHistory',false));
+  view.dom.ownerDocument.defaultView?.dispatchEvent(new CustomEvent('word-wrap-flow-updated'));
 }
 
 function inlineLocations(block) {

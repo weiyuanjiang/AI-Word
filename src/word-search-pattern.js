@@ -1,3 +1,5 @@
+import { wasmFoldSearchWidth } from './rust-wasm.js';
+
 const wordCharacter = /[\p{L}\p{N}\p{M}_]/u;
 const punctuation = /\p{P}/u;
 const whiteSpace = /[^\S\r\n\f\v\u000e\u001e]/u;
@@ -12,7 +14,7 @@ export const sectionBreak = '\u001e';
 export const embeddedObject = '\ufffc';
 const structural = new Set([paragraphMark,manualLineBreak,manualPageBreak,columnBreak,sectionBreak,embeddedObject]);
 const breaks = new Set([paragraphMark,manualPageBreak,columnBreak,sectionBreak]);
-const foldWidth = char => char==='\u3000' ? ' ' : /[\uff01-\uff5e]/u.test(char) ? String.fromCharCode(char.charCodeAt(0)-0xfee0) : char;
+const foldWidth = char => wasmFoldSearchWidth(char) ?? (char==='\u3000' ? ' ' : /[\uff01-\uff5e]/u.test(char) ? String.fromCharCode(char.charCodeAt(0)-0xfee0) : char);
 const quoteRegex = value => value.replace(/[\\^$.*+?()[\]{}|]/g,'\\$&');
 const codes = Object.freeze({
   '^':'^', p:paragraphMark, t:'\t', l:manualLineBreak, m:manualPageBreak, n:columnBreak, b:sectionBreak,

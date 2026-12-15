@@ -164,6 +164,105 @@ export function createQuickStyle(source,label,editor) {
   return {xml:new XMLSerializer().serializeToString(root),id};
 }
 
+function importedTableBorderCss(edgeNode) {
+  if (!edgeNode) return null;
+  const val = attribute(edgeNode);
+  if (!val) return null;
+  if (['nil', 'none'].includes(val)) return 'hidden';
+  const kind = ({ double: 'double', triple: 'double', dotted: 'dotted', dashed: 'dashed', dotDash: 'dashed', dotDotDash: 'dotted' })[val] || 'solid';
+  const sz = Math.max(0.25, (Number(attribute(edgeNode, 'sz')) || 4) / 8);
+  const rawClr = attribute(edgeNode, 'color');
+  const clr = /^[\da-f]{6}$/i.test(rawClr || '') ? `#${rawClr}` : '#000000';
+  return `${sz}pt ${kind} ${clr}`;
+}
+
+function importedTableRegionDecls(container) {
+  const tcPr = child(container, 'tcPr');
+  const rPr = child(container, 'rPr');
+  const pPr = child(container, 'pPr');
+  const cellDecls = [];
+  const textDecls = [];
+  const shd = child(tcPr, 'shd');
+  const fill = attribute(shd, 'fill');
+  if (/^[\da-f]{6}$/i.test(fill || '')) cellDecls.push(`background-color:#${fill}`);
+  const tcBorders = child(tcPr, 'tcBorders');
+  if (tcBorders) {
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      const edge = child(tcBorders, side) || child(tcBorders, side === 'left' ? 'start' : side === 'right' ? 'end' : side);
+      const css = importedTableBorderCss(edge);
+      if (css) cellDecls.push(`border-${side}:${css}`);
+    }
+    const inH = importedTableBorderCss(child(tcBorders, 'insideH'));
+    if (inH === 'hidden') cellDecls.push('border-bottom:hidden');
+    const inV = importedTableBorderCss(child(tcBorders, 'insideV'));
+    if (inV === 'hidden') cellDecls.push('border-inline-end:hidden');
+  }
+  const clr = attribute(child(rPr, 'color'));
+  if (/^[\da-f]{6}$/i.test(clr || '')) textDecls.push(`color:#${clr}`);
+  const sz = Number(attribute(child(rPr, 'sz')));
+  if (sz > 0 && sz <= 1200) textDecls.push(`font-size:${sz / 2}pt`);
+  if (child(rPr, 'b')) textDecls.push(`font-weight:${attribute(child(rPr, 'b')) === '0' ? '400' : '700'}`);
+  if (child(rPr, 'i')) textDecls.push(`font-style:${attribute(child(rPr, 'i')) === '0' ? 'normal' : 'italic'}`);
+  const align = attribute(child(pPr, 'jc'));
+  if (['both', 'left', 'right', 'center'].includes(align)) textDecls.push(`text-align:${align === 'both' ? 'justify' : align}`);
+  return { cellDecls, textDecls };
+}
+
+function customTableStyleRules(source, selector) {
+  if (!source) return '';
+  const tblStyles = Array.from(styleRoot(source).children).filter(node =>
+    node.localName === 'style' && attribute(node, 'type') === 'table' && /^[\w-]{1,100}$/.test(attribute(node, 'styleId') || ''));
+  const rules = [];
+  for (const node of tblStyles) {
+    const id = attribute(node, 'styleId');
+    const tblSel = `${selector} table[data-word-custom-table-style="${id}"]`;
+    const base = importedTableRegionDecls(node);
+    if (base.cellDecls.length || base.textDecls.length) {
+      rules.push(`${tblSel} > :is(tbody,thead,tfoot) > tr > :is(td,th){${[...base.cellDecls, ...base.textDecls].join(';')}}`);
+    }
+    const regions = new Map(
+      Array.from(node.children)
+        .filter(c => c.localName === 'tblStylePr' && c.namespaceURI === namespace)
+        .map(c => [attribute(c, 'type'), importedTableRegionDecls(c)])
+    );
+    const emit = (cellSelectors, region) => {
+      if (!region) return;
+      const all = [...region.cellDecls, ...region.textDecls];
+      if (!all.length) return;
+      rules.push(`${cellSelectors.join(',')}{${all.join(';')}}`);
+    };
+    emit([
+      `${tblSel}[data-word-table-look~="bandV"]:not([data-word-table-look~="firstColumn"]) > :is(tbody,thead,tfoot) > tr > :is(td,th):nth-child(odd)`,
+      `${tblSel}[data-word-table-look~="bandV"][data-word-table-look~="firstColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):nth-child(even)`,
+    ], regions.get('band1Vert'));
+    emit([
+      `${tblSel}[data-word-table-look~="bandV"]:not([data-word-table-look~="firstColumn"]) > :is(tbody,thead,tfoot) > tr > :is(td,th):nth-child(even)`,
+      `${tblSel}[data-word-table-look~="bandV"][data-word-table-look~="firstColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):nth-child(odd):not(:first-child)`,
+    ], regions.get('band2Vert'));
+    emit([
+      `${tblSel}[data-word-table-look~="bandH"]:not([data-word-table-look~="firstRow"]) > tbody > tr:nth-child(odd of :not(.word-table-page-gap,.word-table-repeat-row)) > :is(td,th)`,
+      `${tblSel}[data-word-table-look~="bandH"][data-word-table-look~="firstRow"] > tbody > tr:nth-child(even of :not(.word-table-page-gap,.word-table-repeat-row)) > :is(td,th)`,
+    ], regions.get('band1Horz'));
+    emit([
+      `${tblSel}[data-word-table-look~="bandH"]:not([data-word-table-look~="firstRow"]) > tbody > tr:nth-child(even of :not(.word-table-page-gap,.word-table-repeat-row)) > :is(td,th)`,
+      `${tblSel}[data-word-table-look~="bandH"][data-word-table-look~="firstRow"] > tbody > tr:nth-child(odd of :not(.word-table-page-gap,.word-table-repeat-row)):not(:first-child) > :is(td,th)`,
+    ], regions.get('band2Horz'));
+    emit([`${tblSel}[data-word-table-look~="firstColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):first-child`], regions.get('firstCol'));
+    emit([`${tblSel}[data-word-table-look~="lastColumn"] > :is(tbody,thead,tfoot) > tr > :is(td,th):last-child`], regions.get('lastCol'));
+    emit([`${tblSel}[data-word-table-look~="lastRow"] > :is(tbody,tfoot):last-child > tr:last-child > :is(td,th)`], regions.get('lastRow'));
+    emit([
+      `${tblSel}[data-word-table-look~="firstRow"] > thead > tr:first-child > :is(td,th)`,
+      `${tblSel}[data-word-table-look~="firstRow"]:not(:has(> thead)) > tbody:first-of-type > tr:first-child > :is(td,th)`,
+      `${tblSel}[data-word-table-look~="firstRow"] > tbody > tr.word-table-repeat-row > :is(td,th)`,
+    ], regions.get('firstRow'));
+    emit([`${tblSel}[data-word-table-look~="firstRow"][data-word-table-look~="firstColumn"] > :is(tbody,thead):first-child > tr:first-child > :is(td,th):first-child`], regions.get('nwCell'));
+    emit([`${tblSel}[data-word-table-look~="firstRow"][data-word-table-look~="lastColumn"] > :is(tbody,thead):first-child > tr:first-child > :is(td,th):last-child`], regions.get('neCell'));
+    emit([`${tblSel}[data-word-table-look~="lastRow"][data-word-table-look~="firstColumn"] > :is(tbody,tfoot):last-child > tr:last-child > :is(td,th):first-child`], regions.get('swCell'));
+    emit([`${tblSel}[data-word-table-look~="lastRow"][data-word-table-look~="lastColumn"] > :is(tbody,tfoot):last-child > tr:last-child > :is(td,th):last-child`], regions.get('seCell'));
+  }
+  return rules.join('');
+}
+
 /**
  * @brief 将文档自定义样式的基础排版映射为编辑器预览规则。
  * @param {string|null} source 文档的样式部件。
@@ -172,7 +271,7 @@ export function createQuickStyle(source,label,editor) {
  */
 export function quickCustomStyleRules(source,selector) {
   /// 仅转写标量排版属性，字体和选择器值均受语法范围限制。
-  return customStyles(source).filter(style=>/^[\w-]{1,100}$/.test(style.id)).map(({id,node})=>{
+  const paraRules = customStyles(source).filter(style=>/^[\w-]{1,100}$/.test(style.id)).map(({id,node})=>{
     const r=child(node,'rPr'),p=child(node,'pPr');
     const font=attribute(child(r,'rFonts'),'eastAsia')||attribute(child(r,'rFonts'),'ascii');
     const size=Number(attribute(child(r,'sz')));
@@ -188,4 +287,5 @@ export function quickCustomStyleRules(source,selector) {
       ['both','left','right','center'].includes(align)&&`text-align:${align==='both'?'justify':align}`,...margins].filter(Boolean);
     return `${selector} [data-word-style="${id}"]{${rules.join(';')}}`;
   }).join('');
+  return paraRules + customTableStyleRules(source, selector);
 }

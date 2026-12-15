@@ -131,6 +131,7 @@ function tableBorderStyles(borders,styled=false) {
   return [
     ...sides.map(side=>`border-${side}:${edge(side)}`),
     `--word-table-top-border:${edge('top')}`,
+    `--word-table-bottom-border:${edge('bottom')}`,
     `--word-inside-horizontal:${edge('insideH')}`,
     `--word-inside-vertical:${edge('insideV')}`,
   ];
@@ -171,6 +172,13 @@ export const TableFormatting = Extension.create({
             renderHTML:tableStylePresentation,
           },
           wordTableStyleName: { default:null, rendered:false },
+          floatingTable: {
+            default: null,
+            parseHTML: element => {
+              try { return JSON.parse(element.dataset.wordFloatingTable || 'null'); } catch { return null; }
+            },
+            renderHTML: attrs => attrs.floatingTable ? { 'data-word-floating-table': JSON.stringify(attrs.floatingTable) } : {},
+          },
           wordTableLook: {
             default:null,rendered:false,
             parseHTML:element=>element.hasAttribute('data-word-table-look')?nativeTableLook(Object.fromEntries(
@@ -216,11 +224,21 @@ export const TableFormatting = Extension.create({
           wordBorders: {
             default:null,
             renderHTML: attrs => attrs.wordBorders ? { style:sides.filter(side=>attrs.wordBorders[side])
-              .map(side=>`border-${side}:${borderStyle(attrs.wordBorders[side],'#000')}`).join(';') } : {},
+              .map(side=>`border-${side}:${['nil','none'].includes(attrs.wordBorders[side]?.style)?'hidden':borderStyle(attrs.wordBorders[side],'#000')}`).join(';') } : {},
           },
           backgroundColor: {
             default: null, parseHTML: element => colorIsValid(element.dataset.wordCellColor) ? element.dataset.wordCellColor : null,
             renderHTML: attrs => colorIsValid(attrs.backgroundColor) ? { 'data-word-cell-color': attrs.backgroundColor, style: `background-color:${attrs.backgroundColor}` } : {},
+          },
+          noWrap: {
+            default: null,
+            parseHTML: element => element.dataset.wordNoWrap === 'true' ? true : null,
+            renderHTML: attrs => attrs.noWrap ? { 'data-word-no-wrap': 'true' } : {},
+          },
+          fitText: {
+            default: null,
+            parseHTML: element => element.dataset.wordFitTextCell === 'true' ? true : null,
+            renderHTML: attrs => attrs.fitText ? { 'data-word-fit-text-cell': 'true' } : {},
           },
         },
       },
@@ -260,15 +278,32 @@ export class WordTableView extends TableView {
     }
     if (attrs.preferredWidth) styles.push(`width:${preferredWidth(attrs.preferredWidth)}`);
     if (attrs.indent !== null && (!attrs.alignment || attrs.alignment === 'left')) styles.push(`margin-left:${pixels(attrs.indent, -2400, 2400)}`);
-    this.table.style.cssText += styles.filter(Boolean).join(';');
+    if (attrs.nativeTable) {
+      this.table.dataset.wordNativeTable='true';
+      styles.push(...tableBorderStyles(attrs.wordBorders,Boolean(design.style)));
+    }
+    const extraCss = styles.filter(Boolean).join(';');
+    if (extraCss) {
+      const base = this.table.style.cssText.trim();
+      this.table.style.cssText = base ? `${base}${base.endsWith(';') ? '' : ';'} ${extraCss}` : extraCss;
+    }
     if (attrs.altTitle) this.table.setAttribute('aria-label', attrs.altTitle);
     if (attrs.altDescription) this.table.setAttribute('aria-description', attrs.altDescription);
     this.table.classList.toggle('word-table-gridlines',Boolean(attrs.gridlines));
     this.dom.classList.toggle('word-native-table-wrapper',attrs.nativeTable);
     this.table.toggleAttribute('data-word-native-table',attrs.nativeTable);
-    if (attrs.nativeTable) {
-      this.table.dataset.wordNativeTable='true';
-      this.table.style.cssText += tableBorderStyles(attrs.wordBorders,Boolean(design.style)).join(';');
+    if (attrs.floatingTable) {
+      const fp = attrs.floatingTable;
+      const side = fp.tblpXSpec === 'right' ? 'right' : 'left';
+      const ml = fp.leftFromText != null ? `${Math.round(fp.leftFromText / 15 * 100) / 100}px` : '0px';
+      const mr = fp.rightFromText != null ? `${Math.round(fp.rightFromText / 15 * 100) / 100}px` : (side === 'left' ? '12px' : '0px');
+      const mt = fp.topFromText != null ? `${Math.round(fp.topFromText / 15 * 100) / 100}px` : '0px';
+      const mb = fp.bottomFromText != null ? `${Math.round(fp.bottomFromText / 15 * 100) / 100}px` : '4px';
+      this.dom.dataset.wordFloatingTable = side;
+      this.dom.style.cssText = `float:${side};width:fit-content;max-width:100%;margin:${mt} ${mr} ${mb} ${ml}`;
+    } else {
+      delete this.dom.dataset.wordFloatingTable;
+      this.dom.style.cssText = '';
     }
   }
 }

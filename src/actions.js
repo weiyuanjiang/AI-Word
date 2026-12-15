@@ -1730,7 +1730,7 @@ export function createActions(app) {
     formatPainter: () => {
       if (!app.isEditable()) return;
       if (!formatCopy) {
-        formatCopy={ marks:ed().state.selection.$from.marks().filter(mark=>!['commentAnchor','revision','link'].includes(mark.type.name)),attrs:selectionAttrs(ed()) };
+        formatCopy={ marks:ed().state.selection.$from.marks().filter(mark=>!['commentAnchor','revision','link','aiChange'].includes(mark.type.name)),attrs:selectionAttrs(ed()) };
         notify('已复制格式。选中目标文字后再次点击格式刷。');
       } else {
         const chain=ed().chain().focus().unsetAllMarks();

@@ -42,6 +42,7 @@ function layoutBaseline(layout) {
     multiplePages: layout.multiplePages, pageBorder: layout.pageBorder, lineNumbering: layout.lineNumbering,
     border: layout.border, lineNumbers: layout.lineNumbers, pageNumber: layout.pageNumber,
     header: layout.header, footer: layout.footer, differentFirstPage: layout.differentFirstPage,
+    pageNumberFormat: layout.pageNumberFormat, pageNumberStart: layout.pageNumberStart,
     sectionType: layout.sectionType,
     gutter: layout.gutter, headerDistance: layout.headerDistance, footerDistance: layout.footerDistance,
     verticalAlign: layout.verticalAlign, documentGrid: layout.documentGrid, gridLinePitch: layout.gridLinePitch, gridCharacterSpace: layout.gridCharacterSpace,
@@ -200,6 +201,9 @@ export function readSections(nodes, { readStory, color, warnings, ...pageSetting
     const charSpace = float(attr(grid,'charSpace'));
     const border = readBorder(child(node, 'pgBorders'));
     const lineNumbers = readLineNumbers(child(node, 'lnNumType'));
+    const pgNum = child(node, 'pgNumType');
+    const pgNumFmt = attr(pgNum, 'fmt');
+    const pgNumStart = float(attr(pgNum, 'start'));
     const { headerVariants, footerVariants } = variantSettings;
     const normalized = normalizeLayout({
       size: format || (customPaper?'custom':'A4'), customPaper, orientation: orient, margins, color,
@@ -207,6 +211,8 @@ export function readSections(nodes, { readStory, color, warnings, ...pageSetting
       header: headerVariants.default.text,
       footer: footerVariants.default.text,
       pageNumber: headerVariants.default.pageNumber ? 'header' : footerVariants.default.pageNumber ? 'footer' : '',
+      pageNumberFormat: pgNumFmt || 'decimal',
+      pageNumberStart: pgNumStart != null && Number.isFinite(pgNumStart) ? Math.max(0, Math.trunc(pgNumStart)) : null,
       border: Boolean(border), pageBorder:border,
       lineNumbers: Boolean(lineNumbers), lineNumbering:lineNumbers,
       differentFirstPage: Boolean(on(child(node, 'titlePg'))),

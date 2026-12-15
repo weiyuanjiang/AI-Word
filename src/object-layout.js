@@ -391,10 +391,14 @@ function resolvePosition(entry,page) {
 }
 
 function positionContour(entry,rect,scale) {
-  if (!contourModes.has(entry.f.wrap)) return null;
+  const squareContour = entry.f.wrap === 'square' && (
+    !['paragraph','line','character'].includes(entry.f.vertical.relative) ||
+    Boolean(entry.wrapper.closest('.word-positioned-block'))
+  );
+  if (!contourModes.has(entry.f.wrap) && !squareContour) return null;
   const {f,node,frame}=entry;
   const {attrs}=node;
-  const polygon=f.polygon||pictureContour(frame.querySelector('img'),attrs.wordCrop);
+  const polygon = f.wrap === 'square' ? null : (f.polygon||pictureContour(frame.querySelector('img'),attrs.wordCrop));
   const size=screenObjectSize(attrs,node.type.name);
   const points=projectContour(contourPoints(polygon),attrs,size,rect,scale);
   const distance=Object.fromEntries(objectSides.map(side=>[side,f.distance[side]*scale]));
@@ -404,6 +408,66 @@ function positionContour(entry,rect,scale) {
 
 function setStyle(style,key,value) {
   if (style.getPropertyValue(key)!==String(value)) style.setProperty(key,value);
+}
+
+function blockFloatOutlines(view) {
+  const extras = [];
+  view.state.doc.forEach((node, pos) => {
+    if (!node.attrs.wordDropCap && !node.attrs.floatingTable) return;
+    const dom = view.nodeDOM(pos);
+    if (!(dom instanceof HTMLElement)) return;
+    const target = node.attrs.floatingTable ? (dom.querySelector('table') || dom) : dom;
+    let rect = target.getBoundingClientRect();
+    if (node.attrs.wordDropCap) {
+      const domBox = dom.getBoundingClientRect();
+      const pageForScale = pageGeometry(view, domBox, dom);
+      const sc = pageForScale.scale || 1;
+      const range = dom.ownerDocument.createRange();
+      range.selectNodeContents(dom);
+      const glyphRect = range.getBoundingClientRect();
+      if (glyphRect.width > 0 && glyphRect.height > 0) {
+        const lines = Math.max(1, Number(node.attrs.wordDropCap.lines) || 3);
+        const nextEl = dom.nextElementSibling;
+        const nextLh = nextEl ? parseFloat(getComputedStyle(nextEl).lineHeight) : NaN;
+        const linePx = (Number.isFinite(nextLh) && nextLh > 6 ? nextLh : 20.5) * sc;
+        const targetH = Math.max(18 * sc, (lines - 0.15) * linePx);
+        rect = boxRect(glyphRect.left, domBox.top, glyphRect.width, targetH);
+      }
+    }
+    if (rect.width <= 1 || rect.height <= 1) return;
+    const page = pageGeometry(view, rect, dom);
+    const scale = page.scale || 1;
+    let dist = { top: 0, right: 6 * scale, bottom: 0, left: 0 };
+    if (node.attrs.wordDropCap) {
+      const hsPt = Number(node.attrs.wordDropCap.hSpace) || 4.5;
+      dist = { top: 0, right: (hsPt * 96 / 72) * scale, bottom: 0, left: 0 };
+    } else if (node.attrs.floatingTable) {
+      const fp = node.attrs.floatingTable;
+      dist = {
+        top: ((fp.topFromText ?? 0) / 15) * scale,
+        right: ((fp.rightFromText ?? 180) / 15) * scale,
+        bottom: ((fp.bottomFromText ?? 72) / 15) * scale,
+        left: ((fp.leftFromText ?? 0) / 15) * scale,
+      };
+    }
+    const points = [
+      { x: rect.left, y: rect.top },
+      { x: rect.left, y: rect.bottom },
+      { x: rect.right, y: rect.bottom },
+      { x: rect.right, y: rect.top },
+    ];
+    const side = node.attrs.floatingTable?.tblpXSpec === 'right' ? 'left' : 'bothSides';
+    const outline = wrapOutline(points, 'square', side, dist);
+    extras.push({
+      entry: { pos, wrapper: dom, f: { wrap: 'square', wrapSide: side } },
+      page,
+      rect,
+      cell: null,
+      outline,
+      syntheticBlockFloat: true,
+    });
+  });
+  return extras;
 }
 
 function positionObjects(view) {
@@ -422,7 +486,8 @@ function positionObjects(view) {
     known.push({rect,index:page.index,overlap:entry.f.allowOverlap});
     return {entry,index,page,rect,cell:layoutCell(entry,page),outline:positionContour(entry,rect,page.scale)};
   });
-  const {positions,flow}=createWrapFlow(view,layouts);
+  const blockFloats = blockFloatOutlines(view);
+  const {positions,flow}=createWrapFlow(view,[...layouts, ...blockFloats]);
   for (const {entry,index,page,rect,outline,cell} of layouts) {
     const {f,marker,frame}=entry;
     entry.wrapper.classList.toggle('word-contour-positioned',positions.has(entry.pos));

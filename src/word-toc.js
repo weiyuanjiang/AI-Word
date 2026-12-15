@@ -91,14 +91,43 @@ export function collectTocResult(entries, scope) {
 }
 
 export function markTocTabs(nodes, tabs) {
-  const end = children(tabs, 'tab').find(tab => ['right', 'end'].includes(attr(tab)));
-  const leader = attr(end, 'leader');
-  const position = float(attr(end, 'pos'));
-  return nodes.map(node => node.type === 'text' && node.text === '\t' ? {
-    type: 'wordTocTab',
-    attrs: { leader: leader || 'none', position: position == null ? null : position / 20 },
-    marks: node.marks?.filter(mark => mark.type === 'link') || [],
-  } : node);
+  const stopList = Array.isArray(tabs)
+    ? tabs
+    : children(tabs, 'tab').map(tab => ({
+        val: attr(tab) || 'left',
+        leader: attr(tab, 'leader') || 'none',
+        pos: float(attr(tab, 'pos')),
+      })).filter(t => t.pos != null);
+  const totalTabs = nodes.filter(node => node.type === 'text' && node.text === '\t').length;
+  const rightStop = [...stopList].reverse().find(tab => ['right', 'end'].includes(tab.val)) || stopList.at(-1);
+  let seen = 0;
+  return nodes.map((node, idx) => {
+    if (!(node.type === 'text' && node.text === '\t')) return node;
+    const currentIdx = seen++;
+    let stop = totalTabs === 1
+      ? rightStop
+      : (currentIdx === totalTabs - 1 ? rightStop : (stopList[currentIdx] || rightStop));
+    const nextIsTab = nodes[idx + 1]?.type === 'text' && nodes[idx + 1]?.text === '\t';
+    const align = nextIsTab && totalTabs >= 2 && currentIdx === 0
+      ? 'skip'
+      : (['right', 'end'].includes(stop?.val) ? 'right' : stop?.val === 'center' ? 'center' : stop?.val === 'decimal' ? 'decimal' : 'left');
+    let decimalOffsetCh = null;
+    if (align === 'decimal') {
+      const nextText = nodes.slice(idx + 1).map(n => n.type === 'text' ? n.text : '').join('');
+      const m = nextText.match(/^\s*([+-]?\d+)/);
+      if (m) decimalOffsetCh = m[1].length;
+    }
+    return {
+      type: 'wordTocTab',
+      attrs: {
+        leader: align === 'skip' ? 'none' : (stop?.leader || 'none'),
+        position: stop?.pos == null ? null : stop.pos / 20,
+        align,
+        decimalOffsetCh,
+      },
+      marks: node.marks?.filter(mark => mark.type === 'link') || [],
+    };
+  });
 }
 
 export function tocFieldStart(instruction) {

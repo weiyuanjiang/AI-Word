@@ -31,6 +31,7 @@ import { blockRevisionHTML, comparisonBlockTypes, wordBlockRevision } from './wo
 import { applyWordStoryVersion, wordReferenceChanges } from './word-reference-comparison.js';
 import { WordEquation } from './word-equation-tools.js';
 import { WordContentControl } from './word-content-control-tools.js';
+import { AiChange, AiDiffDecorations } from './ai-diff.js';
 
 const numberAttribute = (name, cssProperty, unit, min, max) => ({
   default: null,
@@ -87,7 +88,24 @@ const WordParagraph = Extension.create({
         /** @brief 用当前排版后的行高计算段落前后的行单位间距。 */
         spaceBeforeLines: numberAttribute('spaceBeforeLines', 'marginTop', 'lh', 0, 300),
         spaceAfterLines: numberAttribute('spaceAfterLines', 'marginBottom', 'lh', 0, 300),
-        lineHeight: numberAttribute('lineHeight', 'lineHeight', '', 0.8, 5),
+        /** @brief OOXML 单倍行距 (w:line=240, auto) 基于字体 WinAscent+WinDescent (~1.25em)，同时保留模型数值供无损往返。 */
+        lineHeight: {
+          default: null,
+          parseHTML: element => {
+            const rawAttr = element.getAttribute('data-lineheight');
+            if (rawAttr != null) {
+              const v = parseFloat(rawAttr);
+              return Number.isFinite(v) && v >= 0.5 && v <= 5 ? v : null;
+            }
+            const rawCss = parseFloat(element.style.lineHeight);
+            return Number.isFinite(rawCss) && rawCss >= 0.8 && rawCss <= 6.5 ? Math.round((rawCss / 1.25) * 10000) / 10000 : null;
+          },
+          renderHTML: attrs => {
+            const value = Number(attrs.lineHeight);
+            if (attrs.lineHeight === null || !Number.isFinite(value) || value < 0.5 || value > 5) return {};
+            return { 'data-lineheight': value, style: `line-height: calc(${value} * var(--word-line-unit, 1.16))` };
+          },
+        },
         lineSpacingPoints: {
           default: null,
           parseHTML: element => Number(element.dataset.wordLineSpacing) || null,
@@ -111,6 +129,20 @@ const WordParagraph = Extension.create({
             return font ? { style:`font-family: ${font}` } : {};
           },
         },
+        wordParagraphBold: {
+          default: null,
+          parseHTML: element => element.hasAttribute('data-word-paragraph-bold') ? element.dataset.wordParagraphBold === 'true' : null,
+          renderHTML: attrs => typeof attrs.wordParagraphBold === 'boolean'
+            ? { 'data-word-paragraph-bold': String(attrs.wordParagraphBold), style: `font-weight: ${attrs.wordParagraphBold ? 700 : 400}` }
+            : {},
+        },
+        wordNoAutoSpace: {
+          default: null,
+          parseHTML: element => element.hasAttribute('data-word-no-autospace') ? element.dataset.wordNoAutospace === 'true' : null,
+          renderHTML: attrs => typeof attrs.wordNoAutoSpace === 'boolean'
+            ? { 'data-word-no-autospace': String(attrs.wordNoAutoSpace) }
+            : {},
+        },
         wordStyleId: {
           default: null,
           parseHTML: element => element.dataset.wordStyle || null,
@@ -121,19 +153,78 @@ const WordParagraph = Extension.create({
           parseHTML: element => Number(element.dataset.wordOutline) || null,
           renderHTML: attrs => attrs.wordOutlineLevel ? { 'data-word-outline': attrs.wordOutlineLevel } : {},
         },
+        wordAutoColor: {
+          default: null,
+          parseHTML: element => element.dataset.wordAutoColor === 'true' ? true : null,
+          renderHTML: attrs => attrs.wordAutoColor ? { 'data-word-auto-color': 'true' } : {},
+        },
+        wordParagraphColor: {
+          default: null,
+          parseHTML: element => /^#[0-9a-f]{6}$/i.test(element.dataset.wordParagraphColor || '') ? element.dataset.wordParagraphColor : null,
+          renderHTML: attrs => /^#[0-9a-f]{6}$/i.test(attrs.wordParagraphColor || '')
+            ? { 'data-word-paragraph-color': attrs.wordParagraphColor, style: `color: ${attrs.wordParagraphColor}` }
+            : {},
+        },
+        wordTabs: { default: null, rendered: false },
+        wordDropCap: {
+          default: null,
+          parseHTML: element => {
+            if (!element.dataset.wordDropCap) return null;
+            return {
+              mode: element.dataset.wordDropCap,
+              lines: Number(element.dataset.wordDropCapLines) || 3,
+              hSpace: Number(element.dataset.wordDropCapHspace) || 0,
+            };
+          },
+          renderHTML: attrs => {
+            const dc = attrs.wordDropCap;
+            if (!dc || !['drop', 'margin'].includes(dc.mode)) return {};
+            const hs = Number(dc.hSpace) || 0;
+            return {
+              'data-word-drop-cap': dc.mode,
+              'data-word-drop-cap-lines': String(dc.lines || 3),
+              ...(hs > 0 ? { 'data-word-drop-cap-hspace': String(hs), style: `--word-drop-cap-hspace:${hs}pt` } : {}),
+            };
+          },
+        },
+        wordListMarker: {
+          default: null,
+          parseHTML: element => element.dataset.wordListMarker || null,
+          renderHTML: attrs => typeof attrs.wordListMarker === 'string' && attrs.wordListMarker.length <= 40
+            ? { 'data-word-list-marker': attrs.wordListMarker }
+            : {},
+        },
+        wordHeadingNumber: {
+          default: null,
+          parseHTML: element => {
+            if (!element.dataset.wordHeadingNumber) return null;
+            try { return JSON.parse(element.dataset.wordHeadingNumberMeta || 'null') || { text: element.dataset.wordHeadingNumber }; }
+            catch { return { text: element.dataset.wordHeadingNumber }; }
+          },
+          renderHTML: attrs => {
+            const hn = attrs.wordHeadingNumber;
+            if (!hn?.text) return {};
+            const hang = Number(hn.hangPt);
+            return {
+              'data-word-heading-number': String(hn.text),
+              'data-word-heading-number-meta': JSON.stringify(hn),
+              ...(hang > 0 ? { style: `--word-heading-num-hang:${hang}pt` } : {}),
+            };
+          },
+        },
         wordToc: {
           default: null,
           renderHTML: attrs => {
             if (!attrs.wordToc) return {};
             const stop=attrs.wordToc.tabStop;
+            const firstIndent = Math.max(0, Number(attrs.firstLine) || 0);
             const width=stop-(Number(attrs.indentLeft)||0);
             const fontSize=Number(attrs.wordToc.fontSize);
             const styles=[];
+            if (firstIndent > 0) styles.push(`padding-left:${firstIndent}pt`);
             if (stop>0 && width>0) styles.push(`--word-toc-width:${width}pt`);
             if (fontSize>0 && fontSize<=1638) {
               styles.push(`--word-toc-font:${fontSize}pt`);
-              // Word's automatic spacing uses the full single-line height rather than the font's point size.
-              if (attrs.lineHeight>0) styles.push(`min-height:${fontSize * 1.3 * attrs.lineHeight}pt`);
             }
             return {
               'data-word-toc-row': String(attrs.wordToc.id),
@@ -155,6 +246,7 @@ const WordParagraph = Extension.create({
         pageBreakBefore: paragraphFlag('pageBreakBefore','break-before:page'),
         widowControl: paragraphFlag('widowControl','orphans:2;widows:2','orphans:1;widows:1'),
         suppressLineNumbers: paragraphFlag('suppressLineNumbers',''),
+        contextualSpacing: { default: null, rendered: false },
         /** @brief 分散对齐保留 Word 的独立对齐类型，并拉伸最后一行。 */
         wordDistributed: paragraphFlag('wordDistributed','text-align-last:justify'),
         paragraphStyle: {
@@ -170,7 +262,7 @@ const WordParagraph = Extension.create({
         shade: {
           default: null,
           parseHTML: element => element.style.backgroundColor || null,
-          renderHTML: attrs => attrs.shade ? { style: `background-color: ${attrs.shade}` } : {},
+          renderHTML: attrs => attrs.shade ? { 'data-word-shaded': 'true', style: `background-color: ${attrs.shade}` } : {},
         },
         /** @brief 在段落上显示和保存与 Word 兼容的边框定义。 */
         paragraphBorders: {
@@ -182,7 +274,7 @@ const WordParagraph = Extension.create({
           renderHTML:attrs=>{
             /// 无边框时不添加额外的样式或数据属性。
             if (!attrs.paragraphBorders) return {};
-            const style=paragraphBorderCss(attrs.paragraphBorders);
+            const style=paragraphBorderCss(attrs.paragraphBorders, attrs);
             return { 'data-paragraph-borders':JSON.stringify(attrs.paragraphBorders),...(style?{style}: {}) };
           },
         },
@@ -217,8 +309,45 @@ const WordCharacterSpacing = Extension.create({
         parseHTML:element=>element.getAttribute('data-word-run-style'),
         renderHTML:attrs=>attrs.wordRunStyleId?{'data-word-run-style':attrs.wordRunStyleId}:{},
       },
-      /** @brief 保留 Word 字符缩放百分比并应用到文字预览。 */
-      textScale:numberAttribute('textScale','fontStretch','%',1,600),
+      textPosition: {
+        default: null,
+        parseHTML: element => {
+          const v = parseFloat(element.getAttribute('data-word-text-position'));
+          return Number.isFinite(v) && v !== 0 ? v : null;
+        },
+        renderHTML: attrs => {
+          const v = Number(attrs.textPosition);
+          if (attrs.textPosition === null || !Number.isFinite(v) || v === 0) return {};
+          return { 'data-word-text-position': String(v), style: `position:relative;top:${-v}pt` };
+        },
+      },
+      boldOff: {
+        default: null,
+        parseHTML: element => element.getAttribute('data-word-bold-off') === 'true' ? true : null,
+        renderHTML: attrs => attrs.boldOff ? { 'data-word-bold-off': 'true', style: 'font-weight:400' } : {},
+      },
+      italicOff: {
+        default: null,
+        parseHTML: element => element.getAttribute('data-word-italic-off') === 'true' ? true : null,
+        renderHTML: attrs => attrs.italicOff ? { 'data-word-italic-off': 'true', style: 'font-style:normal' } : {},
+      },
+      /** @brief 保留 Word 字符缩放百分比并应用到文字预览（含非可变中文字体的字宽收敛）。 */
+      textScale: {
+        default: null,
+        parseHTML: element => {
+          const raw = element.getAttribute('data-textscale') ?? element.style.fontStretch;
+          const value = parseFloat(raw);
+          return Number.isFinite(value) && value >= 1 && value <= 600 ? value : null;
+        },
+        renderHTML: attrs => {
+          const value = Number(attrs.textScale);
+          if (attrs.textScale === null || !Number.isFinite(value) || value < 1 || value > 600) return {};
+          const extraSpacing = attrs.letterSpacing == null && value !== 100
+            ? `; letter-spacing: ${Math.round((value - 100) * 10) / 1000}em`
+            : '';
+          return { 'data-textscale': value, style: `font-stretch: ${value}%${extraSpacing}` };
+        },
+      },
       /** @brief 用紧凑的两行预览展示 Word 双行合一文字。 */
       eastAsianCombine:{
         default:null,
@@ -389,6 +518,17 @@ const WordNumbering = Extension.create({
         default:null,
         parseHTML:element=>numberingPresets[element.dataset.numberStyle] ? element.dataset.numberStyle : null,
         renderHTML:attrs=>numberingPresets[attrs.numberStyle] ? { 'data-number-style':attrs.numberStyle,style:`list-style-type:${numberingPresets[attrs.numberStyle].css}` } : {},
+      }, markerFont:{
+        default:null,
+        rendered:false,
+        parseHTML:element=>element.dataset.markerFont || null,
+        renderHTML:attrs=>typeof attrs.markerFont==='string' && attrs.markerFont.length<=100 && !/[\r\n\\]/.test(attrs.markerFont)
+          ? { 'data-marker-font':attrs.markerFont, style:`--word-marker-font:${JSON.stringify(attrs.markerFont)}` }
+          : {},
+      }, customMarkers:{
+        default:null,
+        parseHTML:element=>element.dataset.wordCustomMarkers==='true'?true:null,
+        renderHTML:attrs=>attrs.customMarkers?{'data-word-custom-markers':'true'}:{},
       } } },
     ];
   },
@@ -504,8 +644,10 @@ export function getHeadings(doc, upto = 6) {
     if (node.type.name === 'table' || node.attrs.wordToc) return false;
     const level = node.attrs.wordOutlineLevel ?? (node.type.name === 'heading' ? node.attrs.level : null);
     if (!level || level > upto) return;
-    const text = node.textBetween(0,node.content.size,'',leaf=>leaf.type.name==='wordField' ? leaf.attrs.value : '');
-    if (text.trim()) headings.push({ text, level, pos });
+    const rawText = node.textBetween(0,node.content.size,'',leaf=>leaf.type.name==='wordField' ? leaf.attrs.value : '');
+    const prefix = node.attrs.wordHeadingNumber?.text || '';
+    const text = `${prefix}${rawText}`;
+    if (rawText.trim()) headings.push({ text, level, pos });
     return false;
   });
   return headings;
@@ -516,9 +658,35 @@ const WordTocTab = Node.create({
   addAttributes: () => ({
     leader: { default: 'dot' },
     position: { default: null, rendered: false },
+    align: { default: 'right', rendered: false },
+    decimalOffsetCh: { default: null, rendered: false },
+    hangPt: { default: null, rendered: false },
+    preChars: { default: null, rendered: false },
   }),
   parseHTML: () => [{ tag: 'span[data-word-toc-tab]' }],
-  renderHTML: ({ node }) => ['span', { 'data-word-toc-tab': node.attrs.leader, 'aria-hidden':'true' }],
+  renderHTML: ({ node }) => {
+    const { leader, position, align, decimalOffsetCh, hangPt, preChars } = node.attrs;
+    const kind = align || 'right';
+    const styles = [];
+    if (kind === 'left') {
+      const wPx = Math.max(10, Math.min(56, Math.round((Number(position) || 24) * 0.55)));
+      styles.push(`flex:0 0 auto;width:${wPx}px`);
+    } else if (kind === 'decimal') {
+      const posPt = Math.max(6, Number(position) || 36);
+      const ch = Math.max(0, Number(decimalOffsetCh) || 0);
+      styles.push(`display:inline-block;flex:none;border:0;background:none;margin:0;height:0;width:max(0px,calc(${posPt}pt - ${(ch * 0.56).toFixed(2)}em))`);
+    } else if (kind === 'hanging') {
+      const hPt = Math.max(6, Number(hangPt) || 36);
+      const pre = Math.max(0, Number(preChars) || 0);
+      styles.push(`display:inline-block;flex:none;border:0;background:none;margin:0;height:0;width:max(6px,calc(${hPt}pt - ${(pre * 0.53).toFixed(2)}em))`);
+    }
+    return ['span', {
+      'data-word-toc-tab': leader || 'none',
+      'data-word-toc-tab-align': kind,
+      ...(styles.length ? { style: styles.join(';') } : {}),
+      'aria-hidden': 'true',
+    }];
+  },
   renderText: () => '\t',
 });
 
@@ -556,14 +724,15 @@ const TableOfContents = Node.create({
         if (previous === key) return;
         previous = key;
         dom.dataset.directoryFormat=settings.format;
-        const title=Object.assign(document.createElement('strong'),{textContent:settings.title});
+        const title=Object.assign(document.createElement('strong'),{className:'word-toc-heading',textContent:settings.title});
         dom.replaceChildren(title);
         for (const [index,item] of headings.entries()) {
-          /// 目录行展示标题和页码，超链接设置控制是否可点击。
+          /// 目录行展示标题、书籍点状前导符与右对齐页码，按标题层级呈现书籍目录版式。
           const row=document.createElement(settings.hyperlinks?'button':'div');
           row.className='word-toc-line';
-          row.style.paddingLeft=`${(item.level-1)*16}px`;
-          row.append(Object.assign(document.createElement('span'),{textContent:item.text}));
+          row.dataset.tocLevel=String(item.level);
+          row.style.paddingLeft=`${(item.level-1)*20}px`;
+          row.append(Object.assign(document.createElement('span'),{className:'word-toc-text',textContent:item.text}));
           if (settings.hyperlinks) {
             row.type='button';
             row.onclick=()=>editor.chain().setTextSelection(item.pos+1).focus().scrollIntoView().run();
@@ -571,7 +740,7 @@ const TableOfContents = Node.create({
           if (settings.pageNumbers) {
             const leader=document.createElement('i');
             leader.dataset.leader=settings.rightAligned?settings.leader:'near';
-            row.append(leader,Object.assign(document.createElement('span'),{textContent:String(pages[index])}));
+            row.append(leader,Object.assign(document.createElement('span'),{className:'word-toc-page',textContent:String(pages[index])}));
           }
           dom.append(row);
         }
@@ -655,6 +824,117 @@ function repeatedHeaderRow(view, node) {
   return row;
 }
 
+const borderMergeKey = new PluginKey('wordParagraphBorderMerge');
+
+function activeBorderSignature(node) {
+  if (!node || !['paragraph', 'heading'].includes(node.type.name)) return null;
+  const b = node.attrs.paragraphBorders;
+  if (!b || typeof b !== 'object') return null;
+  const activeSides = ['top', 'bottom', 'left', 'right', 'between'].filter(s => b[s] && !['nil', 'none'].includes(b[s].style));
+  if (!activeSides.length) return null;
+  const sig = JSON.stringify(activeSides.map(s => [s, b[s].style, b[s].size, b[s].space, b[s].color]));
+  const il = Math.round((Number(node.attrs.indentLeft) || 0) * 20);
+  const ir = Math.round((Number(node.attrs.indentRight) || 0) * 20);
+  const hasBox = Boolean(activeSides.some(s => ['bottom', 'left', 'right'].includes(s)) || node.attrs.shade);
+  return { key: `${sig}|${il}|${ir}`, hasBox };
+}
+
+function blockMarginPoints(node, inTableCell = false) {
+  if (!node) return null;
+  const type = node.type.name;
+  if (type === 'pageBreak' || node.attrs?.wordDropCap || node.attrs?.floatingTable) return null;
+  if (type === 'paragraph' || type === 'heading') {
+    if (node.attrs.spaceBeforeLines != null || node.attrs.spaceAfterLines != null) return null;
+    const before = node.attrs.spaceBefore != null
+      ? (Number(node.attrs.spaceBefore) || 0)
+      : (type === 'heading' ? 12 : 0);
+    const after = node.attrs.spaceAfter != null
+      ? (Number(node.attrs.spaceAfter) || 0)
+      : (type === 'heading' ? 5 : (inTableCell ? 0 : 8));
+    return { before: Math.max(0, before), after: Math.max(0, after) };
+  }
+  if (type === 'bulletList' || type === 'orderedList') {
+    if (node.attrs?.listAlign != null || inTableCell) return { before: 0, after: 0 };
+    return { before: 4, after: 6 };
+  }
+  if (type === 'table') {
+    return { before: 0, after: 0 };
+  }
+  return null;
+}
+
+function buildBorderMergeDecorations(doc) {
+  const decos = [];
+  const scanContainer = (container, basePos, inTableCell = false) => {
+    let prev = null;
+    let prevCtx = null;
+    let prevAfterPt = 0;
+    container.forEach((child, offset) => {
+      const pos = basePos + offset;
+      if (child.type.name === 'table' && !child.attrs?.floatingTable) {
+        child.forEach((row, rOff) => {
+          row.forEach((cell, cOff) => scanContainer(cell, pos + 1 + rOff + 1 + cOff + 1, true));
+        });
+        prev = null;
+        prevCtx = null;
+        prevAfterPt = 0;
+        return;
+      }
+      if (child.attrs?.wordDropCap || child.attrs?.floatingTable) {
+        return;
+      }
+      let zeroTop = false;
+      const sig = activeBorderSignature(child);
+      if (sig && prev && prev.sig.key === sig.key && !child.attrs.pageBreakBefore) {
+        const boxCls = (prev.sig.hasBox || sig.hasBox) ? ' word-p-bdr-box-merge' : '';
+        decos.push(Decoration.node(prev.pos, prev.end, { class: `word-p-bdr-merge-next${boxCls}` }));
+        decos.push(Decoration.node(pos, pos + child.nodeSize, { class: `word-p-bdr-merge-prev${boxCls}` }));
+        if (boxCls) zeroTop = true;
+      }
+      prev = sig ? { pos, end: pos + child.nodeSize, sig } : null;
+      const isParaLike = ['paragraph', 'heading'].includes(child.type.name);
+      const styleKey = child.attrs.wordStyleId || child.type.name;
+      if (isParaLike && child.attrs.contextualSpacing && prevCtx && prevCtx.styleKey === styleKey && !child.attrs.pageBreakBefore) {
+        decos.push(Decoration.node(prevCtx.pos, prevCtx.end, { class: 'word-contextual-next' }));
+        decos.push(Decoration.node(pos, pos + child.nodeSize, { class: 'word-contextual-prev' }));
+        zeroTop = true;
+      }
+      prevCtx = (isParaLike && child.attrs.contextualSpacing) ? { pos, end: pos + child.nodeSize, styleKey } : null;
+
+      /// 遵循 Microsoft Word 段间距折叠规则：相邻段落间的垂直距离取 max(上段段后距, 下段段前距)。
+      const margins = blockMarginPoints(child, inTableCell);
+      if (margins) {
+        if (!zeroTop && !child.attrs?.pageBreakBefore && prevAfterPt > 0 && margins.before > 0) {
+          const collapsedBefore = Math.round(Math.max(0, margins.before - prevAfterPt) * 100) / 100;
+          decos.push(Decoration.node(pos, pos + child.nodeSize, {
+            class: 'word-margin-collapsed',
+            style: `--word-collapsed-mt:${collapsedBefore}pt`,
+          }));
+        }
+        prevAfterPt = margins.after;
+      } else {
+        prevAfterPt = 0;
+      }
+    });
+  };
+  scanContainer(doc, 0, false);
+  return DecorationSet.create(doc, decos);
+}
+
+const WordParagraphBorderMerge = Extension.create({
+  name: 'wordParagraphBorderMerge',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: borderMergeKey,
+      state: {
+        init: (_config, state) => buildBorderMergeDecorations(state.doc),
+        apply: (tr, old) => tr.docChanged ? buildBorderMergeDecorations(tr.doc) : old,
+      },
+      props: { decorations: state => borderMergeKey.getState(state) },
+    })];
+  },
+});
+
 const PageSpacers = Extension.create({
   name: 'wordPages',
   addProseMirrorPlugins() {
@@ -665,7 +945,38 @@ const PageSpacers = Extension.create({
         apply(transaction, previous) {
           const layout = transaction.getMeta(pageKey);
           if (!layout) return { key:transaction.docChanged ? '' : previous.key, decorations:previous.decorations.map(transaction.mapping,transaction.doc) };
-          const decorations = layout.gaps.flatMap(({ from, to, height, columns, headers }) => {
+          const decorations = layout.gaps.flatMap(({ from, to, height, columns, headers = [], cellSplit, inlineSpacer, listSpacer }) => {
+            if (inlineSpacer || listSpacer) {
+              return [Decoration.widget(from, () => {
+                const sp = document.createElement(listSpacer ? 'li' : 'span');
+                sp.className = listSpacer ? 'word-list-page-gap' : 'word-inline-page-spacer';
+                sp.contentEditable = 'false';
+                sp.setAttribute('aria-hidden', 'true');
+                sp.style.height = `${height}px`;
+                return sp;
+              }, { side: -1, key: `inline-page-${from}-${height}`, ignoreSelection: true })];
+            }
+            if (cellSplit) {
+              const items = [Decoration.widget(from, () => {
+                const gapEl = document.createElement('div');
+                gapEl.className = 'word-cell-page-gap';
+                gapEl.contentEditable = 'false';
+                gapEl.setAttribute('aria-hidden', 'true');
+                gapEl.style.height = `${height}px`;
+                const mask = document.createElement('div');
+                mask.className = 'word-cell-page-gap-mask';
+                mask.style.cssText = `top:${cellSplit.padBeforeMask}px;height:${cellSplit.maskHeight}px;left:${-cellSplit.left - 2}px;width:${cellSplit.width + 4}px;--split-page-bottom:${cellSplit.distToPageBottom}px;--split-page-gap:${cellSplit.pageGap}px`;
+                gapEl.append(mask);
+                return gapEl;
+              }, { side: -1, key: `cell-page-${from}-${height}-${cellSplit.maskHeight}`, ignoreSelection: true })];
+              if (cellSplit.rowFrom != null && cellSplit.rowTo != null) {
+                items.push(Decoration.node(cellSplit.rowFrom, cellSplit.rowTo, {
+                  class: 'word-split-table-row',
+                  style: `--word-split-first-slice:${cellSplit.firstSliceHeight}px`,
+                }));
+              }
+              return items;
+            }
             if (to) return [Decoration.node(from,to,{ class:'paginated-break', style:`height:${height}px` })];
             const spacer = Decoration.widget(from,() => {
               const spacer = document.createElement(columns ? 'tr' : 'div');
@@ -700,13 +1011,20 @@ function measuredTableRows(view, table, position, wrapper, zoom) {
   const entries = [];
   const headers = [];
   const box = wrapper.getBoundingClientRect();
+  const tableEl = wrapper.querySelector('table');
+  const domRows = tableEl
+    ? [...tableEl.rows].filter(r => !r.classList.contains('word-table-page-gap') && !r.classList.contains('word-table-repeat-row'))
+    : [];
   let occupiedUntil = 0;
   let first = null;
   let last = null;
   let columns = 0;
   table.forEach((row, offset, index) => {
     const from = position+1+offset;
-    const element = view.nodeDOM(from);
+    let element = view.nodeDOM(from);
+    if (!(element instanceof HTMLTableRowElement) || element.classList.contains('word-table-page-gap') || element.classList.contains('word-table-repeat-row')) {
+      element = domRows[index];
+    }
     if (!(element instanceof HTMLTableRowElement)) return;
     const bounds = element.getBoundingClientRect();
     first ||= bounds;
@@ -717,19 +1035,81 @@ function measuredTableRows(view, table, position, wrapper, zoom) {
       width += cell.colSpan;
     }
     columns = Math.max(columns,width);
-    const size = bounds.height/zoom;
+    const existingCellGaps = [...element.querySelectorAll('.word-cell-page-gap')].reduce((s, g) => s + g.getBoundingClientRect().height, 0);
+    const size = Math.max(0, bounds.height - existingCellGaps) / zoom;
+    let splittable = null;
+    if (!row.attrs.cantSplit && occupiedUntil <= index + 1 && entries.every(e => e.lastOfGroup || e.index < index)) {
+      const tableRect = (tableEl || wrapper).getBoundingClientRect();
+      const tableWidth = tableRect.width / zoom;
+      const cellSpecs = [];
+      let cellValid = element.cells.length === row.childCount;
+      if (cellValid) {
+        row.forEach((cellNode, cellOffset, ci) => {
+          if (!cellValid) return;
+          const cellEl = element.cells[ci];
+          if (!cellEl || cellEl.rowSpan > 1) { cellValid = false; return; }
+          const cellCss = getComputedStyle(cellEl);
+          const padTop = parseFloat(cellCss.paddingTop) || 0;
+          const padBottom = parseFloat(cellCss.paddingBottom) || 0;
+          const padLeft = parseFloat(cellCss.paddingLeft) || 0;
+          const domBlocks = [...cellEl.children].filter(k => !k.classList.contains('word-cell-page-gap'));
+          if (domBlocks.length !== cellNode.childCount) { cellValid = false; return; }
+          const blocks = [];
+          cellNode.forEach((childNode, childOffset, bi) => {
+            const bEl = domBlocks[bi];
+            const bCss = getComputedStyle(bEl);
+            const bSize = bEl.getBoundingClientRect().height / zoom + (parseFloat(bCss.marginTop) || 0) + (parseFloat(bCss.marginBottom) || 0);
+            blocks.push({ from: from + 1 + cellOffset + 1 + childOffset, size: bSize, el: bEl });
+          });
+          const firstEl = domBlocks[0];
+          const firstMl = firstEl ? (parseFloat(getComputedStyle(firstEl).marginLeft) || 0) : 0;
+          const contentLeft = firstEl
+            ? (firstEl.getBoundingClientRect().left / zoom - firstMl)
+            : (cellEl.getBoundingClientRect().left / zoom + padLeft);
+          const contentH = padTop + padBottom + blocks.reduce((s, b) => s + b.size, 0);
+          cellSpecs.push({
+            ci,
+            padTop,
+            padBottom,
+            cellOffsetLeft: Math.round((contentLeft - tableRect.left / zoom) * 100) / 100,
+            contentH,
+            blocks: blocks.map(({ from: bf, size: bs }) => ({ from: bf, size: bs })),
+          });
+        });
+      }
+      if (cellValid && cellSpecs.length) {
+        let best = cellSpecs[0];
+        for (const c of cellSpecs) if (c.contentH > best.contentH) best = c;
+        if (best.blocks.length >= 2) {
+          const otherMaxH = cellSpecs.filter(c => c !== best).reduce((m, c) => Math.max(m, c.contentH), 0);
+          splittable = {
+            rowFrom: from,
+            rowTo: from + row.nodeSize,
+            otherMaxH,
+            padTop: best.padTop,
+            padBottom: best.padBottom,
+            cellOffsetLeft: best.cellOffsetLeft,
+            tableWidth: Math.round(tableWidth * 100) / 100,
+            blocks: best.blocks,
+          };
+        }
+      }
+    }
     if (headers.length===index && repeatTableHeader(row)) {
       if (!tableHeaderIds.has(row)) tableHeaderIds.set(row,++nextTableHeaderId);
       headers.push({ node:row, id:tableHeaderIds.get(row), size });
     }
-    entries.push({ from, index, size, lastOfGroup: occupiedUntil<=index+1 });
+    entries.push({ from, index, size, splittable, lastOfGroup: occupiedUntil<=index+1 });
   });
   if (entries.length !== table.childCount || !entries.length) return null;
   const groups = [];
   let group;
   for (const entry of entries) {
-    group ||= { from:entry.from, index:entry.index, size:0, columns };
+    const startCount = group ? group.rowCount : 0;
+    group ||= { from:entry.from, index:entry.index, size:0, columns, rowCount: 0, splittable: null };
     group.size += entry.size;
+    group.rowCount = startCount + 1;
+    group.splittable = group.rowCount === 1 ? entry.splittable : null;
     if (entry.lastOfGroup) { groups.push(group); group=null; }
   }
   if (group) groups.push(group);
@@ -738,6 +1118,89 @@ function measuredTableRows(view, table, position, wrapper, zoom) {
   // A merge crossing the boundary between the header and body cannot be repeated.
   const firstBodyGroup = groups.findIndex(group=>group.index===headers.length);
   return { groups, headers:firstBodyGroup>0?headers:[], firstBodyGroup };
+}
+
+function measuredTallBlockSlices(view, node, start, element, zoom) {
+  if (['bulletList', 'orderedList'].includes(node.type.name)) {
+    const items = [];
+    const domItems = [...element.children].filter(c => !c.classList.contains('word-list-page-gap'));
+    node.forEach((itemNode, offset, idx) => {
+      const from = start + 1 + offset;
+      const el = domItems[idx] || view.nodeDOM(from);
+      if (!(el instanceof HTMLElement)) return;
+      const innerSpacers = [...el.querySelectorAll('.word-inline-page-spacer, .word-list-page-gap')].reduce((s, g) => s + g.getBoundingClientRect().height, 0);
+      const css = getComputedStyle(el);
+      const size = Math.max(0, el.getBoundingClientRect().height - innerSpacers) / zoom + (parseFloat(css.marginTop) || 0) + (parseFloat(css.marginBottom) || 0);
+      items.push({ from, size, listSpacer: true });
+    });
+    return items.length >= 2 ? items : null;
+  }
+  if (!['paragraph', 'heading'].includes(node.type.name)) return null;
+  const rawRects = [];
+  const doc = element.ownerDocument;
+  node.forEach((child, offset) => {
+    const childPos = start + 1 + offset;
+    if (child.isText && child.text) {
+      const loc = view.domAtPos(childPos, 1);
+      let cur = loc.node;
+      let baseOff = loc.offset;
+      if (cur.nodeType === 3) {
+        const range = doc.createRange();
+        const textLen = cur.nodeValue?.length || 0;
+        // Measure word/line segments by binary-friendly chunks or client rects
+        range.setStart(cur, Math.min(baseOff, textLen));
+        range.setEnd(cur, textLen);
+        const rects = [...range.getClientRects()].filter(r => r.height > 0 && r.width > 0);
+        if (rects.length <= 1) {
+          if (rects[0]) rawRects.push({ from: childPos, top: rects[0].top, bottom: rects[0].bottom, height: rects[0].height / zoom });
+        } else {
+          // Find approximate char start of each visual line
+          let searchStart = Math.min(baseOff, textLen);
+          for (let ri = 0; ri < rects.length; ri++) {
+            const targetTop = rects[ri].top;
+            let lo = searchStart, hi = textLen;
+            if (ri > 0) {
+              while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                range.setStart(cur, mid);
+                range.setEnd(cur, Math.min(textLen, mid + 1));
+                const cr = range.getBoundingClientRect();
+                if (cr.top >= targetTop - 2) hi = mid;
+                else lo = mid + 1;
+              }
+              searchStart = lo;
+            }
+            rawRects.push({
+              from: childPos + Math.max(0, searchStart - baseOff),
+              top: rects[ri].top,
+              bottom: rects[ri].bottom,
+              height: rects[ri].height / zoom,
+            });
+          }
+        }
+      }
+    } else if (!child.isText && !child.attrs?.floating && child.type.name !== 'bookmark') {
+      const dom = view.nodeDOM(childPos);
+      if (dom?.getBoundingClientRect) {
+        const r = dom.getBoundingClientRect();
+        if (r.height > 0) rawRects.push({ from: childPos, top: r.top, bottom: r.bottom, height: r.height / zoom });
+      }
+    }
+  });
+  if (rawRects.length < 2) return null;
+  rawRects.sort((a, b) => a.top - b.top || a.from - b.from);
+  const lines = [];
+  for (const r of rawRects) {
+    const prev = lines.at(-1);
+    if (prev && Math.min(r.bottom, prev.bottom) - Math.max(r.top, prev.top) > Math.min(r.height, prev.height) * zoom * 0.35) {
+      prev.size = Math.max(prev.size, r.height);
+      prev.bottom = Math.max(prev.bottom, r.bottom);
+      prev.from = Math.min(prev.from, r.from);
+    } else {
+      lines.push({ from: r.from, top: r.top, bottom: r.bottom, size: r.height, inlineSpacer: true });
+    }
+  }
+  return lines.length >= 2 ? lines : null;
 }
 
 export function paginateEditor(editor, metrics, snapCharacters = false, sectionDisplay) {
@@ -749,30 +1212,69 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
   let pages = 1;
   let continuous = !metrics;
   if (metrics) {
-    const { pageHeight, top, bottom, zoom, gap } = metrics;
-    const height = pageHeight - top - bottom - 2;
+    const { pageHeight, top, bottom, zoom, gap, notes = [] } = metrics;
+    const height = pageHeight - top - bottom;
     let remaining = height;
+    const footnoteMap = new Map(notes.filter(n => n.kind === 'footnote').map(n => [n.id, n]));
+    const charsPerFnLine = Math.max(32, Math.floor(((editor.view.dom.offsetWidth || 624) / zoom) / 6.4));
+    let pageHasFootnotes = false;
+    let pageFnReserved = 0;
     const blocks = [];
     editor.state.doc.forEach((node,start) => {
       const element = editor.view.nodeDOM(start);
       if (!element?.getBoundingClientRect) return;
       const isBreak = node.type.name === 'pageBreak' && !['column', 'continuousSection'].includes(node.attrs.kind);
+      const isFloatedBlock = Boolean(node.attrs.wordDropCap || node.attrs.floatingTable);
       const css = getComputedStyle(element);
-      const table = node.type.name === 'table' ? measuredTableRows(editor.view,node,start,element,zoom) : null;
-      const inside = table ? table.groups.reduce((sum,row)=>sum+row.size,0) : element.getBoundingClientRect().height/zoom;
-      const blockSize = isBreak ? 0 : inside + (parseFloat(css.marginTop) || 0) + (parseFloat(css.marginBottom) || 0);
-      blocks.push({ node,start,isBreak,blockSize,table });
+      const table = (node.type.name === 'table' && !isFloatedBlock) ? measuredTableRows(editor.view,node,start,element,zoom) : null;
+      const existingInlineSpacers = isBreak ? 0 : [...element.querySelectorAll('.word-inline-page-spacer, .word-list-page-gap')].reduce((s, g) => s + g.getBoundingClientRect().height, 0);
+      let floatHeight = 0;
+      if (isFloatedBlock) {
+        if (node.attrs.floatingTable) {
+          const tbl = element.querySelector('table') || element;
+          floatHeight = tbl.getBoundingClientRect().height / zoom;
+        } else {
+          const range = element.ownerDocument.createRange();
+          range.selectNodeContents(element);
+          floatHeight = (range.getBoundingClientRect().height || element.getBoundingClientRect().height) / zoom;
+        }
+      }
+      const rawDomHeight = isBreak ? 0 : Math.max(0, element.getBoundingClientRect().height - existingInlineSpacers) / zoom;
+      const inside = isBreak || isFloatedBlock ? 0 : (table ? table.groups.reduce((sum,row)=>sum+row.size,0) : rawDomHeight);
+      const topMargin = isBreak || isFloatedBlock ? 0 : (parseFloat(css.marginTop) || 0);
+      const bottomMargin = isBreak || isFloatedBlock ? 0 : (parseFloat(css.marginBottom) || 0);
+      const bodyAndBottom = isBreak || isFloatedBlock ? 0 : inside + bottomMargin;
+      const blockSize = topMargin + bodyAndBottom;
+      let fnHeight = 0;
+      if (!isBreak && footnoteMap.size) {
+        node.descendants(child => {
+          if (child.type.name === 'footnote') {
+            const fn = footnoteMap.get(child.attrs.id);
+            if (fn) {
+              const lines = Math.max(1, Math.ceil(((fn.text?.length || 0) + 4) / charsPerFnLine));
+              fnHeight += lines * 16 + 4;
+            }
+          }
+        });
+      }
+      const rawSlices = (!isBreak && !isFloatedBlock && !table && inside > height + 4)
+        ? measuredTallBlockSlices(editor.view, node, start, element, zoom)
+        : null;
+      const slices = rawSlices && rawSlices.every(s => s.size <= height + 4) ? rawSlices : null;
+      blocks.push({ node,start,isBreak,isFloatedBlock,floatHeight,inside,topMargin,bottomMargin,bodyAndBottom,blockSize,table,fnHeight,slices });
     });
-    const addGap = (from,to=null,columns=null,headers=[]) => {
-      const size = Math.round((remaining+pageHeight-height+gap)*100)/100;
-      gaps.push({ from,to,height:size,columns,headers });
+    const addGap = (from,to=null,columns=null,headers=[],extraFlags=null) => {
+      const size = Math.round((remaining+pageFnReserved+pageHeight-height+gap)*100)/100;
+      gaps.push({ from,to,height:size,columns,headers,...(extraFlags||{}) });
       pages++;
+      pageHasFootnotes = false;
+      pageFnReserved = 0;
       remaining=height-headers.reduce((sum,row)=>sum+row.size,0);
     };
-    for (const [index,{node,start,isBreak,blockSize,table}] of blocks.entries()) {
+    for (const [index,{node,start,isBreak,isFloatedBlock,floatHeight,inside,topMargin,bottomMargin,bodyAndBottom,blockSize,table,fnHeight,slices}] of blocks.entries()) {
       if (table && blockSize > remaining+1) {
         const {groups:rows,headers,firstBodyGroup}=table;
-        if (rows.some(row=>row.size>height)) { continuous=true; break; }
+        if (rows.some(row => !row.splittable && row.size > height + 4)) { continuous=true; break; }
         const headerSize = headers.reduce((sum,row)=>sum+row.size,0);
         if (headers.length && remaining<height-1) {
           const firstSize = rows.slice(0,firstBodyGroup+1).reduce((sum,row)=>sum+row.size,0);
@@ -780,26 +1282,123 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
         }
         for (const [offset,row] of rows.entries()) {
           if (remaining+1<row.size) {
-            if (offset) {
-              const repeat = offset>=firstBodyGroup && row.size+headerSize<=height+1 ? headers : [];
-              addGap(row.from,null,row.columns,repeat);
+            const sp = row.splittable;
+            const firstBlockNeeded = sp
+              ? Math.max(sp.padTop + sp.blocks[0].size, sp.otherMaxH)
+              : Infinity;
+            if (!sp || firstBlockNeeded > remaining + 1) {
+              if (offset) {
+                const repeat = offset>=firstBodyGroup && (sp ? firstBlockNeeded : row.size)+headerSize<=height+1 ? headers : [];
+                addGap(row.from,null,row.columns,repeat);
+              } else {
+                addGap(start);
+              }
             }
-            else addGap(start);
+            if (remaining + 1 < row.size) {
+              if (!sp) { continuous = true; break; }
+              let sliceUsed = sp.padTop;
+              let isFirstSlice = true;
+              const sumBlocks = sp.blocks.reduce((s, b) => s + b.size, 0);
+              const rowExtra = Math.max(0, row.size - (sp.padTop + sp.padBottom + sumBlocks));
+              for (const [bi, blk] of sp.blocks.entries()) {
+                if (blk.size > height) { continuous = true; break; }
+                const needed = isFirstSlice ? Math.max(sliceUsed + blk.size, sp.otherMaxH) : (sliceUsed + blk.size);
+                if (bi > 0 && needed > remaining + 1) {
+                  const effectiveSlice = isFirstSlice ? Math.max(sliceUsed, sp.otherMaxH) : sliceUsed;
+                  const padBeforeMask = Math.round(Math.max(0, effectiveSlice - sliceUsed) * 100) / 100;
+                  const remMask = Math.max(0, remaining - effectiveSlice);
+                  const distToPageBottom = Math.round((remMask + bottom) * 100) / 100;
+                  const maskHeight = Math.round((distToPageBottom + gap + top) * 100) / 100;
+                  const totalSpacer = Math.round((padBeforeMask + maskHeight) * 100) / 100;
+                  gaps.push({
+                    from: blk.from,
+                    to: null,
+                    height: totalSpacer,
+                    columns: null,
+                    headers: [],
+                    cellSplit: {
+                      padBeforeMask,
+                      maskHeight,
+                      distToPageBottom,
+                      pageGap: gap,
+                      left: sp.cellOffsetLeft,
+                      width: sp.tableWidth,
+                      rowFrom: isFirstSlice ? sp.rowFrom : null,
+                      rowTo: isFirstSlice ? sp.rowTo : null,
+                      firstSliceHeight: isFirstSlice ? Math.round(effectiveSlice) : null,
+                    },
+                  });
+                  pages++;
+                  remaining = height;
+                  sliceUsed = 0;
+                  isFirstSlice = false;
+                }
+                sliceUsed += blk.size;
+              }
+              if (continuous) break;
+              remaining -= isFirstSlice ? row.size : (sliceUsed + sp.padBottom + rowExtra);
+              continue;
+            }
           }
           remaining -= row.size;
         }
+        if (continuous) break;
         continue;
       }
-      if (blockSize > height) { continuous = true; break; }
-      let groupSize = blockSize;
-      for (let next=index; blocks[next]?.node.attrs.keepNext && blocks[next+1] && !blocks[next+1].isBreak; next++) {
-        if (blocks[next+1].node.attrs.pageBreakBefore) break;
-        groupSize += blocks[next+1].blockSize;
+      const atPageTop = remaining >= height - 1;
+      if (slices && slices.length >= 2) {
+        const firstSliceNeeded = (atPageTop ? 0 : topMargin) + slices[0].size;
+        if ((node.attrs.pageBreakBefore && !atPageTop) || (!atPageTop && remaining + 1 < firstSliceNeeded)) {
+          addGap(start);
+        }
+        const sumSlices = slices.reduce((s, l) => s + l.size, 0);
+        const extraBetween = slices.length > 1 ? Math.max(0, inside - sumSlices) / (slices.length - 1) : 0;
+        for (const [si, sl] of slices.entries()) {
+          const slCost = sl.size + (si < slices.length - 1 ? extraBetween : 0);
+          const preTop = (si === 0 && remaining < height - 1) ? topMargin : 0;
+          if (si > 0 && remaining + 1 < sl.size) {
+            addGap(sl.from, null, null, [], sl.listSpacer ? { listSpacer: true } : { inlineSpacer: true });
+          }
+          remaining = Math.max(0, remaining - (preTop + slCost));
+        }
+        remaining = Math.max(0, remaining - bottomMargin);
+        continue;
       }
-      if (groupSize>height) groupSize=blockSize;
-      if (isBreak || (node.attrs.pageBreakBefore && remaining<height-1) || remaining + 1 < groupSize) addGap(start,isBreak ? start+node.nodeSize : null);
+      const effectiveSelf = atPageTop ? bodyAndBottom : blockSize;
+      /// Word 页末段后距吸收规则：段落自身文字行盒放得下时，段后距 (spaceAfter) 不单独触发换页。
+      const fitSelf = isFloatedBlock ? Math.min(height, floatHeight) : ((atPageTop ? 0 : topMargin) + inside);
+      if (fitSelf > height + 4) { continuous = true; break; }
+      let groupSize = fitSelf;
+      if ((node.attrs.keepNext || isFloatedBlock) && blocks[index + 1] && !blocks[index + 1].isBreak) {
+        groupSize = isFloatedBlock ? fitSelf : effectiveSelf;
+        for (let next=index; (blocks[next]?.node.attrs.keepNext || blocks[next]?.isFloatedBlock) && blocks[next+1] && !blocks[next+1].isBreak; next++) {
+          if (blocks[next+1].node.attrs.pageBreakBefore) break;
+          if (blocks[next+1].table?.groups?.length) {
+            const tbl = blocks[next+1].table;
+            const firstNeeded = tbl.headers?.length ? Math.min(tbl.groups.length, tbl.firstBodyGroup + 1) : 1;
+            const tblStartSize = tbl.groups.slice(0, firstNeeded).reduce((s, r) => s + r.size, 0);
+            groupSize = Math.max(groupSize, (next === index && isFloatedBlock ? 0 : groupSize) + tblStartSize);
+            break;
+          }
+          const nextNeeded = blocks[next+1].topMargin + blocks[next+1].inside;
+          groupSize = (next === index && isFloatedBlock) ? Math.max(fitSelf, nextNeeded) : (groupSize + nextNeeded);
+          if (next === index && isFloatedBlock && !blocks[next].node.attrs.keepNext) break;
+        }
+      }
+      if (groupSize>height) groupSize=fitSelf;
+      const fnExtra = fnHeight > 0 ? ((pageHasFootnotes ? 0 : 18) + fnHeight) : 0;
+      if (isBreak || (node.attrs.pageBreakBefore && !atPageTop) || (!atPageTop && remaining + 1 < groupSize + fnExtra)) {
+        addGap(start,isBreak ? start+node.nodeSize : null);
+      }
       if (metrics.flipMargins && pages%2===0 && !isBreak) flipped.push([start,start+node.nodeSize]);
-      remaining -= blockSize;
+      if (fnHeight > 0) {
+        const appliedFn = (pageHasFootnotes ? 0 : 18) + fnHeight;
+        pageHasFootnotes = true;
+        pageFnReserved += appliedFn;
+        remaining = Math.max(0, remaining - appliedFn);
+      }
+      const nowAtPageTop = remaining >= height - 1;
+      remaining = Math.max(0, remaining - (nowAtPageTop ? bodyAndBottom : blockSize));
     }
   }
   if (continuous) {
@@ -886,7 +1485,7 @@ function sameEditorAddition(type, node, author) {
 function trackInlineFormatting(transactions,previous,state,author) {
   /// 纯样式步骤保持原有字符坐标，正文变更仍由文字修订管线处理。
   const steps=transactions.flatMap(transaction=>transaction.steps);
-  const ignored=['revision','commentAnchor','link'];
+  const ignored=['revision','commentAnchor','link','aiChange'];
   if (!steps.length||transactions.some(transaction=>transaction.getMeta('skipRevision')||transaction.getMeta('history$')||transaction.getMeta('preventUpdate'))||
     !steps.every(step=>(step instanceof AddMarkStep||step instanceof RemoveMarkStep)&&!ignored.includes(step.mark.type.name))) return null;
   const bounds=steps.map(step=>[step.from,step.to]).sort((a,b)=>a[0]-b[0]);
@@ -1024,7 +1623,7 @@ export function createEditor(element, content, callbacks) {
     extensions: [StarterKit.configure({ underline: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
       TextStyleKit.configure({ lineHeight: false, fontFamily: false }), WordRunFont, TextAlign.configure({ types: ['heading', 'paragraph'] }), Highlight.configure({ multicolor: true }),
       WordImage.configure({ inline: true, allowBase64: true }), WordTextBox, WordGroup, WordSmartArt, WordOle, WordChart, WordModel3D, WordInk, TableKit.configure({ table: { resizable: true, View: WordTableView } }),
-      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, WordBlockRevisions, WordSectionLayout, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents.configure({pageAt:callbacks.pageAt}), WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
+      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordParagraphBorderMerge, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, AiChange, AiDiffDecorations.configure({ onAcceptHunk: callbacks.onAcceptAiHunk, onRejectHunk: callbacks.onRejectAiHunk, onCompareHunk: callbacks.onCompareAiHunk, onFocusHunk: callbacks.onFocusAiHunk }), WordBlockRevisions, WordSectionLayout, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents.configure({pageAt:callbacks.pageAt}), WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
       TrackTyping.configure({ enabled:callbacks.trackTyping, formatting:callbacks.trackFormatting||(()=>true),author:callbacks.revisionAuthor || (()=>'作者') }), WordObjectLayout],
     editorProps: {
       attributes: { class: 'document', 'aria-label': '文档正文', spellcheck: 'true' },

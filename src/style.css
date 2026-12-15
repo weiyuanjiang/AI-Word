@@ -233,16 +233,17 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
 .focus-mode #workspace { height: 100%; }
 
 /** @brief 为新文档正文设置与当前 Word 一致的默认字号和排版。 */
-.document { font: 11pt/1.16 DengXian, 'Microsoft YaHei', sans-serif; min-height: 1.4em; outline: none; user-select: text; text-align: left; overflow-wrap: break-word; white-space: pre-wrap; tab-size: 4; column-count: var(--columns, 1); column-gap: 24px; }
+.document { font: 11pt/1.16 DengXian, 'Microsoft YaHei', sans-serif; min-height: 1.4em; outline: none; user-select: text; text-align: left; text-autospace: normal; overflow-wrap: break-word; white-space: pre-wrap; tab-size: 4; column-count: var(--columns, 1); column-gap: 24px; }
 .document:focus-visible { outline: none; }
 .document p { margin: 0 0 8pt; min-height: 1.16em; }
-.document h1, .document h2, .document h3, .document h4, .document h5, .document h6 { margin: 12pt 0 5pt; line-height: 1.2; color: var(--heading-color, #2f5496); }
+.document h1, .document h2, .document h3, .document h4, .document h5, .document h6 { margin: 12pt 0 5pt; line-height: 1.2; color: var(--heading-color, #000000); }
 .document h1 { font-size: 20pt; } .document h2 { font-size: 16pt; } .document h3 { font-size: 14pt; }
 .document h4 { font-size: 12pt; } .document h5 { font-size: 11pt; } .document h6 { font-size: 10.5pt; }
 .document [data-paragraph-style='title'] { font-size: 28pt; line-height: 1.17; }
 .document [data-paragraph-style='subtitle'] { font-size: 14pt; color: #666; }
 .document [data-paragraph-style='caption'] { font-size: 9pt; color: #595959; }
 .document [data-paragraph-style='quote'], .document blockquote { margin: 8pt 20pt; font-style: italic; color: #404040; }
+.document :is(p, h1, h2, h3, h4, h5, h6)[data-word-shaded='true'] { padding: 0; border-radius: 0; }
 .document [data-paragraph-style='dropcap']::first-letter { float: left; font-size: 3em; margin-right: .1em; line-height: .84; }
 .document ul, .document ol { padding-left: 2em; margin: 4pt 0 6pt; }
 .document ul ul, .document ol ol { margin-top: 0; }
@@ -313,8 +314,81 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
 .document .word-tab-mark::after { content: '→'; }
 /** @brief 根据显示选项控制文字突出显示颜色。 */
 .hide-highlights .document mark { background-color: transparent !important; }
-.document .word-toc { padding: 8pt 13pt; margin: 8pt 0; border: 1px solid #d5d5d5; background: #f9fafb; }
-.word-toc button { display: block; text-align: left; width: 100%; font: inherit; padding: 3px 0; color: #205c9c; }
+.document .word-toc {
+  padding: 6pt 0 12pt;
+  margin: 10pt 0 14pt;
+  border: 0;
+  border-bottom: 0.75pt solid #d1d5db;
+  background: transparent;
+  color: #111827;
+}
+.document .word-toc > strong,
+.document .word-toc > .word-toc-heading {
+  display: block;
+  text-align: center;
+  font-size: 16pt;
+  font-weight: 700;
+  color: #111827;
+  letter-spacing: 0.55em;
+  padding: 0 0 7pt 0.55em;
+  margin: 0 0 10pt;
+  border-bottom: 1pt solid #1f2937;
+}
+.document .word-toc .word-toc-line,
+.word-toc button {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  font: inherit;
+  padding: 3pt 2px;
+  color: #111827;
+  background: transparent;
+  border-radius: 3px;
+  line-height: 1.55;
+}
+.document .word-toc button.word-toc-line:hover {
+  background: rgba(15, 23, 42, 0.04);
+  color: #111827;
+}
+.document .word-toc .word-toc-line[data-toc-level='1'] {
+  font-size: 11.5pt;
+  font-weight: 700;
+  color: #111827;
+  padding-top: 6pt;
+  padding-bottom: 2.5pt;
+}
+.document .word-toc .word-toc-line[data-toc-level='2'] {
+  font-size: 10.5pt;
+  font-weight: 400;
+  color: #1f2937;
+  padding-top: 2pt;
+  padding-bottom: 2pt;
+}
+.document .word-toc .word-toc-line[data-toc-level='3'],
+.document .word-toc .word-toc-line[data-toc-level='4'] {
+  font-size: 10pt;
+  font-weight: 400;
+  color: #374151;
+}
+.document .word-toc .word-toc-text {
+  flex: 0 1 auto;
+}
+.document .word-toc .word-toc-page {
+  flex: 0 0 auto;
+  min-width: 1.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #111827;
+}
+.document .word-toc .word-toc-line > [data-leader='dot'] {
+  border-bottom: 0;
+  height: 2px;
+  background: radial-gradient(circle, #6b7280 0.75px, transparent 1px) left bottom / 6px 2px repeat-x;
+  align-self: baseline;
+  margin-bottom: 2px;
+}
 .document [data-comment-id] { background: #e2eaff; border-bottom: 1px solid #7ea1dd; }
 .hide-comments .document [data-comment-id] { background: transparent; border: 0; }
 .document [data-kind='insert'] { color: #1d5eae; text-decoration: underline; }
