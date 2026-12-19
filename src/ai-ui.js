@@ -23,7 +23,14 @@ import {
   runApiStream,
 } from './ai-engine.js';
 import { createAiStageStore } from './ai-stage.js';
-import { WORD_SKILLS, getSkillById, resolvePromptSkill } from './ai-skills.js';
+import { WORD_SKILLS, getAllAvailableSkills, getSkillById, resolvePromptSkill } from './ai-skills.js';
+import {
+  buildTemplateStarterContent,
+  compileTemplateAiRules,
+  extractTemplateFromDocument,
+  refineTemplateWithAi,
+} from './ai-template-trainer.js';
+import { extractStoryRichConfig } from './header-footer-story.js';
 import { runWordAgentTask } from './ai-agent.js';
 import { listTopLevelBlocks } from './ai-word-tools.js';
 
@@ -35,6 +42,7 @@ const QUICK_ACTIONS = [
   { icon: 'Table2', label: '插入表格', skillId: 'word-pro', prompt: '请根据当前主题插入一张素雅规范、列宽合理且垂直居中的 Word 结构化对比表格' },
   { icon: 'Workflow', label: '流程图/框架图', skillId: 'diagram-pro', prompt: '请使用 Word 原生可编辑组件为当前文档绘制一张结构清晰的流程图或分层系统架构框架图，并附上规范图题' },
   { icon: 'ChartColumn', label: '插入图表', skillId: 'word-pro', prompt: '请根据当前文档内容插入一张直观的原生 Word 数据柱形图' },
+  { icon: 'LayoutTemplate', label: '模版训练', cmd: 'openTemplateTrainer' },
 ];
 
 const INLINE_PRESETS = [
@@ -173,6 +181,7 @@ export function createAiWorkspace(host) {
   const reviewBar = $('#ai-canvas-review-bar');
   const inlineBar = $('#ai-inline-bar');
   const settingsDialog = $('#ai-settings-dialog');
+  const templateDialog = $('#ai-template-dialog');
 
   const uiState = {
     open: false,
@@ -203,8 +212,19 @@ export function createAiWorkspace(host) {
       status: 'idle',
       streaming: false,
     },
+    trainer: {
+      draft: null,
+      editingId: '',
+      organizing: false,
+      saving: false,
+      statusMsg: '',
+      errorMsg: '',
+      renamingId: '',
+    },
     hunkRecords: new Map(),
   };
+
+  const getSystemTemplates = () => host.getSystemTemplates?.() || [];
 
   function createSession() {
     const id = crypto.randomUUID();
@@ -443,6 +463,7 @@ export function createAiWorkspace(host) {
           <button type="button" class="ai-mode-tab" data-ai-mode="ask" role="tab" aria-selected="false">问答</button>
         </div>
         <div class="ai-header-actions">
+          <button type="button" class="ai-icon-btn" data-ai-cmd="openTemplateTrainer" title="Word 模版训练与系统模版库" aria-label="Word 模版训练与系统模版库">${icon('LayoutTemplate')}</button>
           <button type="button" class="ai-icon-btn" data-ai-cmd="newChat" title="新对话" aria-label="新对话">${icon('Plus')}</button>
           <button type="button" class="ai-icon-btn" data-ai-cmd="toggleHistory" title="历史记录" aria-label="历史记录">${icon('History')}</button>
           <button type="button" class="ai-icon-btn" data-ai-cmd="openSettings" title="API 与模型设置" aria-label="API 与模型设置">${icon('Settings')}</button>
@@ -575,30 +596,42 @@ export function createAiWorkspace(host) {
     trigger?.setAttribute('aria-expanded', String(uiState.skillMenuOpen));
     if (!uiState.skillMenuOpen) return;
 
+    const sysTemplates = getSystemTemplates();
+    const allSkills = getAllAvailableSkills(sysTemplates);
     const q = uiState.skillQuery.trim().toLowerCase();
     const list = q
-      ? WORD_SKILLS.filter(s => s.slash.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
-      : WORD_SKILLS;
+      ? allSkills.filter(s => s.slash.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+      : allSkills;
+    const customSkills = list.filter(s => s.isSystemTemplate);
+    const builtinSkills = list.filter(s => !s.isSystemTemplate);
+
+    const renderSkillRow = s => {
+      const active = s.id === uiState.activeSkillId;
+      return `
+        <button type="button" class="ai-skill-option${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-ai-pick-skill="${h(s.id)}">
+          <div class="ai-skill-option-top">
+            <span class="ai-skill-option-name">${h(s.name)}</span>
+            <span class="ai-skill-slash">${h(s.slash)}</span>
+            ${s.badge ? `<span class="ai-skill-badge">${h(s.badge)}</span>` : ''}
+            ${active ? icon('Check', 'ai-model-option-check') : ''}
+          </div>
+          <div class="ai-skill-option-desc">${h(s.description)}</div>
+        </button>
+      `;
+    };
 
     pop.innerHTML = `
-      <div class="ai-skill-pop-head">
-        <span>Word 排版技能（输入 / 快速切换）</span>
+      <div class="ai-skill-pop-head ai-skill-pop-head-flex">
+        <span>Word 排版技能与系统模版</span>
+        <button type="button" class="ai-skill-train-link" data-ai-cmd="openTemplateTrainer">${icon('Sparkles')}<span>+ 模版训练</span></button>
       </div>
-      <div class="ai-skill-pop-list" role="listbox" aria-label="选择 Word 技能">
-        ${list.length ? list.map(s => {
-          const active = s.id === uiState.activeSkillId;
-          return `
-            <button type="button" class="ai-skill-option${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-ai-pick-skill="${h(s.id)}">
-              <div class="ai-skill-option-top">
-                <span class="ai-skill-option-name">${h(s.name)}</span>
-                <span class="ai-skill-slash">${h(s.slash)}</span>
-                ${s.badge ? `<span class="ai-skill-badge">${h(s.badge)}</span>` : ''}
-                ${active ? icon('Check', 'ai-model-option-check') : ''}
-              </div>
-              <div class="ai-skill-option-desc">${h(s.description)}</div>
-            </button>
-          `;
-        }).join('') : '<div class="ai-models-empty">无匹配技能</div>'}
+      <div class="ai-skill-pop-list" role="listbox" aria-label="选择 Word 技能或系统模版">
+        ${customSkills.length ? `
+          <div class="ai-skill-group-label">已训练系统模版（${customSkills.length}）</div>
+          ${customSkills.map(renderSkillRow).join('')}
+          <div class="ai-skill-group-label">内置排版技能</div>
+        ` : ''}
+        ${builtinSkills.length ? builtinSkills.map(renderSkillRow).join('') : (!customSkills.length ? '<div class="ai-models-empty">无匹配技能或模版</div>' : '')}
       </div>
     `;
     paintIcons(pop);
@@ -609,7 +642,7 @@ export function createAiWorkspace(host) {
     if (!wrap) return;
     const sel = uiState.capturedSelection;
     const selActive = Boolean(sel && uiState.useSelection);
-    const skill = getSkillById(uiState.activeSkillId);
+    const skill = getSkillById(uiState.activeSkillId, getSystemTemplates());
     const isCustomSkill = skill.id !== 'word-pro';
 
     wrap.innerHTML = `
@@ -964,7 +997,7 @@ export function createAiWorkspace(host) {
       return;
     }
 
-    const { skill, cleanPrompt, switchedBySlash } = resolvePromptSkill(rawPrompt, overrideSkillId || uiState.activeSkillId);
+    const { skill, cleanPrompt, switchedBySlash } = resolvePromptSkill(rawPrompt, overrideSkillId || uiState.activeSkillId, getSystemTemplates());
     if (switchedBySlash || overrideSkillId) {
       uiState.activeSkillId = skill.id;
       renderComposerContext();
@@ -1717,6 +1750,10 @@ export function createAiWorkspace(host) {
             tab.classList.toggle('is-active', active);
             tab.setAttribute('aria-selected', String(active));
           }
+          if (item.cmd === 'openTemplateTrainer') {
+            openTemplateTrainer();
+            return;
+          }
           void runSidebarPrompt(item.prompt, item.skillId || null);
         }
         return;
@@ -1852,6 +1889,12 @@ export function createAiWorkspace(host) {
         renderModelPopover();
         renderSkillPopover();
         openSettingsDialog();
+      } else if (cmd === 'openTemplateTrainer') {
+        uiState.modelMenuOpen = false;
+        uiState.skillMenuOpen = false;
+        renderModelPopover();
+        renderSkillPopover();
+        openTemplateTrainer();
       } else if (cmd === 'closeSidebar') {
         setSidebarOpen(false);
       } else if (cmd === 'acceptAll') {
@@ -1984,6 +2027,351 @@ export function createAiWorkspace(host) {
         closeInlineBar();
       }
     });
+
+    bindTemplateTrainerEvents();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* AI Word 模版训练与系统模版管理对话框                                 */
+  /* ---------------------------------------------------------------- */
+  function captureTrainerFormFields() {
+    if (!templateDialog?.open || !uiState.trainer.draft) return;
+    const d = uiState.trainer.draft;
+    const nameEl = $('#ai-tpl-name', templateDialog);
+    const badgeEl = $('#ai-tpl-badge', templateDialog);
+    const descEl = $('#ai-tpl-desc', templateDialog);
+    const modeEl = $('#ai-tpl-open-mode', templateDialog);
+    const guideEl = $('#ai-tpl-guidance', templateDialog);
+    if (nameEl) d.name = nameEl.value.trim() || d.name;
+    if (badgeEl) d.badge = badgeEl.value.trim();
+    if (descEl) d.description = descEl.value.trim();
+    if (modeEl) d.defaultOpenMode = modeEl.value === 'with_skeleton' ? 'with_skeleton' : 'blank_styled';
+    if (guideEl) d.aiCustomGuidance = guideEl.value.trim();
+    d.starterContent = buildTemplateStarterContent(d);
+    d.aiRules = compileTemplateAiRules(d);
+  }
+
+  function extractFromCurrentOpenDocument() {
+    const ed = getEditor();
+    const docMeta = host.getDocument?.();
+    if (!ed || !docMeta || !isOpen()) {
+      uiState.trainer.errorMsg = '当前未打开可提取的文档，请先打开一份文档或点击右侧「选择历史 Word 文件」';
+      renderTemplateTrainerDialog();
+      return;
+    }
+    const liveDoc = { ...docMeta, content: ed.getJSON() };
+    uiState.trainer.draft = extractTemplateFromDocument(liveDoc, { sourceName: docMeta.title || '当前文档' });
+    uiState.trainer.editingId = '';
+    uiState.trainer.errorMsg = '';
+    uiState.trainer.statusMsg = `已从当前文档「${docMeta.title || '文档1'}」提取版式、样式与结构特征`;
+    renderTemplateTrainerDialog();
+  }
+
+  async function pickAndExtractHistoricalDoc() {
+    if (typeof host.pickTemplateSourceDoc !== 'function') return;
+    uiState.trainer.errorMsg = '';
+    uiState.trainer.statusMsg = '正在读取并解析历史 Word 文档…';
+    renderTemplateTrainerDialog();
+    try {
+      const picked = await host.pickTemplateSourceDoc();
+      if (!picked?.doc) {
+        uiState.trainer.statusMsg = '';
+        renderTemplateTrainerDialog();
+        return;
+      }
+      uiState.trainer.draft = extractTemplateFromDocument(picked.doc, { sourceName: picked.name || '' });
+      uiState.trainer.editingId = '';
+      uiState.trainer.statusMsg = `已解析「${picked.name}」，可点击「AI 智能整理优化」或命名后直接保存到系统模版`;
+      renderTemplateTrainerDialog();
+    } catch (err) {
+      uiState.trainer.statusMsg = '';
+      uiState.trainer.errorMsg = `解析文档失败：${err?.message || String(err)}`;
+      renderTemplateTrainerDialog();
+    }
+  }
+
+  async function runAiOrganizeDraft() {
+    if (!uiState.trainer.draft || uiState.trainer.organizing) return;
+    captureTrainerFormFields();
+    const endpoint = getActiveEndpoint(uiState.config);
+    if (!endpoint) {
+      uiState.trainer.errorMsg = '尚未配置可用 AI 模型；您仍可直接保存当前已统计归一的模版，或先配置 API Key 后再执行 AI 深度整理';
+      renderTemplateTrainerDialog();
+      return;
+    }
+    uiState.trainer.organizing = true;
+    uiState.trainer.errorMsg = '';
+    uiState.trainer.statusMsg = 'AI 正在审查原文档样式层级、收敛少量不一致格式并提炼结构规范…';
+    renderTemplateTrainerDialog();
+    try {
+      const hintInput = $('#ai-tpl-guidance', templateDialog)?.value?.trim() || '';
+      const refined = await refineTemplateWithAi({
+        desktop,
+        endpoint,
+        draft: uiState.trainer.draft,
+        userInstruction: hintInput,
+      });
+      if (uiState.trainer.editingId) refined.id = uiState.trainer.editingId;
+      uiState.trainer.draft = refined;
+      uiState.trainer.statusMsg = 'AI 已完成模版样式归一整理与生成规范提炼，确认名称后即可保存';
+    } catch (err) {
+      uiState.trainer.errorMsg = `AI 整理异常（已保留本地提取结果，可直接保存）：${err?.message || String(err)}`;
+      uiState.trainer.statusMsg = '';
+    } finally {
+      uiState.trainer.organizing = false;
+      renderTemplateTrainerDialog();
+    }
+  }
+
+  async function saveDraftToSystemTemplates() {
+    if (!uiState.trainer.draft || uiState.trainer.saving) return;
+    captureTrainerFormFields();
+    const draft = structuredClone(uiState.trainer.draft);
+    if (!draft.name?.trim()) {
+      uiState.trainer.errorMsg = '请输入模版名称';
+      renderTemplateTrainerDialog();
+      $('#ai-tpl-name', templateDialog)?.focus();
+      return;
+    }
+    if (uiState.trainer.editingId) draft.id = uiState.trainer.editingId;
+    uiState.trainer.saving = true;
+    uiState.trainer.errorMsg = '';
+    renderTemplateTrainerDialog();
+    try {
+      const saved = await host.saveSystemTemplate(draft);
+      uiState.trainer.editingId = saved.id;
+      uiState.trainer.draft = structuredClone(saved);
+      uiState.trainer.statusMsg = `已成功保存到系统模版库：「${saved.name}」（可在「文件 → 新建」或 AI 技能下拉中随时选用）`;
+      uiState.activeSkillId = `tpl:${saved.id}`;
+      renderComposerContext();
+      if (uiState.skillMenuOpen) renderSkillPopover();
+      notify(`系统模版「${saved.name}」已保存并激活`);
+    } catch (err) {
+      uiState.trainer.errorMsg = `保存失败：${err?.message || String(err)}`;
+    } finally {
+      uiState.trainer.saving = false;
+      renderTemplateTrainerDialog();
+    }
+  }
+
+  function openTemplateTrainer(preloadTemplateId = '') {
+    if (!templateDialog) return;
+    uiState.trainer.errorMsg = '';
+    uiState.trainer.statusMsg = '';
+    const sysList = getSystemTemplates();
+    if (preloadTemplateId) {
+      const hit = sysList.find(t => t.id === preloadTemplateId);
+      if (hit) {
+        uiState.trainer.draft = structuredClone(hit);
+        uiState.trainer.editingId = hit.id;
+      }
+    } else if (!uiState.trainer.draft && isOpen() && getEditor()) {
+      const ed = getEditor();
+      const docMeta = host.getDocument?.();
+      const textLen = (ed.state.doc.textContent || '').trim().length;
+      if (docMeta && textLen > 0) {
+        uiState.trainer.draft = extractTemplateFromDocument({ ...docMeta, content: ed.getJSON() }, { sourceName: docMeta.title || '当前文档' });
+        uiState.trainer.editingId = '';
+        uiState.trainer.statusMsg = `已自动载入当前文档「${docMeta.title || '文档1'}」的样式特征（也可导入任意历史 Word 文件）`;
+      }
+    }
+    renderTemplateTrainerDialog();
+    if (!templateDialog.open) templateDialog.showModal();
+  }
+
+  function renderTemplateTrainerDialog() {
+    if (!templateDialog) return;
+    const sysList = getSystemTemplates();
+    const { draft, editingId, organizing, saving, statusMsg, errorMsg } = uiState.trainer;
+    const sp = draft?.styleSpec || {};
+    const bp = draft?.structureBlueprint || {};
+    const m = draft?.layout?.margins || {};
+    const headerRich = draft?.layout ? extractStoryRichConfig(draft.layout, 'header', 'default') : { hasLogo: false };
+    const hasEndpoint = Boolean(getActiveEndpoint(uiState.config));
+
+    templateDialog.innerHTML = `
+      <div class="ai-tpl-shell">
+        <aside class="ai-tpl-rail">
+          <div class="ai-tpl-rail-head">
+            <strong>系统模版库</strong>
+            <span class="ai-tpl-count">${sysList.length}</span>
+          </div>
+          <div class="ai-tpl-source-btns">
+            <button type="button" class="ai-tpl-src-btn" data-ai-tpl-cmd="pickFile" ${organizing || saving ? 'disabled' : ''}>
+              ${icon('FolderOpen')}<span>导入历史 Word 训练…</span>
+            </button>
+            <button type="button" class="ai-tpl-src-btn is-secondary" data-ai-tpl-cmd="fromCurrent" ${!isOpen() || organizing || saving ? 'disabled' : ''}>
+              ${icon('FileText')}<span>提取当前打开文档</span>
+            </button>
+          </div>
+          <div class="ai-tpl-saved-list">
+            ${sysList.length ? sysList.map(tpl => `
+              <div class="ai-tpl-saved-item${editingId === tpl.id ? ' is-selected' : ''}">
+                <button type="button" class="ai-tpl-saved-main" data-ai-tpl-select="${h(tpl.id)}">
+                  <span class="ai-tpl-saved-title">${h(tpl.name)}</span>
+                  <small>${h(tpl.badge || '系统模版')} · ${h((tpl.description || '').slice(0, 26))}</small>
+                </button>
+                <div class="ai-tpl-saved-acts">
+                  <button type="button" class="ai-icon-btn" data-ai-tpl-newdoc="${h(tpl.id)}" title="以此模版新建文档">${icon('FilePlus2')}</button>
+                  <button type="button" class="ai-icon-btn" data-ai-tpl-delete="${h(tpl.id)}" title="删除模版">${icon('Trash2')}</button>
+                </div>
+              </div>
+            `).join('') : '<div class="ai-tpl-empty-rail">暂无已训练模版。<br>导入历史 Word 文件或从当前文档提取，即可一键保存为专属系统模版。</div>'}
+          </div>
+        </aside>
+
+        <section class="ai-tpl-main">
+          <header class="ai-tpl-header">
+            <div>
+              <h3>Word 模版训练与保存</h3>
+              <p>提取原文档页面版式、页眉徽标、分节页码与各级样式，自动优化少量不一致格式并保存到系统模版库</p>
+            </div>
+            <button type="button" class="ai-icon-btn" data-ai-tpl-cmd="close" aria-label="关闭">${icon('X')}</button>
+          </header>
+
+          ${statusMsg ? `<div class="ai-tpl-banner is-info">${icon('Sparkles')}<span>${h(statusMsg)}</span></div>` : ''}
+          ${errorMsg ? `<div class="ai-tpl-banner is-error">${icon('CircleAlert')}<span>${h(errorMsg)}</span></div>` : ''}
+
+          ${draft ? `
+            <div class="ai-tpl-body">
+              <div class="ai-tpl-form-grid">
+                <label class="ai-tpl-field is-wide">
+                  <span>模版名称（可随时自定义命名）</span>
+                  <input id="ai-tpl-name" type="text" value="${h(draft.name || '')}" maxlength="60" placeholder="例如：AGV软件自测报告标准模版">
+                </label>
+                <label class="ai-tpl-field">
+                  <span>分类标签</span>
+                  <input id="ai-tpl-badge" type="text" value="${h(draft.badge || '')}" maxlength="12" placeholder="如：测试报告">
+                </label>
+                <label class="ai-tpl-field">
+                  <span>新建文档初始内容</span>
+                  <select id="ai-tpl-open-mode">
+                    <option value="blank_styled" ${draft.defaultOpenMode !== 'with_skeleton' ? 'selected' : ''}>空白正文（保留完整版式、页眉Logo与样式）</option>
+                    <option value="with_skeleton" ${draft.defaultOpenMode === 'with_skeleton' ? 'selected' : ''}>带封面/目录/首章结构骨架</option>
+                  </select>
+                </label>
+                <label class="ai-tpl-field is-full">
+                  <span>版式说明摘要</span>
+                  <input id="ai-tpl-desc" type="text" value="${h(draft.description || '')}" maxlength="160">
+                </label>
+              </div>
+
+              <div class="ai-tpl-spec-card">
+                <div class="ai-tpl-spec-head">
+                  <strong>已提取并归一化的原版样式基因</strong>
+                  <button type="button" class="ai-tpl-organize-btn" data-ai-tpl-cmd="aiOrganize" ${organizing || saving ? 'disabled' : ''} title="${hasEndpoint ? '调用当前配置的 AI 模型深度审查优化样式并提炼结构规范' : '请先在设置中配置 API Key 以使用 AI 深度整理'}">
+                    ${organizing ? '<span class="ai-spinner"></span><span>正在 AI 整理…</span>' : `${icon('WandSparkles')}<span>AI 智能整理优化</span>`}
+                  </button>
+                </div>
+                <div class="ai-tpl-chips">
+                  <span class="ai-tpl-chip">纸张：${h(draft.layout?.size || 'A4')} ${draft.layout?.orientation === 'landscape' ? '横向' : '纵向'}（上${m.top ?? 25.4}/下${m.bottom ?? 25.4}/左${m.left ?? 31.8}/右${m.right ?? 31.8}mm）</span>
+                  <span class="ai-tpl-chip">分节与页码：${bp.sectionCount || 1} 节 · ${bp.pageNumber ? `${bp.pageNumber === 'header' ? '页眉' : '页脚'}页码 (${bp.pageNumberFormat || 'decimal'})` : '无页码'}${bp.differentFirstPage ? ' · 首页不同' : ''}</span>
+                  ${headerRich.hasLogo ? `<span class="ai-tpl-chip is-highlight"><img src="${h(headerRich.logoSrc)}" alt="Logo" class="ai-tpl-inline-logo">已完整保留页眉原版 Logo</span>` : (bp.headerText ? `<span class="ai-tpl-chip">页眉：「${h(bp.headerText.slice(0, 20))}」</span>` : '')}
+                  <span class="ai-tpl-chip">主标题：${h(sp.title?.fontFamily || '黑体')} ${sp.title?.fontSizePt || 22}pt${bp.hasRedHeaderRule ? ' · 双红线' : ''}</span>
+                  <span class="ai-tpl-chip">一级标题：${h(sp.h1?.fontFamily || '黑体')} ${sp.h1?.fontSizePt || 16}pt${sp.numberingScheme?.h1 ? ` (${h(sp.numberingScheme.h1)})` : ''}</span>
+                  <span class="ai-tpl-chip">二级标题：${h(sp.h2?.fontFamily || '黑体')} ${sp.h2?.fontSizePt || 14}pt</span>
+                  <span class="ai-tpl-chip">正文：${h(sp.body?.fontFamily || '宋体')} ${sp.body?.fontSizePt || 12}pt · ${sp.body?.firstLine ? `首行缩进 ${sp.body.firstLine}pt` : '无缩进'} · ${sp.body?.lineSpacingPoints ? `固定 ${sp.body.lineSpacingPoints}pt` : `${sp.body?.lineHeight || 1.5}倍行距`}</span>
+                  <span class="ai-tpl-chip">表格风格：${h(sp.table?.style || 'clean_classic')}（${h(sp.table?.fontFamily || '宋体')} ${sp.table?.fontSizePt || 10.5}pt）</span>
+                </div>
+
+                <div class="ai-tpl-opt-box">
+                  <div class="ai-tpl-opt-title">${icon('Check')}<span>一致性归一与格式优化记录（${draft.inconsistenciesOptimized?.length || 0} 项偏差已修正）</span></div>
+                  ${draft.inconsistenciesOptimized?.length
+                    ? `<ul>${draft.inconsistenciesOptimized.map(item => `<li>${h(item)}</li>`).join('')}</ul>`
+                    : '<p class="ai-tpl-opt-clean">原文档各级字体、字号、缩进与行距高度统一，已按原样 100% 锁定保存。</p>'}
+                </div>
+
+                <label class="ai-tpl-field is-full">
+                  <span>AI 生成文档时的专属结构与写作约定（可由 AI 自动提炼或手动补充）</span>
+                  <textarea id="ai-tpl-guidance" rows="3" placeholder="例如：封面需保留双列版本与编写人信息表，各章开头先写一段本章导读，测试结论使用三线表汇总…">${h(draft.aiCustomGuidance || '')}</textarea>
+                </label>
+              </div>
+            </div>
+
+            <footer class="ai-tpl-footer">
+              ${editingId ? `
+                <button type="button" class="ai-tpl-btn is-secondary" data-ai-tpl-newdoc="${h(editingId)}">${icon('FilePlus2')}<span>以此模版新建文档</span></button>
+              ` : '<span></span>'}
+              <div class="ai-tpl-footer-right">
+                <button type="button" class="ai-tpl-btn is-ghost" data-ai-tpl-cmd="close">取消</button>
+                <button type="button" class="ai-tpl-btn is-primary" data-ai-tpl-cmd="save" ${organizing || saving ? 'disabled' : ''}>
+                  ${icon('Check')}<span>${editingId ? '更新保存系统模版' : '保存到系统模版库'}</span>
+                </button>
+              </div>
+            </footer>
+          ` : `
+            <div class="ai-tpl-empty-state">
+              <div class="ai-tpl-empty-icon">${icon('LayoutTemplate')}</div>
+              <h4>导入历史 Word 文档，一键训练为系统模版</h4>
+              <p>系统将深度提取原文档的纸张边距、页眉徽标 Logo、分节页码、原生样式表与各级标题/正文/表格参数，自动归一修复少量格式不一致，后续 AI 生成新文档时将与原模版高度一致。</p>
+              <div class="ai-tpl-empty-actions">
+                <button type="button" class="ai-tpl-btn is-primary" data-ai-tpl-cmd="pickFile">${icon('FolderOpen')}<span>选择历史 Word 文件 (.docx/.doc)…</span></button>
+                ${isOpen() ? `<button type="button" class="ai-tpl-btn is-secondary" data-ai-tpl-cmd="fromCurrent">${icon('FileText')}<span>从当前打开文档提取</span></button>` : ''}
+              </div>
+            </div>
+          `}
+        </section>
+      </div>
+    `;
+    paintIcons(templateDialog);
+  }
+
+  function bindTemplateTrainerEvents() {
+    if (!templateDialog) return;
+    templateDialog.addEventListener('click', event => {
+      const selectBtn = event.target.closest('[data-ai-tpl-select]');
+      if (selectBtn) {
+        const hit = getSystemTemplates().find(t => t.id === selectBtn.dataset.aiTplSelect);
+        if (hit) {
+          uiState.trainer.draft = structuredClone(hit);
+          uiState.trainer.editingId = hit.id;
+          uiState.trainer.errorMsg = '';
+          uiState.trainer.statusMsg = `正在查看/编辑系统模版「${hit.name}」，可直接修改名称或重新整理保存`;
+          renderTemplateTrainerDialog();
+        }
+        return;
+      }
+
+      const newDocBtn = event.target.closest('[data-ai-tpl-newdoc]');
+      if (newDocBtn) {
+        const tplId = newDocBtn.dataset.aiTplNewdoc;
+        templateDialog.close();
+        void host.openFromSystemTemplate?.(tplId).then(ok => {
+          if (ok) {
+            uiState.activeSkillId = `tpl:${tplId}`;
+            setSidebarOpen(true);
+            renderComposerContext();
+          }
+        });
+        return;
+      }
+
+      const delBtn = event.target.closest('[data-ai-tpl-delete]');
+      if (delBtn) {
+        const tplId = delBtn.dataset.aiTplDelete;
+        void host.deleteSystemTemplate?.(tplId).then(() => {
+          if (uiState.trainer.editingId === tplId) {
+            uiState.trainer.editingId = '';
+            uiState.trainer.draft = null;
+          }
+          if (uiState.activeSkillId === `tpl:${tplId}`) {
+            uiState.activeSkillId = 'word-pro';
+            renderComposerContext();
+          }
+          renderTemplateTrainerDialog();
+        });
+        return;
+      }
+
+      const cmdBtn = event.target.closest('[data-ai-tpl-cmd]');
+      if (!cmdBtn) return;
+      const cmd = cmdBtn.dataset.aiTplCmd;
+      if (cmd === 'close') templateDialog.close();
+      else if (cmd === 'pickFile') void pickAndExtractHistoricalDoc();
+      else if (cmd === 'fromCurrent') extractFromCurrentOpenDocument();
+      else if (cmd === 'aiOrganize') void runAiOrganizeDraft();
+      else if (cmd === 'save') void saveDraftToSystemTemplates();
+    });
   }
 
   initSidebarDom();
@@ -1997,6 +2385,23 @@ export function createAiWorkspace(host) {
     openInlineBar,
     closeInlineBar,
     openSettingsDialog,
+    openTemplateTrainer,
+    activateSystemTemplate(tplId) {
+      if (!tplId) return;
+      uiState.activeSkillId = `tpl:${tplId}`;
+      setSidebarOpen(true);
+      renderComposerContext();
+      if (uiState.skillMenuOpen) renderSkillPopover();
+    },
+    syncSystemTemplates() {
+      const validIds = new Set(getSystemTemplates().map(t => `tpl:${t.id}`));
+      if (uiState.activeSkillId.startsWith('tpl:') && !validIds.has(uiState.activeSkillId)) {
+        uiState.activeSkillId = 'word-pro';
+      }
+      renderComposerContext();
+      if (uiState.skillMenuOpen) renderSkillPopover();
+      if (templateDialog?.open) renderTemplateTrainerDialog();
+    },
     acceptHunk: handleAcceptHunk,
     rejectHunk: handleRejectHunk,
     compareHunk: handleCompareHunk,

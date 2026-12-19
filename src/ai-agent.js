@@ -487,16 +487,30 @@ export async function runWordAgentTask({
   onToolStep,
   onSync,
 }) {
+  const systemTemplates = host.getSystemTemplates?.() || [];
+  const docMetaForSkill = host.getDocument?.() || {};
+  const effectiveSkillId = (skillId === 'word-pro' && docMetaForSkill.systemTemplateId)
+    ? `tpl:${docMetaForSkill.systemTemplateId}`
+    : skillId;
+
   const { autoFast, isSimpleAtomic, leanToolNames } = resolveAutomaticTaskProfile({
     host,
     prompt,
     selection,
-    skillId,
+    skillId: effectiveSkillId,
     readOnlyMode,
   });
 
-  const baseSkill = getSkillById('word-pro');
-  const activeSkill = getSkillById(skillId);
+  const baseSkill = getSkillById('word-pro', systemTemplates);
+  const activeSkill = getSkillById(effectiveSkillId, systemTemplates);
+
+  // 若用户在空白/未套版文档上选用了已训练的系统模版，执行前先自动同步该模版的原版页面版式、页眉徽标、主题与原生样式表，确保生成结果 100% 继承原模版骨架
+  if (!readOnlyMode && activeSkill.isSystemTemplate && activeSkill.template) {
+    const curDoc = host.getDocument?.();
+    if (curDoc && curDoc.systemTemplateId !== activeSkill.template.id) {
+      host.applySystemTemplatePackage?.(activeSkill.template, stage);
+    }
+  }
   const systemParts = readOnlyMode
     ? [
       '你是运行在真实桌面 Word 客户端内的 AI-Word 文档助手，当前处于【只读问答模式】。',

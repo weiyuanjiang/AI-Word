@@ -12,6 +12,7 @@ import {
 } from './ai-diagram.js';
 import { marginPresets, pageSides, paperSizes } from './model.js';
 import { buildRichHeaderFooterPatch, extractStoryRichConfig } from './header-footer-story.js';
+import { buildTemplateStarterContent, compileTemplateAiRules, extractTemplateFromDocument } from './ai-template-trainer.js';
 import { wrappingMode } from './object-layout.js';
 import { normalizeContentControl } from './word-content-controls.js';
 import { wordDirectorySettings } from './word-toc.js';
@@ -1781,9 +1782,9 @@ export const WORD_MCP_TOOLS = [
               },
               items: {
                 type: 'array',
-                description: 'bulletList / orderedList 列表条目（支持字符串或 { boldPrefix, text, runs, children } 嵌套多级子列表）',
+                description: 'bulletList / orderedList 列表条目（传入 { boldPrefix, text, runs, children } 对象，也兼容纯字符串）',
                 items: {
-                  type: ['string', 'object'],
+                  type: 'object',
                   properties: {
                     boldPrefix: { type: 'string', description: '条目开头的加粗小标题' },
                     text: { type: 'string', description: '条目正文' },
@@ -1806,7 +1807,7 @@ export const WORD_MCP_TOOLS = [
                       type: 'array',
                       description: '嵌套下一级子列表条目',
                       items: {
-                        type: ['string', 'object'],
+                        type: 'object',
                         properties: {
                           boldPrefix: { type: 'string' },
                           text: { type: 'string' },
@@ -4470,6 +4471,7 @@ export const WORD_MCP_TOOLS = [
         },
         startBlockIndex: { type: 'integer', description: '可选：多块连续范围起始索引（含）' },
         endBlockIndex: { type: 'integer', description: '可选：多块连续范围结束索引（含）' },
+        afterBlockIndex: { type: 'integer', description: '可选：在指定块索引之后插入分页符或分节符（适合按顺序边写边分节）' },
         includeSectionBody: {
           type: 'boolean',
           description: '当目标为章节标题且 action="isolate_on_page" 时，是否连同该标题下的本节正文一并独立成页（默认 true，防止只把标题孤立在空白页上）',
@@ -4580,10 +4582,12 @@ export const WORD_MCP_TOOLS = [
       const bIdx = Number.isInteger(args?.blockIndex) ? mapCtxIndex(ctx, args.blockIndex) : null;
       const sIdx = Number.isInteger(args?.startBlockIndex) ? mapCtxIndex(ctx, args.startBlockIndex) : null;
       const eIdx = Number.isInteger(args?.endBlockIndex) ? mapCtxIndex(ctx, args.endBlockIndex) : null;
+      const afterIdx = Number.isInteger(args?.afterBlockIndex) ? mapCtxIndex(ctx, args.afterBlockIndex) : null;
 
       let rangeStart = null;
       let rangeEnd = null;
       let targetLabel = '目标区块';
+      let forceBreakAfterEnd = false;
 
       const findTocRange = () => {
         const tocBlk = blocks.find(b => isLive(b) && b.nodeType === 'tableOfContents');
@@ -4621,6 +4625,18 @@ export const WORD_MCP_TOOLS = [
       } else if (Number.isInteger(sIdx) || Number.isInteger(eIdx)) {
         rangeStart = Math.max(0, Math.min(blocks.length - 1, Number.isInteger(sIdx) ? sIdx : eIdx));
         rangeEnd = Math.max(rangeStart, Math.min(blocks.length - 1, Number.isInteger(eIdx) ? eIdx : rangeStart));
+      } else if (Number.isInteger(afterIdx)) {
+        const clampedEnd = Math.max(0, Math.min(blocks.length - 1, afterIdx));
+        let secStart = 0;
+        for (let k = clampedEnd; k >= 0; k--) {
+          if (isLive(blocks[k]) && blocks[k].nodeType === 'pageBreak' && blocks[k].node.attrs?.section) {
+            secStart = Math.min(clampedEnd, k + 1);
+            break;
+          }
+        }
+        rangeStart = secStart;
+        rangeEnd = clampedEnd;
+        forceBreakAfterEnd = true;
       } else if (Number.isInteger(bIdx) && blocks[bIdx]) {
         rangeStart = bIdx;
         rangeEnd = bIdx;
@@ -4797,8 +4813,16 @@ export const WORD_MCP_TOOLS = [
         const startPos = blocks[rangeStart].from;
         const endPos = blocks[rangeEnd].to;
 
-        if (nextActive) {
-          if (nextActive.nodeType === 'pageBreak') {
+        const wantNextFmt = ['decimal', 'upperRoman', 'lowerRoman', 'upperLetter', 'lowerLetter'].includes(args?.nextSectionPageNumberFormat)
+          ? args.nextSectionPageNumberFormat
+          : null;
+        const wantNextStart = Number.isInteger(args?.nextSectionPageNumberStart)
+          ? (args.nextSectionPageNumberStart < 0 ? null : Math.max(0, args.nextSectionPageNumberStart))
+          : undefined;
+        const shouldCloseCurrentWithBreak = Boolean(nextActive || forceBreakAfterEnd || wantNextFmt || wantNextStart !== undefined);
+
+        if (shouldCloseCurrentWithBreak) {
+          if (nextActive && nextActive.nodeType === 'pageBreak') {
             const beforeBreakJSON = nextActive.node.toJSON();
             const mergedSec = { ...(nextActive.node.attrs?.section || {}), ...targetSecLayout };
             const updatedBreak = schema.nodes.pageBreak.create({ kind: breakKind, section: mergedSec });
@@ -4825,7 +4849,7 @@ export const WORD_MCP_TOOLS = [
           });
         }
 
-        if (prevActive && prevActive.nodeType !== 'pageBreak') {
+        if (!forceBreakAfterEnd && prevActive && prevActive.nodeType !== 'pageBreak') {
           const beforeSecNode = schema.nodes.pageBreak.create({ kind: breakKind, section: priorLayout });
           tr.insert(startPos, beforeSecNode);
           for (const b of insertedBreaks) b.pos += beforeSecNode.nodeSize;
@@ -4837,19 +4861,15 @@ export const WORD_MCP_TOOLS = [
         }
 
         // 若同时指定了下一分节（如目录后的正文节）重新编号格式/起始页码
-        const wantNextFmt = ['decimal', 'upperRoman', 'lowerRoman', 'upperLetter', 'lowerLetter'].includes(args?.nextSectionPageNumberFormat)
-          ? args.nextSectionPageNumberFormat
-          : null;
-        const wantNextStart = Number.isInteger(args?.nextSectionPageNumberStart)
-          ? (args.nextSectionPageNumberStart < 0 ? null : Math.max(0, args.nextSectionPageNumberStart))
-          : undefined;
-        if (nextActive && (wantNextFmt || wantNextStart !== undefined)) {
+        if (shouldCloseCurrentWithBreak && (wantNextFmt || wantNextStart !== undefined)) {
           let laterSecBreak = null;
-          const scanStart = nextActive.nodeType === 'pageBreak' ? nextActive.index + 1 : nextActive.index;
-          for (let k = scanStart; k < blocks.length; k++) {
-            if (isLive(blocks[k]) && blocks[k].nodeType === 'pageBreak' && blocks[k].node.attrs?.section) {
-              laterSecBreak = blocks[k];
-              break;
+          if (nextActive) {
+            const scanStart = nextActive.nodeType === 'pageBreak' ? nextActive.index + 1 : nextActive.index;
+            for (let k = scanStart; k < blocks.length; k++) {
+              if (isLive(blocks[k]) && blocks[k].nodeType === 'pageBreak' && blocks[k].node.attrs?.section) {
+                laterSecBreak = blocks[k];
+                break;
+              }
             }
           }
           if (laterSecBreak) {
@@ -5960,6 +5980,89 @@ export const WORD_MCP_TOOLS = [
         afterDesc,
       });
       return { ok: true, summary, unitId: unit.id, data: { unitId: unit.id, formattedTables: targets.length, beforeDesc, afterDesc } };
+    },
+  },
+  {
+    name: 'word_save_system_template',
+    label: '训练并保存为系统模版',
+    readOnly: false,
+    description: '将当前打开的 Word 文档深度解析并整理保存为软件「系统模版」（自动提取页面版式、边距、页眉页脚与徽标 Logo、分节结构、原生样式表，自动归一优化正文中少量不一致的字体/字号/缩进/颜色，并支持自定义命名与补充写作排版规范）。当用户要求「将当前文档保存/训练为模版」「保存为系统模版并命名」时调用。',
+    inputSchema: {
+      type: 'object',
+      required: ['templateName'],
+      properties: {
+        templateName: { type: 'string', description: '要保存到系统模版库的自定义模版名称，如 "AGV软件自测报告模版" 或 "公司标准技术方案"' },
+        badge: { type: 'string', description: '可选：4~6 字简短分类标签，如 "测试报告"、"技术规范"、"正式公文"' },
+        description: { type: 'string', description: '可选：一句话版式摘要说明' },
+        defaultOpenMode: {
+          type: 'string',
+          enum: ['blank_styled', 'with_skeleton'],
+          description: '新建文档时的初始内容模式：blank_styled（默认，带完整版式、页眉Logo与样式的空白正文）或 with_skeleton（带封面/目录/章节结构骨架）',
+        },
+        aiCustomGuidance: {
+          type: 'string',
+          description: '可选：由你整理提炼的该模版专属文体结构、标题编号与排版补充约定（不含具体旧业务数据）',
+        },
+        extraOptimizations: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：你在整理该模版时额外收敛优化的少量格式不一致说明列表',
+        },
+      },
+    },
+    async execute(args, ctx) {
+      const editor = ctx.host.getEditor?.();
+      const docMeta = ctx.host.getDocument?.();
+      if (!editor || !docMeta) return { ok: false, error: '当前没有打开的文档可供提取模版' };
+      if (typeof ctx.host.saveSystemTemplate !== 'function') {
+        return { ok: false, error: '当前宿主环境未挂载系统模版库接口' };
+      }
+
+      const liveDoc = {
+        ...docMeta,
+        content: editor.getJSON(),
+      };
+      const draft = extractTemplateFromDocument(liveDoc, { sourceName: docMeta.title || '' });
+      const cleanName = String(args?.templateName || draft.name || '自定义模版').trim().slice(0, 60);
+      draft.name = cleanName;
+      if (typeof args?.badge === 'string' && args.badge.trim()) {
+        draft.badge = args.badge.trim().slice(0, 12);
+      }
+      if (typeof args?.description === 'string' && args.description.trim()) {
+        draft.description = args.description.trim().slice(0, 160);
+      }
+      if (args?.defaultOpenMode === 'with_skeleton' || args?.defaultOpenMode === 'blank_styled') {
+        draft.defaultOpenMode = args.defaultOpenMode;
+      }
+      if (typeof args?.aiCustomGuidance === 'string' && args.aiCustomGuidance.trim()) {
+        draft.aiCustomGuidance = args.aiCustomGuidance.trim().slice(0, 500);
+      }
+      if (Array.isArray(args?.extraOptimizations)) {
+        for (const item of args.extraOptimizations) {
+          const s = String(item || '').trim();
+          if (s && !draft.inconsistenciesOptimized.includes(s)) {
+            draft.inconsistenciesOptimized.push(s);
+          }
+        }
+      }
+      draft.aiOrganized = true;
+      draft.starterContent = buildTemplateStarterContent(draft);
+      draft.aiRules = compileTemplateAiRules(draft);
+
+      const saved = await ctx.host.saveSystemTemplate(draft);
+      const summary = `已训练并保存系统模版「${saved.name}」`;
+      return {
+        ok: true,
+        summary,
+        data: {
+          templateId: saved.id,
+          name: saved.name,
+          badge: saved.badge,
+          description: saved.description,
+          inconsistenciesOptimized: saved.inconsistenciesOptimized,
+          styleSpec: saved.styleSpec,
+        },
+      };
     },
   },
 ];

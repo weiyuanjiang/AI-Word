@@ -429,6 +429,7 @@ async fn dispatch_ipc_command(
                         "preferences": s.preferences,
                         "macros": s.macros,
                         "trust": s.trust,
+                        "systemTemplates": state.list_system_templates(),
                     })
                 };
                 let recovery = state.latest_recovery(None);
@@ -904,8 +905,10 @@ async fn dispatch_ipc_command(
             }
 
             // ==================== 文档打开、拖放、保存与文件管理 ====================
-            "document:open" | "document:comparison-file" => {
-                let title = if command == "document:comparison-file" {
+            "document:open" | "document:comparison-file" | "template:pick-source" => {
+                let title = if command == "template:pick-source" {
+                    "选择用于模版训练的历史 Word 文档"
+                } else if command == "document:comparison-file" {
                     if args.get("role").and_then(Value::as_str) == Some("original") {
                         "打开原文档"
                     } else {
@@ -1844,6 +1847,32 @@ async fn dispatch_ipc_command(
                 let req_id = args.get("requestId").and_then(Value::as_str).unwrap_or("");
                 let ok = abort_ai_stream(state, req_id);
                 Ok(json_response(StatusCode::OK, &Value::Bool(ok)))
+            }
+
+            // ==================== AI Word 模版训练与系统模版库 ====================
+            "template:list" => {
+                let list = state.list_system_templates();
+                Ok(json_response(StatusCode::OK, &json!(list)))
+            }
+
+            "template:save" => {
+                let tpl = args.get("template").cloned().unwrap_or(Value::Null);
+                let saved = state.save_system_template(tpl).await?;
+                Ok(json_response(StatusCode::OK, &saved))
+            }
+
+            "template:rename" => {
+                let id = args.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("");
+                let desc = args.get("description").and_then(Value::as_str);
+                let list = state.rename_system_template(id, name, desc).await?;
+                Ok(json_response(StatusCode::OK, &json!(list)))
+            }
+
+            "template:delete" => {
+                let id = args.get("id").and_then(Value::as_str).unwrap_or("");
+                let list = state.delete_system_template(id).await?;
+                Ok(json_response(StatusCode::OK, &json!(list)))
             }
 
             "test:control" if state.test_mode => {

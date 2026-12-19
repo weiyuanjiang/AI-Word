@@ -382,6 +382,12 @@
     aiStreamStart: payload => invokeJson('ai:stream-start', { payload }),
     aiStreamAbort: requestId => invokeJson('ai:stream-abort', { requestId }),
     onAiStreamEvent: handler => addListener('ai:stream-event', handler),
+    listSystemTemplates: () => invokeJson('template:list'),
+    saveSystemTemplate: template => invokeJson('template:save', { template }),
+    renameSystemTemplate: (id, name, description) => invokeJson('template:rename', { id, name, description }),
+    deleteSystemTemplate: id => invokeJson('template:delete', { id }),
+    pickTemplateSource: directory => invokeBinaryOut('template:pick-source', { directory }, true),
+    onTemplateList: handler => addListener('app:template-list', handler),
     __testControl: payload => invokeJson('test:control', payload),
   });
 

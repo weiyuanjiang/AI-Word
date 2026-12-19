@@ -33,6 +33,7 @@ import { createActions, renderSidePane } from './actions.js';
 import { decodeImage } from './graphics.js';
 import { renderSvgToPngDataUrl } from './ai-diagram.js';
 import { buildRichHeaderFooterPatch, extractStoryRichConfig } from './header-footer-story.js';
+import { createDocumentFromSystemTemplate } from './ai-template-trainer.js';
 import { applyWordReferenceVersions,wordReferenceChanges,wordReviewStoryLayout } from './word-reference-comparison.js';
 import { wordComparisonSources } from './word-comparison-dialog.js';
 import { flushSmartArt, smartArtMenu, smartArtRibbonState, syncSmartArtPane } from './smart-art-design.js';
@@ -82,6 +83,7 @@ const state = {
   windowId: 0, windows: [], comparison: { paired:false,sync:false }, split: false, splitRatio: .5,
   printing: { copies:1,printers:[],loaded:false,canOpenProperties:true }, recoveryId: null,
   macros: [], macroStatus:'',
+  systemTemplates: [],
 };
 const workspace = $('#workspace');
 const backstage = $('#backstage');
@@ -191,6 +193,64 @@ const aiWorkspace = createAiWorkspace({
   getPageAtPos: pos => app.pageAt(pos),
   getPageCount: () => state.pages || 1,
   setLayout,
+  getSystemTemplates: () => state.systemTemplates || [],
+  saveSystemTemplate: async tpl => {
+    const saved = desktop.saveSystemTemplate
+      ? await desktop.saveSystemTemplate(tpl)
+      : { ...tpl, id: tpl.id || crypto.randomUUID(), updatedAt: new Date().toISOString() };
+    const rest = (state.systemTemplates || []).filter(item => item.id !== saved.id);
+    state.systemTemplates = [saved, ...rest];
+    if (state.backstage) renderShell();
+    return saved;
+  },
+  renameSystemTemplate: async (id, name, description) => {
+    if (desktop.renameSystemTemplate) {
+      state.systemTemplates = await desktop.renameSystemTemplate(id, name, description);
+    } else {
+      state.systemTemplates = (state.systemTemplates || []).map(t => t.id === id ? { ...t, name, ...(description !== undefined ? { description } : {}) } : t);
+    }
+    if (state.backstage) renderShell();
+    return state.systemTemplates;
+  },
+  deleteSystemTemplate: async id => {
+    if (desktop.deleteSystemTemplate) {
+      state.systemTemplates = await desktop.deleteSystemTemplate(id);
+    } else {
+      state.systemTemplates = (state.systemTemplates || []).filter(t => t.id !== id);
+    }
+    if (state.backstage) renderShell();
+    return state.systemTemplates;
+  },
+  pickTemplateSourceDoc: async () => {
+    if (!desktop.pickTemplateSource) return null;
+    const rec = await desktop.pickTemplateSource();
+    if (!rec) return null;
+    const doc = await decodeRecord(rec);
+    return { doc, name: rec.name, path: rec.path };
+  },
+  openFromSystemTemplate: async (tplId, options = {}) => {
+    const tpl = (state.systemTemplates || []).find(t => t.id === tplId);
+    if (!tpl) return false;
+    const nextDoc = createDocumentFromSystemTemplate(tpl, `文档${await desktop.documentNumber()}`, options);
+    await openNewDocument(nextDoc);
+    return true;
+  },
+  applySystemTemplatePackage: (tpl, stageStore) => {
+    if (!tpl || !state.open || !editor) return;
+    const beforeLayout = structuredClone(state.document.layout || {});
+    const nextLayout = structuredClone(tpl.layout || {});
+    if (tpl.nativeStyles) state.document.nativeStyles = tpl.nativeStyles;
+    if (tpl.nativeTheme) state.document.nativeTheme = structuredClone(tpl.nativeTheme);
+    state.document.systemTemplateId = tpl.id;
+    state.document.systemTemplateName = tpl.name;
+    setLayout({ ...nextLayout, applyTo: 'document' });
+    stageStore?.stageLayoutUnit?.({
+      beforeLayout,
+      afterPatch: nextLayout,
+      summary: `应用系统模版「${String(tpl.name || '').slice(0, 14)}」版式`,
+      detail: tpl.description || '继承模版纸张、页边距、页眉徽标与页码规范',
+    });
+  },
   refreshNotes: () => {
     editorActions?.updateNoteLabels?.(state.document.layout?.noteSettings);
     markDirty();
@@ -2549,6 +2609,45 @@ const commands = {
   tab: selectRibbonTab,
   openBackstage: goBackstage, returnEditor: () => returnEditor(),
   new: index => fileTask(() => newDocument(Number(index)||0)),
+  newFromSystemTemplate: tplId => fileTask(async () => {
+    const tpl = (state.systemTemplates || []).find(t => t.id === tplId);
+    if (!tpl) { notify('未找到该系统模版'); return; }
+    const nextDoc = createDocumentFromSystemTemplate(tpl, `文档${await desktop.documentNumber()}`);
+    await openNewDocument(nextDoc);
+    aiWorkspace.activateSystemTemplate?.(tpl.id);
+    notify(`已基于系统模版「${tpl.name}」新建文档，AI 助手已自动关联该模版规范。`);
+  }),
+  openTemplateTrainer: () => {
+    aiWorkspace.openTemplateTrainer?.();
+  },
+  renameSystemTemplate: async tplId => {
+    const tpl = (state.systemTemplates || []).find(t => t.id === tplId);
+    if (!tpl) return;
+    const nextName = await prompt('重命名系统模版', '模版名称', tpl.name, { required: true });
+    if (!nextName || !nextName.trim() || nextName.trim() === tpl.name) return;
+    if (desktop.renameSystemTemplate) {
+      state.systemTemplates = await desktop.renameSystemTemplate(tpl.id, nextName.trim(), tpl.description);
+    } else {
+      state.systemTemplates = (state.systemTemplates || []).map(t => t.id === tpl.id ? { ...t, name: nextName.trim() } : t);
+    }
+    aiWorkspace.syncSystemTemplates?.();
+    renderShell();
+    notify(`已将系统模版重命名为「${nextName.trim()}」。`);
+  },
+  deleteSystemTemplate: async tplId => {
+    const tpl = (state.systemTemplates || []).find(t => t.id === tplId);
+    if (!tpl) return;
+    const ok = desktop.confirm ? await desktop.confirm(`确定要从系统模版库中删除「${tpl.name}」吗？`) : true;
+    if (!ok) return;
+    if (desktop.deleteSystemTemplate) {
+      state.systemTemplates = await desktop.deleteSystemTemplate(tpl.id);
+    } else {
+      state.systemTemplates = (state.systemTemplates || []).filter(t => t.id !== tpl.id);
+    }
+    aiWorkspace.syncSystemTemplates?.();
+    renderShell();
+    notify(`已删除系统模版「${tpl.name}」。`);
+  },
   open: directory => fileTask(() => openChosen(() => desktop.open(directory))),
   openFromShortcut: () => state.prefs.skipBackstage ? commands.open() : goBackstage('open'),
   /// 未保存的文档根据用户设置选择“另存为”页面或系统保存对话框。
@@ -3113,7 +3212,7 @@ document.addEventListener('keydown',event => {
     stop(); void dispatch('equationEdit'); return;
   }
   if (event.altKey&&!event.shiftKey&&!mod&&key==='f10'&&state.open) { stop(); void dispatch('objects'); return; }
-  if (mod && !event.altKey && !event.shiftKey && event.target.closest('.tiptap') && inObjectSelection() && ['arrowleft','arrowright','arrowup','arrowdown'].includes(key)) {
+  if (mod && !event.altKey && !event.shiftKey && event.target?.closest?.('.tiptap') && inObjectSelection() && ['arrowleft','arrowright','arrowup','arrowdown'].includes(key)) {
     stop(); void dispatch('objectNudge',key.slice(5)); return;
   }
   if(event.altKey&&!event.shiftKey&&!mod&&key==='f8') { stop(); void dispatch('macroList'); return; }
@@ -3138,7 +3237,7 @@ document.addEventListener('keydown',event => {
   }
   const shortcuts = { n:'new',o:'openFromShortcut',s:event.shiftKey?'applyStyles':'saveFromShortcut',p:'showPrint',w:'closeDocument',f:'find',h:'replaceDialog',g:'goto',f1:'collapseRibbon',f4:'closeDocument',f12:'open',d:'fontDialog',k:'link' };
   const alignment = { l:'left',e:'center',r:'right',j:'justify' };
-  const inText = event.target.closest('.tiptap');
+  const inText = event.target?.closest?.('.tiptap');
   if (!mod&&!event.altKey&&!event.shiftKey&&key==='insert'&&inText&&state.prefs.insertKeyPaste) {
     /// Insert 键粘贴沿用普通粘贴的格式选项。
     stop(); void dispatch('clipboard','paste'); return;
@@ -3276,6 +3375,11 @@ desktop.onRecentList(items => { state.recent=items; if(state.backstage)renderRec
 /** @brief 同步当前应用策略及消息栏，供所有打开的文档窗口使用。 */
 desktop.onTrustSettings(({policy})=>{ state.trust=policy; renderTrustBanners(); });
 desktop.onMacroList(items => { state.macros=items; updateMacroIndicators(); });
+desktop.onTemplateList?.(items => {
+  state.systemTemplates = Array.isArray(items) ? items : [];
+  aiWorkspace.syncSystemTemplates?.();
+  if (state.backstage) renderShell();
+});
 desktop.onComparison(value => { state.comparison=value; syncRibbon(); });
 desktop.onScroll(fraction => {
   const maximum = activeCanvas.scrollHeight-activeCanvas.clientHeight;
@@ -3295,6 +3399,7 @@ async function start() {
   state.sources=Array.isArray(state.prefs.sources)?state.prefs.sources.map((item,index)=>normalizeBibliographySource(item,`Source${index+1}`)):[];
   state.recent = initial.settings.recent || [];
   state.macros = initial.settings.macros || [];
+  state.systemTemplates = Array.isArray(initial.settings.systemTemplates) ? initial.settings.systemTemplates : [];
   state.recovery = initial.recovery?.document || null;
   state.recoveryId = initial.recovery?.id || null;
   state.windowId = initial.windowId;

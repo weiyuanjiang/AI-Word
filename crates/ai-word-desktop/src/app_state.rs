@@ -218,6 +218,7 @@ pub struct AppState {
     pub trust_write_lock: AsyncMutex<()>,
     pub file_write_lock: AsyncMutex<()>,
     pub recovery_write_lock: AsyncMutex<()>,
+    pub templates_write_lock: AsyncMutex<()>,
     pub smart_art: NativeSmartArtEngine,
     pub ole_sessions: OleSessionManager,
     pub http_client: reqwest::Client,
@@ -342,6 +343,7 @@ impl AppState {
         runtime: tokio::runtime::Handle,
     ) -> Arc<Self> {
         let _ = fs::create_dir_all(user_data_dir.join("recovery"));
+        let _ = fs::create_dir_all(user_data_dir.join("templates"));
         let settings_path = user_data_dir.join("settings.json");
         let raw_val: Option<Value> = fs::read_to_string(&settings_path)
             .ok()
@@ -400,6 +402,7 @@ impl AppState {
             trust_write_lock: AsyncMutex::new(()),
             file_write_lock: AsyncMutex::new(()),
             recovery_write_lock: AsyncMutex::new(()),
+            templates_write_lock: AsyncMutex::new(()),
             smart_art: NativeSmartArtEngine::new(),
             ole_sessions: OleSessionManager::new(),
             http_client,
@@ -1264,5 +1267,151 @@ impl AppState {
             .map(|s| s.recent.clone())
             .unwrap_or_default();
         Ok(recent)
+    }
+
+    // ==================== AI Word 模版训练与系统模版持久化库 ====================
+    fn valid_template_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 64
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
+
+    pub fn list_system_templates(&self) -> Vec<Value> {
+        let dir = self.user_data_dir.join("templates");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut items: Vec<Value> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    if val.get("id").and_then(Value::as_str).is_some()
+                        && val.get("name").and_then(Value::as_str).is_some()
+                    {
+                        items.push(val);
+                    }
+                }
+            }
+        }
+        items.sort_by(|a, b| {
+            let ua = a.get("updatedAt").and_then(Value::as_str).unwrap_or("");
+            let ub = b.get("updatedAt").and_then(Value::as_str).unwrap_or("");
+            ub.cmp(ua)
+        });
+        items
+    }
+
+    pub async fn save_system_template(&self, mut tpl: Value) -> Result<Value, String> {
+        let _guard = self.templates_write_lock.lock().await;
+        let obj = tpl
+            .as_object_mut()
+            .ok_or_else(|| "无效的模版数据结构".to_string())?;
+
+        let raw_name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(80)
+            .collect::<String>();
+        if raw_name.is_empty() {
+            return Err("请输入模版名称".to_string());
+        }
+
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| Self::valid_template_id(s))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let now = now_iso_string();
+        let created_at = obj
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| now.clone());
+
+        obj.insert("id".to_string(), Value::String(id.clone()));
+        obj.insert("name".to_string(), Value::String(raw_name));
+        obj.insert("createdAt".to_string(), Value::String(created_at));
+        obj.insert("updatedAt".to_string(), Value::String(now));
+
+        let dir = self.user_data_dir.join("templates");
+        let _ = fs::create_dir_all(&dir);
+        let file_path = dir.join(format!("{id}.json"));
+        let bytes = serde_json::to_vec_pretty(&tpl)
+            .map_err(|e| format!("序列化系统模版失败: {e}"))?;
+        if bytes.len() > 25 * 1024 * 1024 {
+            return Err("模版体积超过上限（25MB）".to_string());
+        }
+        tokio::task::spawn_blocking(move || atomic_write(&file_path, &bytes, None))
+            .await
+            .map_err(|e| format!("保存模版失败: {e}"))??;
+
+        let all = self.list_system_templates();
+        self.broadcast("app:template-list", &json!(all));
+        Ok(tpl)
+    }
+
+    pub async fn rename_system_template(
+        &self,
+        id: &str,
+        new_name: &str,
+        new_desc: Option<&str>,
+    ) -> Result<Vec<Value>, String> {
+        if !Self::valid_template_id(id) {
+            return Err("无效的模版 ID".to_string());
+        }
+        let clean_name: String = new_name.trim().chars().take(80).collect();
+        if clean_name.is_empty() {
+            return Err("模版名称不能为空".to_string());
+        }
+        let _guard = self.templates_write_lock.lock().await;
+        let file_path = self.user_data_dir.join("templates").join(format!("{id}.json"));
+        let raw = fs::read_to_string(&file_path).map_err(|_| "未找到指定的系统模版".to_string())?;
+        let mut tpl: Value =
+            serde_json::from_str(&raw).map_err(|_| "系统模版文件已损坏".to_string())?;
+        if let Some(obj) = tpl.as_object_mut() {
+            obj.insert("name".to_string(), Value::String(clean_name));
+            if let Some(desc) = new_desc {
+                obj.insert(
+                    "description".to_string(),
+                    Value::String(desc.trim().chars().take(240).collect()),
+                );
+            }
+            obj.insert("updatedAt".to_string(), Value::String(now_iso_string()));
+        }
+        let bytes = serde_json::to_vec_pretty(&tpl)
+            .map_err(|e| format!("序列化系统模版失败: {e}"))?;
+        tokio::task::spawn_blocking(move || atomic_write(&file_path, &bytes, None))
+            .await
+            .map_err(|e| format!("重命名模版失败: {e}"))??;
+
+        let all = self.list_system_templates();
+        self.broadcast("app:template-list", &json!(all));
+        Ok(all)
+    }
+
+    pub async fn delete_system_template(&self, id: &str) -> Result<Vec<Value>, String> {
+        if !Self::valid_template_id(id) {
+            return Err("无效的模版 ID".to_string());
+        }
+        let _guard = self.templates_write_lock.lock().await;
+        let file_path = self.user_data_dir.join("templates").join(format!("{id}.json"));
+        if file_path.exists() {
+            let _ = fs::remove_file(&file_path);
+        }
+        let all = self.list_system_templates();
+        self.broadcast("app:template-list", &json!(all));
+        Ok(all)
     }
 }

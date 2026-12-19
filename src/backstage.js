@@ -1,4 +1,5 @@
 import { escapeHtml as h, getStats, templates } from './model.js';
+import { extractStoryRichConfig } from './header-footer-story.js';
 import { $, icon, option, paintIcons } from './ui.js';
 import { bindPrintPanel, detachPrintPanel, renderPrintPanel } from './backstage-print.js';
 import './office-backstage.css';
@@ -24,6 +25,69 @@ function folderPath(path) {
   if (index < 0) return '';
   const parent = path.slice(0, index);
   return index === 0 || /^[a-z]:$/i.test(parent) ? path.slice(0, index + 1) : parent;
+}
+
+function renderSystemTemplateArt(tpl) {
+  const bp = tpl?.structureBlueprint || {};
+  const sp = tpl?.styleSpec || {};
+  const headerRich = extractStoryRichConfig(tpl?.layout || {}, 'header', 'default');
+  const titleColor = sp.title?.color || '#111827';
+  const hasLogo = Boolean(headerRich.hasLogo && headerRich.logoSrc);
+  return `
+    <span class="template-art system-tpl-art${bp.hasRedHeaderRule ? ' is-red-header' : ''}" aria-hidden="true">
+      <span class="sys-tpl-hdr">
+        ${hasLogo ? `<img class="sys-tpl-logo" src="${h(headerRich.logoSrc)}" alt="">` : '<span class="sys-tpl-hdr-dot"></span>'}
+        <span class="sys-tpl-hdr-line"></span>
+      </span>
+      <span class="sys-tpl-title" style="--sys-tpl-title:${h(titleColor)}"></span>
+      ${bp.hasRedHeaderRule ? '<span class="sys-tpl-red-rule"></span>' : ''}
+      <span class="sys-tpl-lines"><i></i><i></i><i></i></span>
+      <span class="sys-tpl-grid"><i></i><i></i><i></i><i></i></span>
+      ${tpl?.badge ? `<span class="sys-tpl-badge">${h(tpl.badge)}</span>` : ''}
+    </span>
+  `;
+}
+
+function systemTemplatesSection(state, { compact = false } = {}) {
+  const sysList = Array.isArray(state?.systemTemplates) ? state.systemTemplates : [];
+  const visibleList = compact ? sysList.slice(0, 4) : sysList;
+  const trainCard = `
+    <div class="template-card-wrap">
+      <button class="template-card is-train-cta" type="button" data-action="openTemplateTrainer" title="导入历史 Word 文档或提取当前文档样式，由 AI 整理保存为系统模版">
+        <span class="template-art train-tpl-art" aria-hidden="true">${icon('Sparkles')}</span>
+        <strong>+ AI 模版训练</strong>
+        <small class="sys-tpl-sub">提取历史文档样式</small>
+      </button>
+    </div>
+  `;
+  const cards = visibleList.map(tpl => `
+    <div class="template-card-wrap is-system-tpl" data-template-name="${h(tpl.name)} ${h(tpl.badge || '')} ${h(tpl.description || '')}">
+      <button class="template-card" type="button" data-action="newFromSystemTemplate" data-arg="${h(tpl.id)}" title="${h(tpl.description || tpl.name)}">
+        ${renderSystemTemplateArt(tpl)}
+        <strong>${h(tpl.name)}</strong>
+        ${tpl.description ? `<small class="sys-tpl-sub">${h(tpl.description)}</small>` : ''}
+      </button>
+      <div class="sys-tpl-actions">
+        <button type="button" class="sys-tpl-act" data-action="renameSystemTemplate" data-arg="${h(tpl.id)}" title="重命名模版" aria-label="重命名 ${h(tpl.name)}">${icon('Pencil')}</button>
+        <button type="button" class="sys-tpl-act is-danger" data-action="deleteSystemTemplate" data-arg="${h(tpl.id)}" title="删除模版" aria-label="删除 ${h(tpl.name)}">${icon('Trash2')}</button>
+      </div>
+    </div>
+  `).join('');
+
+  if (compact && !sysList.length) {
+    return `<div class="sys-tpl-section is-compact"><div class="sys-tpl-head"><h3>系统模版（AI 模版训练）</h3><button type="button" class="link-button" data-action="openTemplateTrainer">${icon('Sparkles')} 训练历史 Word 模版</button></div></div>`;
+  }
+  return `
+    <div class="sys-tpl-section${compact ? ' is-compact' : ''}">
+      <div class="sys-tpl-head">
+        <h3>我的系统模版（AI 模版训练${sysList.length ? ` · ${sysList.length}` : ''}）</h3>
+        <button type="button" class="link-button" data-action="openTemplateTrainer">${icon('Sparkles')} 训练 / 管理模版</button>
+      </div>
+      <div class="template-gallery sys-template-gallery">
+        ${trainCard}${cards}
+      </div>
+    </div>
+  `;
 }
 
 function templateGallery() {
@@ -110,12 +174,12 @@ export function renderRecent(state, root) {
   paintIcons(container);
 }
 
-function homePanel() {
-  return `<div class="backstage-section-title"><h2>${icon('ChevronDown')}新建</h2><button type="button" class="link-button" data-action="openBackstage" data-arg="new">更多模板 ${icon('ArrowRight')}</button></div>${templateGallery()}${recentList('home')}`;
+function homePanel(state) {
+  return `<div class="backstage-section-title"><h2>${icon('ChevronDown')}新建</h2><div style="display:flex;gap:14px;align-items:center;"><button type="button" class="link-button" data-action="openTemplateTrainer">${icon('Sparkles')} AI 模版训练</button><button type="button" class="link-button" data-action="openBackstage" data-arg="new">更多模板 ${icon('ArrowRight')}</button></div></div>${templateGallery()}${systemTemplatesSection(state, { compact: true })}${recentList('home')}`;
 }
 
-function newPanel() {
-  return `<h1>新建</h1><div class="office-template-search">${searchBox('搜索模板', 'template-search')}</div>${templateGallery()}<p id="template-empty" class="recent-empty" hidden>未找到匹配的模板。</p>`;
+function newPanel(state) {
+  return `<h1>新建</h1><div class="office-template-search">${searchBox('搜索模板', 'template-search')}</div>${systemTemplatesSection(state, { compact: false })}<div class="sys-tpl-head is-builtin"><h3>内置基础模板</h3></div>${templateGallery()}<p id="template-empty" class="recent-empty" hidden>未找到匹配的模板。</p>`;
 }
 
 function openPanel(state) {

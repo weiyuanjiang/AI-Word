@@ -162,3 +162,44 @@
   .office-file-split { grid-template-columns: minmax(117px, 150px) minmax(0, 1fr); }
   .office-file-directory { padding-left: 15px; }
 }
+
+/* ==================== AI Word 系统模版图库（文件 -> 新建 / 开始页） ==================== */
+.sys-tpl-section { margin: 14px 0 18px; }
+.sys-tpl-section.is-compact { margin: 10px 0 6px; }
+.sys-tpl-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px; }
+.sys-tpl-head.is-builtin { margin-top: 16px; }
+.sys-tpl-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.sys-tpl-head .link-button { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; }
+.sys-tpl-head .link-button .icon { width: 14px; height: 14px; }
+
+.template-card-wrap { position: relative; display: flex; flex-direction: column; }
+.template-card-wrap > .template-card { width: 100%; flex: 1; }
+.template-card-wrap.is-system-tpl > .template-card:first-child { background: transparent; border: 1px solid transparent; padding-top: 15px; }
+.template-card-wrap.is-system-tpl > .template-card:hover { background: var(--hover); border-color: var(--line); }
+.template-card.is-train-cta { background: rgba(79, 70, 229, 0.04) !important; border: 1px dashed rgba(79, 70, 229, 0.36) !important; padding-top: 15px !important; }
+.template-card.is-train-cta:hover { background: rgba(79, 70, 229, 0.09) !important; border-color: rgba(79, 70, 229, 0.6) !important; }
+.train-tpl-art { display: grid !important; place-items: center; background: linear-gradient(155deg, #f8faff 0%, #eef2ff 100%) !important; color: #4f46e5 !important; }
+.train-tpl-art .icon { width: 26px; height: 26px; }
+.sys-tpl-sub { font-size: 11px; color: var(--muted); max-width: 126px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; }
+
+.system-tpl-art { padding: 6px 7px; display: flex !important; flex-direction: column; gap: 4px; background: #ffffff !important; }
+.sys-tpl-hdr { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding-bottom: 3px; border-bottom: 1px solid #e2e8f0; }
+.sys-tpl-logo { max-width: 22px; max-height: 9px; object-fit: contain; }
+.sys-tpl-hdr-dot { width: 7px; height: 7px; border-radius: 2px; background: #334155; flex-shrink: 0; }
+.sys-tpl-hdr-line { height: 2px; flex: 1; background: #cbd5e1; border-radius: 1px; }
+.sys-tpl-title { height: 4px; width: 72%; margin: 2px auto 0; border-radius: 1px; background: var(--sys-tpl-title, #111827); }
+.sys-tpl-red-rule { height: 2px; width: 100%; border-bottom: 2px double #dc2626; margin-top: -1px; }
+.sys-tpl-lines { display: grid; gap: 3px; margin-top: 2px; }
+.sys-tpl-lines i { display: block; height: 2px; background: #cbd5e1; border-radius: 1px; }
+.sys-tpl-lines i:last-child { width: 64%; }
+.sys-tpl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin-top: 2px; border: 1px solid #cbd5e1; padding: 2px; }
+.sys-tpl-grid i { display: block; height: 4px; background: #f1f5f9; }
+.sys-tpl-badge { position: absolute; left: 0; right: 0; bottom: 0; background: #1e293b; color: #ffffff; font-size: 8.5px; line-height: 14px; text-align: center; letter-spacing: 0.2px; }
+
+.sys-tpl-actions { position: absolute; top: 5px; right: 5px; display: flex; gap: 2px; opacity: 0; transition: opacity 0.14s ease; }
+.template-card-wrap.is-system-tpl:hover .sys-tpl-actions,
+.template-card-wrap.is-system-tpl:focus-within .sys-tpl-actions { opacity: 1; }
+.sys-tpl-act { width: 22px; height: 22px; padding: 0; border-radius: 4px; border: 1px solid rgba(15,23,42,0.12); background: rgba(255,255,255,0.94); color: #475569; display: grid; place-items: center; cursor: pointer; }
+.sys-tpl-act:hover { background: #f1f5f9; color: #0f172a; }
+.sys-tpl-act.is-danger:hover { background: #fee2e2; color: #dc2626; border-color: rgba(220,38,38,0.28); }
+.sys-tpl-act .icon { width: 12px; height: 12px; }

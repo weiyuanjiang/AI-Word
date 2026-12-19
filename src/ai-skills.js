@@ -1,6 +1,7 @@
 /** @file ai-skills.js
  *  @brief 专业 Word 排版与写作领域技能库（Skills），遵循「沉稳、克制、素雅、清晰」的标准 Word 美学（默认深黑标题与素雅灰白/三线表格，不默认使用花哨彩色或蓝色）。
  */
+import { systemTemplateToSkill } from './ai-template-trainer.js';
 
 export const WORD_SKILLS = [
   {
@@ -117,19 +118,28 @@ export const WORD_SKILLS = [
   },
 ];
 
-export function getSkillById(id) {
-  return WORD_SKILLS.find(s => s.id === id) || WORD_SKILLS[0];
+export function getAllAvailableSkills(systemTemplates = []) {
+  const customSkills = Array.isArray(systemTemplates)
+    ? systemTemplates.filter(t => t && t.id && t.name).map(systemTemplateToSkill)
+    : [];
+  return [...WORD_SKILLS, ...customSkills];
+}
+
+export function getSkillById(id, systemTemplates = []) {
+  const all = getAllAvailableSkills(systemTemplates);
+  return all.find(s => s.id === id) || WORD_SKILLS[0];
 }
 
 /**
- * @brief 解析用户输入开头是否包含斜杠技能指令（如「/公文 写一份关于…的通知」），返回匹配技能与清理后的指令。
+ * @brief 解析用户输入开头是否包含斜杠技能指令（如「/公文 写一份关于…的通知」或「/AGV测试报告模版 写一份…」），返回匹配技能与清理后的指令。
  */
-export function resolvePromptSkill(rawPrompt, selectedSkillId = 'word-pro') {
+export function resolvePromptSkill(rawPrompt, selectedSkillId = 'word-pro', systemTemplates = []) {
+  const all = getAllAvailableSkills(systemTemplates);
   const text = String(rawPrompt || '').trim();
   const match = text.match(/^(\/[^\s]+)\s*([\s\S]*)$/);
   if (match) {
     const cmd = match[1].toLowerCase();
-    const hit = WORD_SKILLS.find(s => s.slash.toLowerCase() === cmd || `/${s.id}` === cmd || `/${s.name}` === cmd);
+    const hit = all.find(s => s.slash.toLowerCase() === cmd || `/${s.id}`.toLowerCase() === cmd || `/${s.name}`.toLowerCase() === cmd);
     if (hit) {
       return {
         skill: hit,
@@ -139,7 +149,7 @@ export function resolvePromptSkill(rawPrompt, selectedSkillId = 'word-pro') {
     }
   }
   return {
-    skill: getSkillById(selectedSkillId),
+    skill: getSkillById(selectedSkillId, systemTemplates),
     cleanPrompt: text,
     switchedBySlash: false,
   };
