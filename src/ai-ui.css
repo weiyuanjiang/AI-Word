@@ -1296,6 +1296,242 @@ body.ai-sidebar-open .toast {
 .ai-history-item strong { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-history-item small { font-size: 10.5px; color: var(--ai-ink-3); flex: 0 0 auto; }
 
+/* 多步文档状态检查点（「还原到此」消息底栏 + 顶部工程状态时间轴弹层） */
+.ai-checkpoints-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  margin-right: 3px;
+  border-radius: 6px;
+  border: 1px solid var(--ai-border-strong);
+  background: var(--ai-surface-2);
+  color: var(--ai-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.ai-checkpoints-trigger[hidden] {
+  display: none !important;
+}
+.ai-checkpoints-trigger .icon {
+  width: 11.5px;
+  height: 11.5px;
+}
+.ai-checkpoints-trigger:hover,
+.ai-checkpoints-trigger.is-open {
+  background: var(--ai-accent-soft) !important;
+  border-color: var(--ai-accent-border);
+  color: var(--ai-accent);
+}
+.ai-checkpoints-trigger.is-rolled-back {
+  background: var(--ai-accent-soft);
+  border-color: var(--ai-accent-border);
+  color: var(--ai-accent);
+}
+
+.ai-checkpoint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px dashed var(--ai-border-strong);
+  background: var(--ai-surface);
+  user-select: none;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.ai-checkpoint-bar.is-current {
+  border-style: solid;
+  border-color: rgba(16, 185, 129, 0.28);
+  background: color-mix(in srgb, var(--ai-surface) 93%, #10b981 7%);
+}
+.ai-checkpoint-bar.is-initial {
+  background: var(--ai-surface-2);
+}
+.ai-checkpoint-bar.is-initial.is-current {
+  background: color-mix(in srgb, var(--ai-surface) 93%, #10b981 7%);
+}
+.ai-checkpoint-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ai-checkpoint-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+}
+.ai-checkpoint-badge.is-initial {
+  background: var(--ai-surface-hover);
+  color: var(--ai-ink-2);
+}
+.ai-checkpoint-badge.is-manual {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+body.dark .ai-checkpoint-badge.is-manual {
+  color: #fbbf24;
+}
+.ai-checkpoint-meta {
+  font-size: 11px;
+  color: var(--ai-ink-3);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-checkpoint-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ai-border-strong);
+  background: var(--ai-surface);
+  color: var(--ai-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.ai-checkpoint-btn .icon {
+  width: 11px;
+  height: 11px;
+}
+.ai-checkpoint-btn:hover:not(:disabled) {
+  background: var(--ai-accent-soft) !important;
+  border-color: var(--ai-accent-border);
+  color: var(--ai-accent);
+  box-shadow: var(--ai-shadow-sm);
+}
+.ai-checkpoint-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.ai-checkpoint-current-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--ai-add-bg);
+  color: var(--ai-add-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ai-checkpoint-current-pill .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.ai-checkpoints-popover {
+  position: absolute;
+  top: 44px;
+  right: 10px;
+  width: min(316px, calc(100% - 20px));
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  z-index: 21;
+  border-radius: 10px;
+  background: var(--ai-surface);
+  border: 1px solid var(--ai-border-strong);
+  box-shadow: var(--ai-shadow-lg);
+  overflow: hidden;
+}
+.ai-checkpoints-popover[hidden] {
+  display: none !important;
+}
+.ai-ckpt-pop-head {
+  padding: 8px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ai-ink-2);
+  background: var(--ai-surface-2);
+  border-bottom: 1px solid var(--ai-border);
+  user-select: none;
+}
+.ai-ckpt-pop-list {
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ai-ckpt-pop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+}
+.ai-ckpt-pop-item:hover {
+  background: var(--ai-surface-hover);
+}
+.ai-ckpt-pop-item.is-current {
+  background: color-mix(in srgb, var(--ai-surface) 92%, #10b981 8%);
+  border-color: rgba(16, 185, 129, 0.24);
+}
+.ai-ckpt-pop-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ai-ckpt-pop-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-ckpt-pop-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ai-ink);
+}
+.ai-ckpt-pop-time {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--ai-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.ai-ckpt-pop-desc {
+  font-size: 11px;
+  color: var(--ai-ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-ckpt-pop-stats {
+  font-size: 10.5px;
+  color: var(--ai-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.ai-ckpt-pop-action {
+  flex: 0 0 auto;
+}
+
 /* ------------------------------------------------------------------ */
 /* 5. 行内编辑浮窗（Alt+K，极简两行紧凑胶囊）                              */
 /* ------------------------------------------------------------------ */

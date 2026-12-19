@@ -200,6 +200,7 @@ export function createAiWorkspace(host) {
     sessions: [],
     currentSessionId: '',
     historyOpen: false,
+    checkpointsOpen: false,
     modelMenuOpen: false,
     modelSearch: '',
     modelVendorTab: '',
@@ -232,11 +233,22 @@ export function createAiWorkspace(host) {
     hunkRecords: new Map(),
   };
 
+  let internalDocSyncDepth = 0;
   const getSystemTemplates = () => host.getSystemTemplates?.() || [];
 
   function createSession() {
     const id = crypto.randomUUID();
-    const session = { id, title: '新对话', createdAt: Date.now(), messages: [] };
+    const session = {
+      id,
+      title: '新对话',
+      createdAt: Date.now(),
+      messages: [],
+      initialCheckpoint: null,
+      manualCheckpoint: null,
+      activeCheckpointId: '',
+      divergedFromActive: false,
+      hasGenuineManualEdit: false,
+    };
     uiState.sessions.unshift(session);
     if (uiState.sessions.length > 20) uiState.sessions.length = 20;
     uiState.currentSessionId = id;
@@ -245,6 +257,201 @@ export function createAiWorkspace(host) {
 
   function currentSession() {
     return uiState.sessions.find(s => s.id === uiState.currentSessionId) || createSession();
+  }
+
+  function captureTurnCheckpoint({ kind = 'turn', stepNum = 1, msgId = '', parentCheckpointId = '', label = '', promptSummary = '' } = {}) {
+    const settled = stage.buildSettledDocumentSnapshot?.();
+    if (!settled) return null;
+    return Object.freeze({
+      id: crypto.randomUUID(),
+      kind,
+      stepNum,
+      msgId,
+      parentCheckpointId,
+      label,
+      promptSummary,
+      blockCount: settled.blockCount,
+      charCount: settled.charCount,
+      fingerprint: settled.fingerprint,
+      snapshot: settled.snapshot,
+      ts: Date.now(),
+    });
+  }
+
+  function ensureSessionInitialCheckpoint(session = currentSession()) {
+    if (!session || session.initialCheckpoint) return;
+    const initCkpt = captureTurnCheckpoint({
+      kind: 'initial',
+      stepNum: 0,
+      parentCheckpointId: '',
+      label: '初始文档（修改前）',
+      promptSummary: '首次 AI 修改前的原始状态',
+    });
+    if (initCkpt) {
+      session.initialCheckpoint = initCkpt;
+      if (!session.activeCheckpointId) session.activeCheckpointId = initCkpt.id;
+    }
+  }
+
+  function getTurnCheckpoints(session = currentSession()) {
+    if (!session?.messages?.length) return [];
+    return session.messages
+      .filter(m => m.role === 'assistant' && m.checkpoint?.snapshot)
+      .map(m => m.checkpoint);
+  }
+
+  function getAllSessionCheckpoints(session = currentSession()) {
+    const turnCkpts = getTurnCheckpoints(session);
+    if (!turnCkpts.length) return [];
+    const list = [];
+    if (session.initialCheckpoint?.snapshot) list.push(session.initialCheckpoint);
+    list.push(...turnCkpts);
+    if (session.manualCheckpoint?.snapshot) list.push(session.manualCheckpoint);
+    return list;
+  }
+
+  function findSessionCheckpoint(session, checkpointId) {
+    if (!session || !checkpointId) return null;
+    return getAllSessionCheckpoints(session).find(c => c.id === checkpointId) || null;
+  }
+
+  function collectAppliedCheckpointIds(session, activeCkpt) {
+    const applied = new Set();
+    if (!session || !activeCkpt) return applied;
+    const byId = new Map(getAllSessionCheckpoints(session).map(c => [c.id, c]));
+    let cur = activeCkpt;
+    let guard = 0;
+    while (cur && guard++ < 200) {
+      applied.add(cur.id);
+      cur = cur.parentCheckpointId ? byId.get(cur.parentCheckpointId) : null;
+    }
+    return applied;
+  }
+
+  function recordAssistantTurnCheckpoint(session, assistantMsg, promptSummary = '', parentCheckpointId = '') {
+    if (!session || !assistantMsg) return null;
+    const existingTurns = session.messages.filter(m => m.role === 'assistant' && m.checkpoint && m.id !== assistantMsg.id).length;
+    const stepNum = existingTurns + 1;
+    const cleanSum = String(promptSummary || '').replace(/\s+/g, ' ').trim().slice(0, 34) || `第 ${stepNum} 次 AI 修改`;
+    const effectiveParentId = parentCheckpointId || session.activeCheckpointId || session.initialCheckpoint?.id || '';
+    const ckpt = captureTurnCheckpoint({
+      kind: 'turn',
+      stepNum,
+      msgId: assistantMsg.id,
+      parentCheckpointId: effectiveParentId,
+      label: `第 ${stepNum} 步`,
+      promptSummary: cleanSum,
+    });
+    if (!ckpt) return null;
+    assistantMsg.checkpoint = ckpt;
+    session.activeCheckpointId = ckpt.id;
+    session.divergedFromActive = false;
+    session.hasGenuineManualEdit = false;
+    session.manualCheckpoint = null;
+    return ckpt;
+  }
+
+  /**
+   * @brief 将当前实时画布状态与会话中的所有不可变检查点比对同步（绝不覆盖任何已生成的 AI 步骤快照）。
+   * 当用户点击「拒绝」、单块「✕」、对比原样「⇄」或按 Ctrl+Z 撤回改动后，自动定位到匹配的早期节点或标记已偏离，使最新的「还原到此」立即激活可点并支持随时 100% 重新应用后续改动。
+   */
+  function syncActiveCheckpointWithLiveCanvas(session = currentSession(), { markGenuineManualEdit = false } = {}) {
+    const turnCkpts = getTurnCheckpoints(session);
+    if (!session || !turnCkpts.length) return false;
+
+    const hasPreview = Boolean(stage.hasPreviewOriginal?.());
+    const live = hasPreview
+      ? stage.buildActualLiveSnapshot?.()
+      : stage.buildSettledDocumentSnapshot?.();
+    if (!live) return false;
+
+    const prevActiveId = session.activeCheckpointId;
+    const prevDiverged = session.divergedFromActive;
+
+    const currentActive = findSessionCheckpoint(session, session.activeCheckpointId);
+    if (currentActive && currentActive.fingerprint === live.fingerprint) {
+      session.divergedFromActive = false;
+      session.hasGenuineManualEdit = false;
+      return prevDiverged !== session.divergedFromActive;
+    }
+
+    const candidates = [
+      ...[...turnCkpts].reverse(),
+      ...(session.manualCheckpoint?.snapshot ? [session.manualCheckpoint] : []),
+      ...(session.initialCheckpoint?.snapshot ? [session.initialCheckpoint] : []),
+    ];
+    const matched = candidates.find(c => c.fingerprint === live.fingerprint) || null;
+    if (matched) {
+      session.activeCheckpointId = matched.id;
+      session.divergedFromActive = false;
+      session.hasGenuineManualEdit = false;
+    } else {
+      session.divergedFromActive = true;
+      if (markGenuineManualEdit) {
+        session.hasGenuineManualEdit = true;
+      }
+    }
+
+    return prevActiveId !== session.activeCheckpointId || prevDiverged !== session.divergedFromActive;
+  }
+
+  function restoreToCheckpoint(checkpointId) {
+    if (uiState.streaming || uiState.inline.streaming) {
+      notify('请先等待当前 AI 处理完成');
+      return false;
+    }
+    if (!isOpen() || !isEditable()) {
+      notify('当前文档为只读状态，无法切换版本状态');
+      return false;
+    }
+    const session = currentSession();
+    const target = findSessionCheckpoint(session, checkpointId);
+    if (!target?.snapshot) return false;
+
+    // 仅当用户在检查点之上真正手动键入/修改了新内容（而非点击拒绝或 Ctrl+Z 撤回）时，才自动暂存「最新手动修改」防丢
+    if (session.hasGenuineManualEdit && session.divergedFromActive && !stage.hasPending()) {
+      const live = stage.buildActualLiveSnapshot?.() || stage.buildSettledDocumentSnapshot?.();
+      if (live && !getAllSessionCheckpoints(session).some(c => c.fingerprint === live.fingerprint)) {
+        session.manualCheckpoint = Object.freeze({
+          id: session.manualCheckpoint?.id || crypto.randomUUID(),
+          kind: 'manual',
+          stepNum: 'M',
+          msgId: '',
+          parentCheckpointId: session.activeCheckpointId || '',
+          label: '最新手动修改',
+          promptSummary: '还原前自动暂存的手动编辑内容',
+          blockCount: live.blockCount,
+          charCount: live.charCount,
+          fingerprint: live.fingerprint,
+          snapshot: live.snapshot,
+          ts: Date.now(),
+        });
+      }
+    }
+
+    internalDocSyncDepth++;
+    try {
+      if (uiState.inline.open) closeInlineBar();
+      for (const rec of uiState.hunkRecords.values()) {
+        if (rec.status === 'pending') rec.status = 'accepted';
+      }
+      stage.resetForNewDocument();
+      const ok = host.restoreDocumentSnapshot?.(target.snapshot);
+      if (!ok) return false;
+      session.activeCheckpointId = target.id;
+      session.divergedFromActive = false;
+      session.hasGenuineManualEdit = false;
+    } finally {
+      internalDocSyncDepth--;
+    }
+
+    uiState.checkpointsOpen = false;
+    syncHunks();
+    renderCheckpointsTrigger();
+    renderCheckpointsPopover();
+    renderThread(false);
+    notify(`文档已切换至「${target.label}」状态`);
+    return true;
   }
 
   createSession();
@@ -403,32 +610,58 @@ export function createAiWorkspace(host) {
   }
 
   function handleAcceptHunk(id) {
-    const rec = uiState.hunkRecords.get(id);
-    if (rec) rec.status = 'accepted';
-    stage.acceptUnit(id);
+    internalDocSyncDepth++;
+    try {
+      const rec = uiState.hunkRecords.get(id);
+      if (rec) rec.status = 'accepted';
+      stage.acceptUnit(id);
+    } finally {
+      internalDocSyncDepth--;
+    }
+    syncActiveCheckpointWithLiveCanvas(currentSession(), { markGenuineManualEdit: false });
     syncHunks();
   }
 
   function handleRejectHunk(id) {
-    const rec = uiState.hunkRecords.get(id);
-    if (rec) rec.status = 'rejected';
-    stage.rejectUnit(id);
+    internalDocSyncDepth++;
+    try {
+      const rec = uiState.hunkRecords.get(id);
+      if (rec) rec.status = 'rejected';
+      stage.rejectUnit(id);
+    } finally {
+      internalDocSyncDepth--;
+    }
+    const session = currentSession();
+    session.hasGenuineManualEdit = false;
+    syncActiveCheckpointWithLiveCanvas(session, { markGenuineManualEdit: false });
     syncHunks();
   }
 
   function handleCompareHunk(id) {
-    stage.toggleCompareUnit(id);
+    internalDocSyncDepth++;
+    try {
+      stage.toggleCompareUnit(id);
+    } finally {
+      internalDocSyncDepth--;
+    }
+    syncActiveCheckpointWithLiveCanvas(currentSession(), { markGenuineManualEdit: false });
     syncHunks();
   }
 
   function handleAcceptAll() {
     const units = stage.listPendingUnits();
     if (!units.length) return;
-    for (const item of units) {
-      const rec = uiState.hunkRecords.get(item.id);
-      if (rec) rec.status = 'accepted';
+    internalDocSyncDepth++;
+    try {
+      for (const item of units) {
+        const rec = uiState.hunkRecords.get(item.id);
+        if (rec) rec.status = 'accepted';
+      }
+      stage.acceptAll();
+    } finally {
+      internalDocSyncDepth--;
     }
-    stage.acceptAll();
+    syncActiveCheckpointWithLiveCanvas(currentSession(), { markGenuineManualEdit: false });
     syncHunks();
     notify(`已接受 ${units.length} 个改动块`);
   }
@@ -436,13 +669,21 @@ export function createAiWorkspace(host) {
   function handleRejectAll() {
     const units = stage.listPendingUnits();
     if (!units.length) return;
-    for (const item of units) {
-      const rec = uiState.hunkRecords.get(item.id);
-      if (rec) rec.status = 'rejected';
+    internalDocSyncDepth++;
+    try {
+      for (const item of units) {
+        const rec = uiState.hunkRecords.get(item.id);
+        if (rec) rec.status = 'rejected';
+      }
+      stage.rejectAll();
+    } finally {
+      internalDocSyncDepth--;
     }
-    stage.rejectAll();
+    const session = currentSession();
+    session.hasGenuineManualEdit = false;
+    syncActiveCheckpointWithLiveCanvas(session, { markGenuineManualEdit: false });
     syncHunks();
-    notify(`已还原 ${units.length} 个改动块`);
+    notify(`已撤回 ${units.length} 个改动块（可随时点击「还原到此」重新应用）`);
   }
 
   function jumpHunk(step) {
@@ -471,6 +712,7 @@ export function createAiWorkspace(host) {
           <button type="button" class="ai-mode-tab" data-ai-mode="ask" role="tab" aria-selected="false">问答</button>
         </div>
         <div class="ai-header-actions">
+          <button type="button" id="ai-checkpoints-trigger" class="ai-checkpoints-trigger" data-ai-cmd="toggleCheckpoints" title="切换文档历史状态节点" aria-label="文档状态时间轴" hidden></button>
           <button type="button" class="ai-icon-btn" data-ai-cmd="openTemplateTrainer" title="Word 模版训练与系统模版库" aria-label="Word 模版训练与系统模版库">${icon('LayoutTemplate')}</button>
           <button type="button" class="ai-icon-btn" data-ai-cmd="newChat" title="新对话" aria-label="新对话">${icon('Plus')}</button>
           <button type="button" class="ai-icon-btn" data-ai-cmd="toggleHistory" title="历史记录" aria-label="历史记录">${icon('History')}</button>
@@ -478,6 +720,7 @@ export function createAiWorkspace(host) {
           <button type="button" class="ai-icon-btn" data-ai-cmd="closeSidebar" title="关闭 (Alt+L)" aria-label="关闭">${icon('X')}</button>
         </div>
       </header>
+      <div id="ai-checkpoints-popover" class="ai-checkpoints-popover" hidden></div>
       <div id="ai-history-popover" class="ai-history-popover" hidden></div>
       <div id="ai-pending-banner" class="ai-pending-banner" hidden></div>
       <div id="ai-thread" class="ai-thread" aria-live="polite"></div>
@@ -917,16 +1160,22 @@ export function createAiWorkspace(host) {
     return '';
   }
 
-  function renderHunksCard(msg) {
+  function renderHunksCard(msg, session = currentSession(), appliedCkptIds = null) {
     if (!msg.hunkIds?.length) return '';
     const uniqueIds = [...new Set(msg.hunkIds)];
     const records = uniqueIds.map(id => uiState.hunkRecords.get(id)).filter(Boolean);
     if (!records.length) return '';
-    const totalAdded = records.reduce((s, r) => s + (r.added || 0), 0);
-    const totalRemoved = records.reduce((s, r) => s + (r.removed || 0), 0);
+
+    const hasCheckpointState = Boolean(msg.checkpoint && appliedCkptIds && !session?.divergedFromActive);
+    const ckptApplied = hasCheckpointState ? appliedCkptIds.has(msg.checkpoint.id) : null;
 
     const rows = records.map(rec => {
-      const statusLabel = rec.status === 'accepted' ? '已接受' : rec.status === 'rejected' ? '已拒绝' : (rec.previewOriginal ? '查看原样' : '待确认');
+      let statusCls = rec.status;
+      let statusLabel = rec.status === 'accepted' ? '已接受' : rec.status === 'rejected' ? '已拒绝' : (rec.previewOriginal ? '查看原样' : '待确认');
+      if (rec.status !== 'pending' && ckptApplied !== null) {
+        statusCls = ckptApplied ? 'accepted' : 'rejected';
+        statusLabel = ckptApplied ? '已应用' : '未应用';
+      }
       const kindTag = unitKindLabel(rec);
       const delLine = rec.deletedText
         ? `<div class="ai-diff-line is-del">原内容：${h(rec.deletedText.slice(0, 56))}</div>`
@@ -945,7 +1194,7 @@ export function createAiWorkspace(host) {
             <span class="ai-hunk-title-wrap">
               ${kindTag ? `<span class="ai-unit-kind-badge is-${h(rec.kind)}">${h(kindTag)}</span>` : ''}
               <span class="ai-hunk-title">${h(rec.summary)}</span>
-              <span class="ai-status-pill is-${rec.status}">${statusLabel}</span>
+              <span class="ai-status-pill is-${statusCls}">${statusLabel}</span>
             </span>
             ${rec.status === 'pending' ? `
               <span class="ai-hunk-row-btns">
@@ -1219,11 +1468,105 @@ export function createAiWorkspace(host) {
     }, 120);
   }
 
+  function renderCheckpointBar(ckpt, session) {
+    if (!ckpt?.snapshot) return '';
+    const isCurrent = session.activeCheckpointId === ckpt.id && !session.divergedFromActive;
+    const badgeCls = ckpt.kind === 'initial' ? ' is-initial' : ckpt.kind === 'manual' ? ' is-manual' : '';
+    const badgeText = ckpt.kind === 'initial' ? '起点' : ckpt.kind === 'manual' ? '手动' : `状态 #${ckpt.stepNum}`;
+    const metaText = ckpt.kind === 'initial'
+      ? `AI 修改前初始文档 · ${ckpt.blockCount} 块 · ${ckpt.charCount} 字`
+      : ckpt.kind === 'manual'
+        ? `手动修改暂存 · ${ckpt.blockCount} 块 · ${ckpt.charCount} 字 · ${formatTime(ckpt.ts)}`
+        : `${ckpt.blockCount} 块 · ${ckpt.charCount} 字 · ${formatTime(ckpt.ts)}`;
+    return `
+      <div class="ai-checkpoint-bar${isCurrent ? ' is-current' : ''}${badgeCls}" data-ai-checkpoint-card="${h(ckpt.id)}">
+        <div class="ai-checkpoint-info">
+          <span class="ai-checkpoint-badge${badgeCls}">${h(badgeText)}</span>
+          <span class="ai-checkpoint-meta" title="${h(ckpt.promptSummary || metaText)}">${h(metaText)}</span>
+        </div>
+        ${isCurrent
+          ? `<span class="ai-checkpoint-current-pill" title="当前文档正处于此节点状态">${icon('Check')}<span>当前状态</span></span>`
+          : `<button type="button" class="ai-checkpoint-btn" data-ai-restore-checkpoint="${h(ckpt.id)}" title="将整个文档还原切换到「${h(ckpt.label)}」（后续状态仍保留，可随时来回切换）" ${uiState.streaming ? 'disabled' : ''}>${icon('RotateCcw')}<span>还原到此</span></button>`}
+      </div>
+    `;
+  }
+
+  function renderCheckpointsTrigger() {
+    const btn = $('#ai-checkpoints-trigger', sidebar);
+    if (!btn) return;
+    const session = currentSession();
+    const turnCkpts = getTurnCheckpoints(session);
+    if (!turnCkpts.length) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    const active = findSessionCheckpoint(session, session.activeCheckpointId);
+    let tag = `${turnCkpts.length}/${turnCkpts.length}`;
+    if (session.divergedFromActive) {
+      tag = session.hasGenuineManualEdit ? '已编辑' : '已撤回';
+    } else if (active?.kind === 'initial') {
+      tag = `起点/${turnCkpts.length}`;
+    } else if (active?.kind === 'manual') {
+      tag = `手动/${turnCkpts.length}`;
+    } else if (active?.stepNum) {
+      tag = `${active.stepNum}/${turnCkpts.length}`;
+    }
+    btn.classList.toggle('is-open', Boolean(uiState.checkpointsOpen));
+    btn.classList.toggle('is-rolled-back', Boolean(session.divergedFromActive || (active && active.id !== turnCkpts.at(-1)?.id)));
+    btn.innerHTML = `${icon('RotateCcw')}<span>状态 ${h(tag)}</span>`;
+    paintIcons(btn);
+  }
+
+  function renderCheckpointsPopover() {
+    const pop = $('#ai-checkpoints-popover', sidebar);
+    if (!pop) return;
+    const session = currentSession();
+    const allCkpts = getAllSessionCheckpoints(session);
+    if (!uiState.checkpointsOpen || !allCkpts.length) {
+      pop.hidden = true;
+      return;
+    }
+    pop.hidden = false;
+    const rows = allCkpts.map(ckpt => {
+      const isCurrent = session.activeCheckpointId === ckpt.id && !session.divergedFromActive;
+      const badgeText = ckpt.kind === 'initial' ? '起点' : ckpt.kind === 'manual' ? '手动' : `#${ckpt.stepNum}`;
+      const badgeCls = ckpt.kind === 'initial' ? ' is-initial' : ckpt.kind === 'manual' ? ' is-manual' : '';
+      return `
+        <div class="ai-ckpt-pop-item${isCurrent ? ' is-current' : ''}">
+          <div class="ai-ckpt-pop-main">
+            <div class="ai-ckpt-pop-top">
+              <span class="ai-checkpoint-badge${badgeCls}">${h(badgeText)}</span>
+              <span class="ai-ckpt-pop-title">${h(ckpt.label)}</span>
+              <span class="ai-ckpt-pop-time">${h(formatTime(ckpt.ts))}</span>
+            </div>
+            <div class="ai-ckpt-pop-desc" title="${h(ckpt.promptSummary)}">${h(ckpt.promptSummary || '')}</div>
+            <div class="ai-ckpt-pop-stats">${ckpt.blockCount} 块 · ${ckpt.charCount} 字</div>
+          </div>
+          <div class="ai-ckpt-pop-action">
+            ${isCurrent
+              ? `<span class="ai-checkpoint-current-pill">${icon('Check')}<span>当前</span></span>`
+              : `<button type="button" class="ai-checkpoint-btn" data-ai-restore-checkpoint="${h(ckpt.id)}" ${uiState.streaming ? 'disabled' : ''}>${icon('RotateCcw')}<span>还原到此</span></button>`}
+          </div>
+        </div>
+      `;
+    }).join('');
+    pop.innerHTML = `
+      <div class="ai-ckpt-pop-head">
+        <span>文档状态节点（可自由前后来回切换）</span>
+      </div>
+      <div class="ai-ckpt-pop-list">${rows}</div>
+    `;
+    paintIcons(pop);
+  }
+
   function renderThread(scrollToBottom = true) {
     const thread = $('#ai-thread', sidebar);
     if (!thread) return;
     const session = currentSession();
     const ready = Boolean(getActiveEndpoint(uiState.config));
+    renderCheckpointsTrigger();
+    if (uiState.checkpointsOpen) renderCheckpointsPopover();
 
     if (!session.messages.length) {
       thread.innerHTML = `
@@ -1249,7 +1592,20 @@ export function createAiWorkspace(host) {
       return;
     }
 
-    thread.innerHTML = session.messages.map(msg => {
+    const turnCkpts = getTurnCheckpoints(session);
+    const activeCkpt = turnCkpts.length > 0 ? findSessionCheckpoint(session, session.activeCheckpointId) : null;
+    const appliedCkptIds = activeCkpt && !session.divergedFromActive
+      ? collectAppliedCheckpointIds(session, activeCkpt)
+      : null;
+    const prevScrollTop = thread.scrollTop;
+    const initialBarHtml = (turnCkpts.length > 0 && session.initialCheckpoint)
+      ? renderCheckpointBar(session.initialCheckpoint, session)
+      : '';
+    const manualBarHtml = (turnCkpts.length > 0 && session.manualCheckpoint)
+      ? renderCheckpointBar(session.manualCheckpoint, session)
+      : '';
+
+    const messagesHtml = session.messages.map(msg => {
       if (msg.role === 'user') {
         const metaTags = [
           msg.skillLabel ? `<span class="ai-context-tag is-skill">${h(msg.skillLabel)}</span>` : '',
@@ -1270,21 +1626,25 @@ export function createAiWorkspace(host) {
         ? `<div class="ai-thinking-bar"><span class="ai-spinner"></span><span>${h(msg.statusText)}</span></div>`
         : '';
       const body = msg.text ? `<div class="ai-assistant-body" data-ai-assistant-body="${h(msg.id)}">${renderMarkdown(msg.text)}</div>` : '';
-      const card = renderHunksCard(msg);
+      const card = renderHunksCard(msg, session, appliedCkptIds);
       const err = msg.error
         ? `<div class="ai-msg-error"><span>${h(msg.error)}</span>${msg.needSetup ? `<button type="button" class="ai-mini-btn" data-ai-cmd="openSettings">前往设置 API Key</button>` : ''}</div>`
         : '';
       const applyBtn = msg.suggestionText && !msg.statusText
         ? `<div><button type="button" class="ai-mini-btn is-accept" data-ai-apply-suggestion="${h(msg.id)}">${icon('Plus')}写入文档</button></div>`
         : '';
-      return `<div class="ai-msg ai-msg-assistant">${thoughtHtml}${stepsHtml}${liveHtml}${thinking}${body}${card}${applyBtn}${err}</div>`;
+      const ckptHtml = msg.checkpoint ? renderCheckpointBar(msg.checkpoint, session) : '';
+      return `<div class="ai-msg ai-msg-assistant">${thoughtHtml}${stepsHtml}${liveHtml}${thinking}${body}${card}${applyBtn}${err}${ckptHtml}</div>`;
     }).join('');
+
+    thread.innerHTML = `${initialBarHtml}${messagesHtml}${manualBarHtml}`;
 
     paintIcons(thread);
     for (const liveBody of thread.querySelectorAll('.ai-live-stream-body, .ai-thought-card[open] .ai-thought-body')) {
       liveBody.scrollTop = liveBody.scrollHeight;
     }
     if (scrollToBottom) thread.scrollTop = thread.scrollHeight;
+    else thread.scrollTop = prevScrollTop;
   }
 
   function renderHistoryPopover() {
@@ -1384,9 +1744,20 @@ export function createAiWorkspace(host) {
     };
     session.messages.push(assistantMsg);
 
+    let beforeTurnFingerprint = '';
+    let beforeTurnParentCkptId = '';
+    let mutatedThisTurn = false;
+    if (uiState.mode === 'agent') {
+      ensureSessionInitialCheckpoint(session);
+      beforeTurnParentCkptId = session.activeCheckpointId || session.initialCheckpoint?.id || '';
+      beforeTurnFingerprint = stage.buildSettledDocumentSnapshot?.()?.fingerprint || '';
+    }
+
     uiState.streaming = true;
     uiState.skillMenuOpen = false;
+    uiState.checkpointsOpen = false;
     renderSkillPopover();
+    renderCheckpointsPopover();
     uiState.abortController = new AbortController();
     const signal = uiState.abortController.signal;
     updateSendButton();
@@ -1522,6 +1893,7 @@ export function createAiWorkspace(host) {
         assistantMsg.liveStream = null;
         assistantMsg.toolSteps = res.toolSteps || assistantMsg.toolSteps;
         assistantMsg.text = res.text || assistantMsg.text;
+        mutatedThisTurn = Boolean(res?.mutatedCount > 0);
         captureNewAtoms();
       }
     } catch (error) {
@@ -1542,8 +1914,17 @@ export function createAiWorkspace(host) {
       assistantMsg.statusText = '';
       uiState.streaming = false;
       uiState.abortController = null;
+      if (uiState.mode === 'agent') {
+        const afterSnap = stage.buildSettledDocumentSnapshot?.();
+        const docChanged = Boolean(afterSnap && beforeTurnFingerprint && afterSnap.fingerprint !== beforeTurnFingerprint);
+        if (mutatedThisTurn || assistantMsg.rawUnitIds.length > 0 || docChanged) {
+          recordAssistantTurnCheckpoint(session, assistantMsg, cleanPrompt, beforeTurnParentCkptId);
+        }
+      }
       updateSendButton();
       syncHunks();
+      renderCheckpointsTrigger();
+      renderCheckpointsPopover();
       renderThread(true);
     }
   }
@@ -1638,6 +2019,7 @@ export function createAiWorkspace(host) {
       stage.rejectUnit(uiState.inline.hunkId);
       uiState.inline.hunkId = '';
     }
+    ensureSessionInitialCheckpoint(currentSession());
 
     uiState.inline.lastPrompt = prompt;
     uiState.inline.status = 'streaming';
@@ -2287,10 +2669,20 @@ export function createAiWorkspace(host) {
       if (jumpRow) { focusHunk(jumpRow.dataset.aiJump, true); return; }
 
       const applySuggestion = event.target.closest('[data-ai-apply-suggestion]');
+      const restoreBtn = event.target.closest('[data-ai-restore-checkpoint]');
+      if (restoreBtn) {
+        event.stopPropagation();
+        restoreToCheckpoint(restoreBtn.dataset.aiRestoreCheckpoint);
+        return;
+      }
+
       if (applySuggestion) {
-        const msg = currentSession().messages.find(m => m.id === applySuggestion.dataset.aiApplySuggestion);
+        const session = currentSession();
+        const msg = session.messages.find(m => m.id === applySuggestion.dataset.aiApplySuggestion);
         const ed = getEditor();
         if (msg?.suggestionText && ed && isEditable()) {
+          ensureSessionInitialCheckpoint(session);
+          internalDocSyncDepth++;
           void streamWordBlocks(ed, {
             blocks: parseMarkdownToWordBlocks(msg.suggestionText),
             summary: 'AI 写入',
@@ -2299,8 +2691,12 @@ export function createAiWorkspace(host) {
             for (const c of (created || [])) {
               if (c?.hunkId && !msg.rawUnitIds.includes(c.hunkId)) msg.rawUnitIds.push(c.hunkId);
             }
+            recordAssistantTurnCheckpoint(session, msg, '问答建议写入文档');
             syncHunks();
+            renderCheckpointsTrigger();
             renderThread(true);
+          }).finally(() => {
+            internalDocSyncDepth--;
           });
         }
         return;
@@ -2361,14 +2757,31 @@ export function createAiWorkspace(host) {
       } else if (cmd === 'newChat') {
         createSession();
         uiState.historyOpen = false;
+        uiState.checkpointsOpen = false;
         renderHistoryPopover();
+        renderCheckpointsPopover();
         renderThread(false);
         $('#ai-composer-input', sidebar)?.focus();
+      } else if (cmd === 'toggleCheckpoints') {
+        uiState.checkpointsOpen = !uiState.checkpointsOpen;
+        if (uiState.checkpointsOpen) {
+          uiState.historyOpen = false;
+          uiState.modelMenuOpen = false;
+          uiState.skillMenuOpen = false;
+          renderHistoryPopover();
+          renderModelPopover();
+          renderSkillPopover();
+        }
+        renderCheckpointsTrigger();
+        renderCheckpointsPopover();
       } else if (cmd === 'toggleHistory') {
         uiState.historyOpen = !uiState.historyOpen;
         if (uiState.historyOpen) {
+          uiState.checkpointsOpen = false;
           uiState.modelMenuOpen = false;
           uiState.skillMenuOpen = false;
+          renderCheckpointsPopover();
+          renderCheckpointsTrigger();
           renderModelPopover();
           renderSkillPopover();
         }
@@ -2560,6 +2973,11 @@ export function createAiWorkspace(host) {
       if (uiState.historyOpen && !event.target.closest('#ai-history-popover, [data-ai-cmd="toggleHistory"]')) {
         uiState.historyOpen = false;
         renderHistoryPopover();
+      }
+      if (uiState.checkpointsOpen && !event.target.closest('#ai-checkpoints-popover, #ai-checkpoints-trigger')) {
+        uiState.checkpointsOpen = false;
+        renderCheckpointsTrigger();
+        renderCheckpointsPopover();
       }
     });
 
@@ -2989,10 +3407,19 @@ export function createAiWorkspace(host) {
     acceptAll: handleAcceptAll,
     rejectAll: handleRejectAll,
     focusHunk,
-    resetStage() {
+    resetStage(isNewDocument = false) {
       stage.resetForNewDocument();
       uiState.hunkRecords.clear();
+      uiState.checkpointsOpen = false;
+      if (isNewDocument) {
+        const cur = currentSession();
+        if (cur?.messages?.length || cur?.initialCheckpoint) {
+          createSession();
+        }
+      }
       syncHunks();
+      renderCheckpointsTrigger();
+      renderCheckpointsPopover();
     },
     isInlineOpen: () => uiState.inline.open,
     isSettingsOpen: () => Boolean(settingsDialog?.open),
@@ -3002,7 +3429,17 @@ export function createAiWorkspace(host) {
       else if (!uiState.streaming) uiState.capturedSelection = null;
       if (uiState.open) renderComposerContext();
     },
-    syncDocument() {
+    syncDocument({ hasGenuineUserEdit = false } = {}) {
+      if (!uiState.streaming && !uiState.inline.streaming && internalDocSyncDepth === 0) {
+        const session = currentSession();
+        if (getTurnCheckpoints(session).length > 0) {
+          const changed = syncActiveCheckpointWithLiveCanvas(session, { markGenuineManualEdit: Boolean(hasGenuineUserEdit) });
+          if (changed) {
+            renderCheckpointsTrigger();
+            if (uiState.checkpointsOpen) renderCheckpointsPopover();
+          }
+        }
+      }
       syncHunks();
       if (uiState.open) renderComposerContext();
     },

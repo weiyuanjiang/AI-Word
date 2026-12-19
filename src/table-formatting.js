@@ -275,6 +275,16 @@ export class WordTableView extends TableView {
       if (revision[key]) this.dom.setAttribute(key,revision[key]);
       else this.dom.removeAttribute(key);
     }
+    /// 先清理上一状态残留的表格设计属性与自定义 CSS 变量，同时保留 TableView 列宽同步计算出的基础宽度。
+    const colWidth = this.table.style.width;
+    const colMinWidth = this.table.style.minWidth;
+    this.table.style.cssText = '';
+    if (!attrs.preferredWidth && colWidth) this.table.style.width = colWidth;
+    if (colMinWidth) this.table.style.minWidth = colMinWidth;
+    for (const attrName of ['data-word-table-style', 'data-word-table-look', 'aria-label', 'aria-description']) {
+      this.table.removeAttribute(attrName);
+    }
+
     const styles = [tableLayoutStyle(attrs), alignmentStyle(attrs.alignment)];
     /// 选区中的真实表格与打印 HTML 共享样式属性及主题变量。
     const design=tableStylePresentation(attrs);

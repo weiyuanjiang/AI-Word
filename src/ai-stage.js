@@ -1,6 +1,7 @@
 /** @file ai-stage.js
  *  @brief 统一 AI 变动块暂存器：支持 Cursor 风格连续区域自动合并、格式/表格「修改前 ↔ 修改后」画布原地实时对比、与 100% 无损接受/拒绝回滚。
  */
+import { Transform } from '@tiptap/pm/transform';
 import {
   acceptAiHunk,
   acceptAllAiHunks,
@@ -542,7 +543,15 @@ export function createAiStageStore(host) {
     }
     if (layoutHits.length && host.setLayout) {
       const earliest = layoutHits[0];
-      if (earliest?.beforeLayout) host.setLayout({ ...earliest.beforeLayout, applyTo: 'document' });
+      if (earliest?.beforeLayout) {
+        const revertPatch = structuredClone(earliest.beforeLayout);
+        for (const hit of layoutHits) {
+          for (const key of Object.keys(hit?.afterPatch || {})) {
+            if (!Object.hasOwn(revertPatch, key)) revertPatch[key] = null;
+          }
+        }
+        host.setLayout({ ...revertPatch, applyTo: 'document' });
+      }
       handled = true;
     }
 
@@ -684,10 +693,17 @@ export function createAiStageStore(host) {
 
     if (layoutUnits.length) {
       const earliest = layoutUnits[0];
+      const allHits = [...layoutUnits];
       count += layoutUnits.length;
       layoutUnits = [];
       if (earliest?.beforeLayout && host.setLayout) {
-        host.setLayout({ ...earliest.beforeLayout, applyTo: 'document' });
+        const revertPatch = structuredClone(earliest.beforeLayout);
+        for (const hit of allHits) {
+          for (const key of Object.keys(hit?.afterPatch || {})) {
+            if (!Object.hasOwn(revertPatch, key)) revertPatch[key] = null;
+          }
+        }
+        host.setLayout({ ...revertPatch, applyTo: 'document' });
       }
     }
     return count;
@@ -697,6 +713,235 @@ export function createAiStageStore(host) {
     const editor = getEditor();
     if (!editor) return;
     setActiveAiHunk(editor, id, scroll);
+  }
+
+  function canonicalizeValue(val, isLayout = false) {
+    if (val === null || val === undefined) return undefined;
+    if (Array.isArray(val)) {
+      return val.map(item => {
+        const c = canonicalizeValue(item, isLayout);
+        return c === undefined ? null : c;
+      });
+    }
+    if (typeof val === 'object') {
+      const out = {};
+      for (const key of Object.keys(val).sort()) {
+        const raw = val[key];
+        if (raw === null || raw === undefined) continue;
+        if (isLayout) {
+          if (raw === '') continue;
+          if (key === 'pageNumber' && raw === 'none') continue;
+          if (key === 'differentFirstPage' && raw === false) continue;
+        }
+        const c = canonicalizeValue(raw, isLayout);
+        if (c !== undefined) out[key] = c;
+      }
+      return out;
+    }
+    return val;
+  }
+
+  function computeDocumentFingerprint(cleanContent, layout, docMeta) {
+    return JSON.stringify([
+      canonicalizeValue(cleanContent, false),
+      canonicalizeValue(layout || {}, true),
+      canonicalizeValue(docMeta?.notes || [], false),
+      canonicalizeValue(docMeta?.comments || [], false),
+      docMeta?.systemTemplateId || '',
+    ]);
+  }
+
+  /**
+   * @brief 在不惊动实时编辑器画布与待审阅卡片的前提下，构建一份已完整结算（剥离 aiChange 临时标记、落地 delete_block 删除、复位对比预览）的无损文档状态快照，供多步「还原到此」检查点使用。
+   */
+  function buildSettledDocumentSnapshot() {
+    const editor = getEditor();
+    const baseSnap = host.captureDocumentSnapshot?.();
+    if (!editor?.state?.doc || !baseSnap) return null;
+
+    const schema = editor.schema;
+    const tr = new Transform(editor.state.doc);
+    const pUnits = getPluginUnits(editor);
+    const layoutOverrides = [];
+
+    // 1. 若有处于「对比原样 (previewOriginal=true)」的单元，在离屏副本中复位至修改后状态
+    const previewReplaceSlices = [];
+    const previewFormatBlocks = [];
+    for (const u of pUnits) {
+      if (u.kind === 'replace_slice' && u.previewOriginal) {
+        if (u.afterLayoutPatch) layoutOverrides.push(u.afterLayoutPatch);
+        for (const sl of (u.slices || [])) previewReplaceSlices.push(sl);
+      } else if (u.kind === 'format' && u.previewOriginal) {
+        for (const b of (u.blocks || [])) previewFormatBlocks.push(b);
+      }
+    }
+    previewReplaceSlices.sort((a, b) => b.from - a.from);
+    for (const sl of previewReplaceSlices) {
+      const doc = tr.doc;
+      const maxSize = doc.content.size;
+      const pmNodes = (sl.afterNodesJSON || []).map(j => {
+        try { return schema.nodeFromJSON(j); } catch { return null; }
+      }).filter(Boolean);
+      let sPos = Math.max(0, Math.min(sl.from, maxSize));
+      let ePos = Math.max(sPos, Math.min(sl.to, maxSize));
+      if (ePos > sPos) {
+        const $s = doc.resolve(Math.min(sPos, maxSize));
+        const $e = doc.resolve(Math.min(Math.max(sPos, ePos - 1), maxSize));
+        if ($s.depth >= 1) sPos = $s.before(1);
+        if ($e.depth >= 1) ePos = $e.after(1);
+      }
+      if (pmNodes.length > 0) tr.replaceWith(sPos, ePos, pmNodes);
+      else if (sPos === 0 && ePos >= doc.content.size) tr.replaceWith(0, doc.content.size, schema.nodes.paragraph.create());
+      else if (ePos > sPos) tr.delete(sPos, ePos);
+    }
+
+    previewFormatBlocks.sort((a, b) => b.from - a.from);
+    for (const snap of previewFormatBlocks) {
+      const doc = tr.doc;
+      if (!doc.content.size) break;
+      const pos = Math.max(0, Math.min(snap.from, doc.content.size - 1));
+      const node = doc.nodeAt(pos);
+      if (!node) continue;
+      if (snap.afterNodeJSON) {
+        try {
+          tr.replaceWith(pos, pos + node.nodeSize, schema.nodeFromJSON(snap.afterNodeJSON));
+        } catch {}
+      } else if (node.isTextblock && (snap.afterTypeName || snap.afterAttrs)) {
+        const targetType = schema.nodes[snap.afterTypeName || snap.beforeTypeName] || node.type;
+        tr.setNodeMarkup(pos, targetType, snap.afterAttrs || snap.beforeAttrs || {});
+      }
+    }
+
+    // 2. 在离屏副本中落地尚未确认的 delete_block 顶层块删除
+    const deletePositions = [];
+    const seenDelFrom = new Set();
+    for (const u of pUnits) {
+      if (u.kind !== 'delete_block') continue;
+      for (const b of (u.blocks || [])) {
+        const mappedFrom = tr.mapping.map(b.from, 1);
+        if (!seenDelFrom.has(mappedFrom)) {
+          seenDelFrom.add(mappedFrom);
+          deletePositions.push(mappedFrom);
+        }
+      }
+    }
+    deletePositions.sort((a, b) => b - a);
+    for (const rawPos of deletePositions) {
+      const doc = tr.doc;
+      if (!doc.content.size) break;
+      const pos = Math.max(0, Math.min(rawPos, doc.content.size - 1));
+      const node = doc.nodeAt(pos);
+      if (!node || !node.isBlock) continue;
+      if (doc.childCount > 1) tr.delete(pos, pos + node.nodeSize);
+      else tr.replaceWith(0, doc.content.size, schema.nodes.paragraph.create());
+    }
+
+    // 3. 剥离所有行内 aiChange 标记（删除 kind==='delete' 的残留旧词段，保留新文本并移除 aiChange mark）
+    if (schema.marks.aiChange) {
+      const wholeBlocksToRemove = [];
+      tr.doc.forEach((node, offset) => {
+        if (!node.isBlock) return;
+        let hasDel = false;
+        let hasOther = false;
+        node.descendants(child => {
+          if (!child.isInline) return;
+          const m = child.marks.find(mk => mk.type.name === 'aiChange');
+          if (m && m.attrs.kind === 'delete') hasDel = true;
+          else if ((child.text && child.text.length > 0) || !child.isText) hasOther = true;
+        });
+        if (hasDel && !hasOther) wholeBlocksToRemove.push({ from: offset, to: offset + node.nodeSize });
+      });
+      for (const blk of wholeBlocksToRemove.reverse()) {
+        if (tr.doc.childCount > 1) tr.delete(blk.from, blk.to);
+        else tr.replaceWith(0, tr.doc.content.size, schema.nodes.paragraph.create());
+      }
+
+      const inlineDelSpans = [];
+      tr.doc.descendants((node, pos) => {
+        if (!node.isInline) return;
+        const m = node.marks.find(mk => mk.type.name === 'aiChange');
+        if (m && m.attrs.kind === 'delete') {
+          const prev = inlineDelSpans.at(-1);
+          if (prev && prev.to === pos) prev.to = pos + node.nodeSize;
+          else inlineDelSpans.push({ from: pos, to: pos + node.nodeSize });
+        }
+      });
+      for (const sp of inlineDelSpans.reverse()) {
+        tr.delete(sp.from, sp.to);
+      }
+      if (tr.doc.content.size > 0) {
+        tr.removeMark(0, tr.doc.content.size, schema.marks.aiChange);
+      }
+    }
+
+    const cleanContent = tr.doc.toJSON();
+    if (cleanContent.attrs) {
+      cleanContent.attrs = { ...cleanContent.attrs };
+      delete cleanContent.attrs.wordSectionLayout;
+    }
+
+    const mergedLayout = layoutOverrides.length
+      ? Object.assign(structuredClone(baseSnap.layout || {}), ...layoutOverrides.map(p => structuredClone(p)))
+      : baseSnap.layout;
+
+    const settledDoc = {
+      ...baseSnap,
+      layout: mergedLayout,
+      content: cleanContent,
+    };
+
+    const blockCount = tr.doc.childCount;
+    const charCount = (tr.doc.textContent || '').trim().length;
+    const fingerprint = computeDocumentFingerprint(cleanContent, mergedLayout, settledDoc);
+
+    return {
+      snapshot: settledDoc,
+      blockCount,
+      charCount,
+      fingerprint,
+    };
+  }
+
+  function hasPreviewOriginal() {
+    const editor = getEditor();
+    if (!editor) return false;
+    return getPluginUnits(editor).some(u => Boolean(u.previewOriginal));
+  }
+
+  /**
+   * @brief 构建当前画布「所见即所得」的真实即时文档指纹与快照（仅剥离临时 aiChange 包裹标记，不强制复位 previewOriginal，也不预删未确认的 delete_block），用于精确检测对比预览、撤销与手动修改。
+   */
+  function buildActualLiveSnapshot() {
+    const editor = getEditor();
+    const baseSnap = host.captureDocumentSnapshot?.();
+    if (!editor?.state?.doc || !baseSnap) return null;
+
+    const schema = editor.schema;
+    const tr = new Transform(editor.state.doc);
+    if (schema.marks.aiChange && tr.doc.content.size > 0) {
+      tr.removeMark(0, tr.doc.content.size, schema.marks.aiChange);
+    }
+
+    const cleanContent = tr.doc.toJSON();
+    if (cleanContent.attrs) {
+      cleanContent.attrs = { ...cleanContent.attrs };
+      delete cleanContent.attrs.wordSectionLayout;
+    }
+
+    const liveDoc = {
+      ...baseSnap,
+      content: cleanContent,
+    };
+    const blockCount = tr.doc.childCount;
+    const charCount = (tr.doc.textContent || '').trim().length;
+    const fingerprint = computeDocumentFingerprint(cleanContent, liveDoc.layout, liveDoc);
+
+    return {
+      snapshot: liveDoc,
+      blockCount,
+      charCount,
+      fingerprint,
+    };
   }
 
   function resetForNewDocument() {
@@ -714,12 +959,15 @@ export function createAiStageStore(host) {
     stageLayoutUnit,
     listPendingUnits,
     hasPending,
+    hasPreviewOriginal,
     toggleCompareUnit,
     acceptUnit,
     rejectUnit,
     acceptAll,
     rejectAll,
     focusUnit,
+    buildSettledDocumentSnapshot,
+    buildActualLiveSnapshot,
     resetForNewDocument,
   };
 }

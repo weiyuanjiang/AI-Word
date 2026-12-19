@@ -151,6 +151,7 @@ let lastRecoveryDraft=null;
 let autosaveTimer;
 let toastTimer;
 let refreshTimer;
+let pendingSyncHasUserTyping = false;
 let preferencesTimer;
 let popupAnchor;
 let lastPopup;
@@ -256,6 +257,51 @@ const aiWorkspace = createAiWorkspace({
     markDirty();
     updatePane();
     syncRibbon();
+  },
+  captureDocumentSnapshot: () => {
+    if (!state.open || !editor || !state.document) return null;
+    const { source, vbaProject, comparisonSources, ...mutableDoc } = state.document;
+    return structuredClone({
+      ...mutableDoc,
+      content: documentContent(editor),
+    });
+  },
+  restoreDocumentSnapshot: snapshot => {
+    if (!snapshot || !state.open || !editor || !isEditable()) return false;
+    clearTimeout(refreshTimer);
+    pendingSyncHasUserTyping = false;
+    dismissMapDataWindow();
+    closeNativeLayout();
+    const cloned = structuredClone(snapshot);
+    const nextDoc = {
+      ...state.document,
+      ...cloned,
+      path: state.document.path,
+      source: state.document.source,
+      vbaProject: state.document.vbaProject,
+      comparisonSources: state.document.comparisonSources,
+      title: state.document.path ? state.document.title : (cloned.title || state.document.title),
+      protection: state.document.protection,
+    };
+    state.document = nextDoc;
+    state.citationStyle = bibliographyStyle(nextDoc.citationStyle);
+    state.revision++;
+    state.printPages = null;
+    state.headerStory = null;
+    for (const instance of [primaryEditor, lowerEditor]) {
+      if (instance) replaceDocumentContent(instance, nextDoc.content, nextDoc.layout);
+    }
+    markDirty();
+    documentSync.changed();
+    scheduleRecovery();
+    renderShell();
+    if (state.find.query) refreshFind(false);
+    else renderNavigation();
+    updatePane();
+    syncRibbon();
+    syncStatus();
+    schedulePagination();
+    return true;
   },
   isEditable: () => state.open && isEditable(),
   isOpen: () => state.open && !state.backstage,
@@ -1065,6 +1111,9 @@ function contentWithLayout(content,layout) {
 
 function onEditorUpdate({ editor: instance, transaction, appendedTransactions=[] }) {
   if (!transaction.docChanged || (instance !== primaryEditor && instance !== lowerEditor)) return;
+  if (!transaction.getMeta('history$') && !transaction.getMeta('skipRevision') && !transaction.getMeta('preventUpdate')) {
+    pendingSyncHasUserTyping = true;
+  }
   wordKeyboard?.recordEditPosition(instance.state.selection.from);
   /// 页面与主题命令提交到正文历史，撤消时仅恢复该事务改动的属性。
   const oldLayout=transaction.before.attrs.wordSectionLayout;
@@ -1094,11 +1143,13 @@ function onEditorUpdate({ editor: instance, transaction, appendedTransactions=[]
   else if (layoutChanged) markDirty();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
+    const hasGenuineUserEdit = pendingSyncHasUserTyping;
+    pendingSyncHasUserTyping = false;
     if (state.find.query) refreshFind(false);
     else if (state.navTab === 'headings') renderNavigation();
     syncRibbon();
     if (['comments','revisions','objects'].includes(state.side)) updatePane();
-    aiWorkspace.syncDocument();
+    aiWorkspace.syncDocument({ hasGenuineUserEdit });
     schedulePagination();
   },80);
 }
@@ -1214,7 +1265,7 @@ function updateDocument(next,shared) {
   /// 浮动工作表只归属当前文档，切换时释放它的输入和事件处理器。
   dismissMapDataWindow();
   closeNativeLayout();
-  aiWorkspace.resetStage?.();
+  aiWorkspace.resetStage?.(true);
   const previous = primaryEditor;
   const newEditor = mountEditor(contentWithLayout(next.content,next.layout),$('#editor'),canvas);
   previous?.destroy();

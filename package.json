@@ -1,7 +1,7 @@
 {
   "name": "ai-word",
   "productName": "AI-Word",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "AI-Word 本地文档编辑器（纯 Rust + WebAssembly 原生内核）",
   "author": "AI-Word",
   "private": true,

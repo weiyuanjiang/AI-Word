@@ -336,6 +336,62 @@ function mapStageUnits(units, tr) {
 }
 
 /**
+ * @brief 当用户通过 Ctrl+Z / 撤销按钮回退了尚未确认的 AI 修改事务时，自动清理其已被撤销回原样的暂存审阅单元，避免残留幽灵底纹。
+ */
+function pruneHistoryRevertedStageUnits(units, tr) {
+  if (!units.length || !tr.docChanged || !tr.getMeta('history$')) return units;
+  const doc = tr.doc;
+  const maxSize = doc.content.size;
+  return units.filter(unit => {
+    if (unit.kind === 'replace_slice' && Array.isArray(unit.slices) && !unit.previewOriginal) {
+      const allReverted = unit.slices.every(sl => {
+        const beforeList = sl.beforeNodesJSON || [];
+        if (sl.to <= sl.from) return beforeList.length === 0;
+        if (!beforeList.length) return false;
+        const liveNodes = [];
+        const s = Math.max(0, Math.min(sl.from, maxSize));
+        const e = Math.max(s, Math.min(sl.to, maxSize));
+        doc.nodesBetween(s, e, (node, pos) => {
+          if (pos >= s && pos + node.nodeSize <= e) {
+            liveNodes.push(stripAiMarksFromNodeJSON(node.toJSON()));
+            return false;
+          }
+          return true;
+        });
+        return liveNodes.length === beforeList.length && JSON.stringify(liveNodes) === JSON.stringify(beforeList);
+      });
+      if (allReverted) return false;
+    }
+    if (unit.kind === 'object') {
+      if (Array.isArray(unit.blocks) && unit.blocks.length) {
+        if (unit.blocks.every(b => b.to <= b.from)) return false;
+      } else if (Number.isInteger(unit.from) && Number.isInteger(unit.to) && unit.to <= unit.from) {
+        return false;
+      }
+    }
+    if ((unit.kind === 'format' || unit.kind === 'delete_block') && Array.isArray(unit.blocks) && unit.blocks.length) {
+      if (unit.blocks.every(b => b.to <= b.from)) return false;
+      if (unit.kind === 'format' && !unit.previewOriginal) {
+        const allFormatReverted = unit.blocks.every(b => {
+          const pos = Math.max(0, Math.min(b.from, maxSize - 1));
+          const node = maxSize > 0 ? doc.nodeAt(pos) : null;
+          if (!node) return false;
+          if (b.beforeNodeJSON) {
+            return JSON.stringify(stripAiMarksFromNodeJSON(node.toJSON())) === JSON.stringify(b.beforeNodeJSON);
+          }
+          if (b.beforeTypeName && b.beforeAttrs) {
+            return node.type.name === b.beforeTypeName && JSON.stringify(node.attrs) === JSON.stringify(b.beforeAttrs);
+          }
+          return false;
+        });
+        if (allFormatReverted) return false;
+      }
+    }
+    return true;
+  });
+}
+
+/**
  * @brief 计算顶层块的有效段前/段后间距（磅），与 editor.js blockMarginPoints 保持 1:1 一致，确保相邻块连续底纹在任意大段距（如论文封面 48pt~72pt 留白）下都严丝合缝无断层。
  */
 function getEffectiveBlockMarginsPt(pmNode) {
@@ -902,7 +958,7 @@ export const AiDiffDecorations = Extension.create({
           },
           apply(tr, value) {
             let activeId = value.activeId || '';
-            let stageUnits = mapStageUnits(value.stageUnits || [], tr);
+            let stageUnits = pruneHistoryRevertedStageUnits(mapStageUnits(value.stageUnits || [], tr), tr);
             const meta = tr.getMeta(aiDiffPluginKey);
             if (meta) {
               if (Object.hasOwn(meta, 'activeId')) activeId = meta.activeId || '';
