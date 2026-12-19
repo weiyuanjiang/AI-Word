@@ -23,11 +23,12 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment6, ICoreWebView2PrintSettings, ICoreWebView2PrintSettings2,
-    ICoreWebView2Settings9, ICoreWebView2_16, ICoreWebView2_2, ICoreWebView2_7,
-    COREWEBVIEW2_PRINT_COLLATION_COLLATED, COREWEBVIEW2_PRINT_COLLATION_UNCOLLATED,
-    COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM, COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED,
-    COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_LONG_EDGE, COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_SHORT_EDGE,
-    COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE, COREWEBVIEW2_PRINT_STATUS_SUCCEEDED,
+    ICoreWebView2Settings3, ICoreWebView2Settings9, ICoreWebView2_16, ICoreWebView2_2,
+    ICoreWebView2_7, COREWEBVIEW2_PRINT_COLLATION_COLLATED,
+    COREWEBVIEW2_PRINT_COLLATION_UNCOLLATED, COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM,
+    COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED, COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_LONG_EDGE,
+    COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_SHORT_EDGE, COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE,
+    COREWEBVIEW2_PRINT_STATUS_SUCCEEDED,
 };
 use webview2_com::{PrintCompletedHandler, PrintToPdfCompletedHandler};
 use windows::core::{Interface, HSTRING, PCWSTR};
@@ -360,10 +361,15 @@ impl WindowManager {
             .build(&window)
             .map_err(|e| format!("无法初始化 WebView2 渲染引擎: {e}"))?;
 
-        // 启用 WebView2 原生非客户区拖拽区域支持 (`-webkit-app-region: drag`)
+        // 启用 WebView2 原生非客户区拖拽区域支持 (`-webkit-app-region: drag`)，并关闭浏览器内置快捷键/缩放/状态栏以免抢占标准 Word 快捷键（F5/F7/F12/Ctrl+F/G/H/J/O/P/R/U/0 等）
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
                 if let Ok(settings) = core.Settings() {
+                    let _ = settings.SetIsStatusBarEnabled(false);
+                    let _ = settings.SetIsZoomControlEnabled(false);
+                    if let Ok(s3) = settings.cast::<ICoreWebView2Settings3>() {
+                        let _ = s3.SetAreBrowserAcceleratorKeysEnabled(false);
+                    }
                     if let Ok(s9) = settings.cast::<ICoreWebView2Settings9>() {
                         let _ = s9.SetIsNonClientRegionSupportEnabled(true);
                     }

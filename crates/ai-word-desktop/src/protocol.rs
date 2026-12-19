@@ -1424,7 +1424,7 @@ async fn dispatch_ipc_command(
                         hwnd,
                         "插入图片",
                         None,
-                        &[("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])],
+                        &[("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg"])],
                     )
                 })
                 .await

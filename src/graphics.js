@@ -22,6 +22,31 @@ function dataUri(blob) {
   });
 }
 
+async function decodeSvgBytes(bytes, alt) {
+  const svgText = new TextDecoder('utf-8').decode(bytes).trim();
+  const vbMatch = svgText.match(/viewBox\s*=\s*["']\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/i);
+  const wMatch = svgText.match(/\bwidth\s*=\s*["']\s*([\d.]+)(px|pt)?\s*["']/i);
+  const hMatch = svgText.match(/\bheight\s*=\s*["']\s*([\d.]+)(px|pt)?\s*["']/i);
+  let rawW = wMatch ? Number(wMatch[1]) * (wMatch[2]?.toLowerCase() === 'pt' ? 96 / 72 : 1) : (vbMatch ? Number(vbMatch[3]) : 240);
+  let rawH = hMatch ? Number(hMatch[1]) * (hMatch[2]?.toLowerCase() === 'pt' ? 96 / 72 : 1) : (vbMatch ? Number(vbMatch[4]) : 160);
+  if (!(rawW > 0)) rawW = 240;
+  if (!(rawH > 0)) rawH = 160;
+  let patched = svgText;
+  if (!/\bxmlns\s*=/.test(patched)) {
+    patched = patched.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  const scale = Math.min(1, 500 / rawW, 650 / rawH);
+  const width = Math.max(12, Math.round(rawW * scale));
+  const height = Math.max(12, Math.round(rawH * scale));
+  const dpr = Math.min(3, Math.max(2, Math.floor(2048 / Math.max(width, height))));
+  const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(patched)}`;
+  const img = await readBitmap(encoded);
+  const { bitmap, pen } = surface(Math.max(1, width * dpr), Math.max(1, height * dpr));
+  pen.clearRect(0, 0, bitmap.width, bitmap.height);
+  pen.drawImage(img, 0, 0, bitmap.width, bitmap.height);
+  return record(bitmap, alt, width, height);
+}
+
 /**
  * @brief 读取本地图片，并按 Word 图像质量设置保存嵌入数据。
  * @param {object} file 文件名和原始字节。
@@ -29,7 +54,12 @@ function dataUri(blob) {
  * @returns {Promise<object>} 可插入的对象尺寸、替换文字及图片。
  */
 export async function decodeImage({ bytes,name },quality) {
-  const type = imageTypes[name.split('.').at(-1).toLowerCase()];
+  const ext = String(name || 'image.png').split('.').at(-1).toLowerCase();
+  const headText = ext === 'svg' ? '<svg' : new TextDecoder('utf-8', { fatal: false }).decode((bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)).slice(0, 256)).trimStart();
+  if (ext === 'svg' || /^<(?:svg|\?xml[\s\S]*?<svg)\b/i.test(headText)) {
+    return decodeSvgBytes(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), name || '矢量图形');
+  }
+  const type = imageTypes[ext];
   const blob = new Blob([bytes],type ? {type:`image/${type}`} : {});
   const source = await createImageBitmap(blob);
   try {

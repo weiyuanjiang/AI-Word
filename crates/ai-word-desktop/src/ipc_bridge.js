@@ -133,7 +133,10 @@
   async function performRichPaste() {
     const clip = await invokeJson('app:read-rich-clipboard');
     if (!clip || (!clip.text && !clip.html && !clip.imagePngBase64)) return;
-    const target = document.activeElement || document.querySelector('.ProseMirror') || document.body;
+    const active = document.activeElement;
+    const target = (active && (active.isContentEditable || /^(?:INPUT|TEXTAREA)$/i.test(active.tagName)))
+      ? active
+      : (document.querySelector('.ProseMirror') || active || document.body);
     const dt = new DataTransfer();
     if (clip.text) dt.setData('text/plain', clip.text);
     if (clip.html) dt.setData('text/html', clip.html);

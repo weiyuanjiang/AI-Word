@@ -99,18 +99,43 @@ function shapeColor(node, theme) {
   return /^[a-f0-9]{6}$/i.test(direct || system || '') ? `#${direct || system}` : colorIsValid(themed) ? themed : null;
 }
 
+const SUPPORTED_SHAPE_TYPES = new Set([
+  'rect', 'roundRect', 'ellipse', 'diamond', 'parallelogram', 'chevron', 'homePlate', 'can',
+  'flowChartProcess', 'flowChartAlternateProcess', 'flowChartDecision', 'flowChartInputOutput',
+  'flowChartPredefinedProcess', 'flowChartTerminator', 'flowChartMagneticDisk',
+  'rightArrow', 'leftArrow', 'upArrow', 'downArrow', 'line', 'straightConnector1',
+]);
+
 export function drawingTextBox(shape, theme) {
   const shapeProps = child(shape,'spPr');
+  if (!shapeProps) return null;
   const body = child(shape,'bodyPr');
   const outline = child(shapeProps,'ln');
   const box = child(child(shape,'txbx'),'txbxContent');
-  if (!box) return null;
+  const prst = attr(child(shapeProps, 'prstGeom'), 'prst') || 'rect';
+  const shapeType = SUPPORTED_SHAPE_TYPES.has(prst) ? prst : 'rect';
+  const dashVal = attr(child(outline, 'prstDash'), 'val') || '';
+  const borderStyle = /dot/i.test(dashVal) ? 'dotted' : /dash/i.test(dashVal) ? 'dashed' : 'solid';
+  const headType = attr(child(outline, 'headEnd'), 'type') || 'none';
+  const tailType = attr(child(outline, 'tailEnd'), 'type') || 'none';
+  const headEnd = ['triangle', 'arrow', 'stealth'].includes(headType) ? 'triangle' : headType === 'oval' ? 'oval' : 'none';
+  const tailEnd = ['triangle', 'arrow', 'stealth'].includes(tailType) ? 'triangle' : tailType === 'oval' ? 'oval' : 'none';
+  const noFill = Boolean(child(shapeProps, 'noFill'));
+  const noStroke = Boolean(child(outline, 'noFill'));
   const padding = { top:4.8, right:9.6, bottom:4.8, left:9.6 };
-  for (const [side,suffix] of Object.entries(sides)) padding[side] = pixels(attr(body,`${suffix.toLowerCase()}Ins`)) ?? padding[side];
+  if (body) {
+    for (const [side,suffix] of Object.entries(sides)) padding[side] = pixels(attr(body,`${suffix.toLowerCase()}Ins`)) ?? padding[side];
+  }
   const verticalAlign = ({ctr:'center',b:'bottom'})[attr(body,'anchor')] || 'top';
   return { box, attrs:{
-    fill:shapeColor(child(shapeProps,'solidFill'),theme),
-    borderColor:shapeColor(child(outline,'solidFill'),theme), borderWidth:pixels(attr(outline,'w')) || 1,
+    shapeType,
+    borderStyle,
+    headEnd,
+    tailEnd,
+    noTextBox: !box,
+    fill: noFill ? 'transparent' : shapeColor(child(shapeProps,'solidFill'),theme),
+    borderColor: noStroke ? 'transparent' : shapeColor(child(outline,'solidFill'),theme),
+    borderWidth: noStroke ? 0 : (pixels(attr(outline,'w')) ?? 1),
     padding, verticalAlign,
   } };
 }
@@ -178,7 +203,11 @@ export function vmlTextBox(pict) {
 }
 
 export function objectSize(attrs) {
-  return { width:emu(float(attrs.width) ?? 240,1), height:emu(float(attrs.height) ?? 180,1) };
+  const isLine = ['line', 'straightConnector1'].includes(attrs?.shapeType);
+  return {
+    width: emu(float(attrs.width) ?? (isLine ? 0 : 240), isLine ? 0 : 1),
+    height: emu(float(attrs.height) ?? (isLine ? 0 : 180), isLine ? 0 : 1),
+  };
 }
 
 export function objectTransform(attrs, { width,height }, { inGroup = false, inside = '' } = {}) {
@@ -249,13 +278,32 @@ export function wrapDrawing(attrs, id, size, graphic) {
 
 export function writeDrawingTextBoxShape(attrs, id, content, { inGroup = false } = {}) {
   const size = objectSize(attrs);
+  const rawShape = SUPPORTED_SHAPE_TYPES.has(attrs.shapeType) ? attrs.shapeType : 'rect';
+  const isLine = rawShape === 'line' || rawShape === 'straightConnector1';
   const solid = value => colorIsValid(value) ? `<a:solidFill><a:srgbClr val="${value.slice(1).toUpperCase()}"/></a:solidFill>` : '<a:noFill/>';
-  const fill = solid(attrs.fill);
-  const border = `<a:ln${attrs.borderColor ? ` w="${emu(float(attrs.borderWidth) ?? 1,0)}"` : ''}>${solid(attrs.borderColor)}</a:ln>`;
+  const fill = isLine ? '' : solid(attrs.fill);
+  const strokeWidth = float(attrs.borderWidth) ?? 1;
+  const hasStroke = colorIsValid(attrs.borderColor) && strokeWidth > 0;
+  const dashXml = hasStroke && attrs.borderStyle === 'dashed'
+    ? '<a:prstDash val="dash"/>'
+    : hasStroke && attrs.borderStyle === 'dotted'
+      ? '<a:prstDash val="sysDot"/>'
+      : '';
+  const endTag = (tag, kind) => (hasStroke && ['triangle', 'oval'].includes(kind))
+    ? `<a:${tag} type="${kind}" w="med" len="med"/>`
+    : '';
+  const border = `<a:ln${hasStroke ? ` w="${emu(strokeWidth, 0)}"` : ''}>${hasStroke ? solid(attrs.borderColor) : '<a:noFill/>'}${dashXml}${endTag('headEnd', attrs.headEnd)}${endTag('tailEnd', attrs.tailEnd)}</a:ln>`;
   const vertical = ({center:'ctr',bottom:'b'})[attrs.verticalAlign] || 't';
   const inset = Object.entries(sides).map(([key,suffix])=>` ${suffix.toLowerCase()}Ins="${emu(float(attrs.padding?.[key]) ?? (['left','right'].includes(key) ? 9.6 : 4.8),0)}"`).join('');
-  const nonVisual = inGroup ? `<wps:cNvPr id="${id}" name="${esc(attrs.objectName || `文本框 ${id}`)}"${attrs.alt ? ` descr="${esc(attrs.alt)}"` : ''}${attrs.hidden ? ' hidden="1"' : ''}/>` : '';
-  return `<wps:wsp xmlns:wps="${WPS}">${nonVisual}<wps:cNvSpPr txBox="1"/><wps:spPr>${objectTransform(attrs,size,{inGroup})}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fill}${border}</wps:spPr><wps:txbx><w:txbxContent>${content || '<w:p/>'}</w:txbxContent></wps:txbx><wps:bodyPr rot="0" vert="horz" wrap="square"${inset} anchor="${vertical}"><a:noAutofit/></wps:bodyPr></wps:wsp>`;
+  const nonVisual = inGroup ? `<wps:cNvPr id="${id}" name="${esc(attrs.objectName || (isLine ? `连接线 ${id}` : `形状 ${id}`))}"${attrs.alt ? ` descr="${esc(attrs.alt)}"` : ''}${attrs.hidden ? ' hidden="1"' : ''}/>` : '';
+  const avLst = rawShape === 'roundRect' ? '<a:avLst><a:gd name="adj" fmla="val 14000"/></a:avLst>' : '<a:avLst/>';
+  const omitTxbx = isLine || (attrs.noTextBox && !String(attrs.text || '').trim());
+  const cNvSpPr = omitTxbx || rawShape !== 'rect' ? '<wps:cNvSpPr/>' : '<wps:cNvSpPr txBox="1"/>';
+  const txbxXml = omitTxbx ? '' : `<wps:txbx><w:txbxContent>${content || '<w:p/>'}</w:txbxContent></wps:txbx>`;
+  const bodyPrXml = omitTxbx
+    ? '<wps:bodyPr/>'
+    : `<wps:bodyPr rot="0" vert="horz" wrap="square"${inset} anchor="${vertical}"><a:noAutofit/></wps:bodyPr>`;
+  return `<wps:wsp xmlns:wps="${WPS}">${nonVisual}${cNvSpPr}<wps:spPr>${objectTransform(attrs,size,{inGroup})}<a:prstGeom prst="${rawShape}">${avLst}</a:prstGeom>${fill}${border}</wps:spPr>${txbxXml}${bodyPrXml}</wps:wsp>`;
 }
 
 export function writeDrawingTextBox(attrs, id, content) {

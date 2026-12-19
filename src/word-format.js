@@ -590,7 +590,9 @@ export function readDocx(bytes, title) {
       return readSmartArt(graphic || child(shape,'graphic'),attrs,nativeOptions());
     }
     const textbox = drawingTextBox(shape, theme);
-    return textbox ? readBox(textbox.box, { ...attrs, ...textbox.attrs }) : null;
+    if (!textbox) return null;
+    if (!textbox.box) return { type: 'wordTextBox', attrs: { ...attrs, ...textbox.attrs, text: '' } };
+    return readBox(textbox.box, { ...attrs, ...textbox.attrs });
   }
 
   function readVmlMember(shape, attrs = vmlObjectFrame(shape)) {
@@ -1033,7 +1035,11 @@ export function readDocx(bytes, title) {
         const index=/^WordElectronDirectory(\d+)$/.exec(name||'')?.[1];
         const saved=scope.part===documentPart&&index!=null?metadata.generatedDirectories?.[Number(index)]:null;
         if (saved) {
-          entries.push({block:{type:'tableOfContents',attrs:{settings:wordDirectorySettings(saved)}}});
+          const sdtContent = child(node, 'sdtContent');
+          const firstSdtP = sdtContent ? child(sdtContent, 'p') : null;
+          const pbNode = firstSdtP ? child(child(firstSdtP, 'pPr'), 'pageBreakBefore') : null;
+          const tocBreakBefore = Boolean(pbNode && on(pbNode));
+          entries.push({block:{type:'tableOfContents',attrs:{settings:wordDirectorySettings(saved),...(tocBreakBefore ? { pageBreakBefore: true } : {})}}});
           continue;
         }
         const content = readBlocks(child(node, 'sdtContent'), tableStyle);
@@ -1146,6 +1152,11 @@ export function writeDocx(document, content = document.content, format = documen
     let page=1;
     for (const [blockIdx, node] of content.content.entries()) {
       if (node.type==='pageBreak'&&!['column','continuousSection'].includes(node.attrs?.kind)) { page++; continue; }
+      const prevNode = blockIdx > 0 ? content.content[blockIdx - 1] : null;
+      const prevWasExplicitBreak = prevNode?.type === 'pageBreak' && !['column', 'continuousSection'].includes(prevNode.attrs?.kind);
+      if (blockIdx > 0 && !prevWasExplicitBreak && (node.attrs?.pageBreakBefore || prevNode?.attrs?.pageBreakAfter)) {
+        page++;
+      }
       const level=node.attrs?.wordOutlineLevel||(node.type==='heading'?node.attrs?.level:null);
       const title=(node.content||[]).map(inlineText).join('').trim();
       if (!level||!title) continue;
@@ -1544,18 +1555,24 @@ export function writeDocx(document, content = document.content, format = documen
   function blocks(nodes, depth = 0, inheritedMultilevel = null) {
     let attachedSection = null;
     return nodes.map((node, index) => {
+      const prevTop = depth === 0 && index > 0 ? nodes[index - 1] : null;
+      const prevWasExplicitBreak = prevTop?.type === 'pageBreak' && !['column', 'continuousSection'].includes(prevTop.attrs?.kind);
+      const forceBreakBefore = Boolean(node.attrs?.pageBreakBefore || (prevTop && !prevWasExplicitBreak && prevTop.attrs?.pageBreakAfter));
       switch (node.type) {
         case 'paragraph': case 'heading': {
           const following = nodes[index + 1];
+          const effectiveNode = (forceBreakBefore && !node.attrs?.pageBreakBefore)
+            ? { ...node, attrs: { ...node.attrs, pageBreakBefore: true } }
+            : node;
           const isTrailingAfterTable = depth === 0 && scope === mainScope && index === nodes.length - 1
-            && node.type === 'paragraph' && !(node.content?.length) && index > 0 && nodes[index - 1]?.type === 'table'
-            && !node.attrs?.pageBreakBefore && !node.attrs?.paragraphBorders && !node.attrs?.shade;
+            && effectiveNode.type === 'paragraph' && !(effectiveNode.content?.length) && index > 0 && nodes[index - 1]?.type === 'table'
+            && !effectiveNode.attrs?.pageBreakBefore && !effectiveNode.attrs?.paragraphBorders && !effectiveNode.attrs?.shade;
           if (isTrailingAfterTable && !isSection(following)) {
             return '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:pPr></w:p>';
           }
-          if (!isSection(following)) return p(node);
+          if (!isSection(following)) return p(effectiveNode);
           attachedSection = following;
-          return p(node, null, encodeSection(following));
+          return p(effectiveNode, null, encodeSection(following));
         }
         case 'blockquote': case 'codeBlock': return (node.content || []).map(item=>p(item.type==='text'?
           {type:'paragraph',attrs:{wordBlockRevision:node.attrs?.wordBlockRevision},content:[item]}:
@@ -1593,20 +1610,27 @@ export function writeDocx(document, content = document.content, format = documen
             rows[rows.length-1]=rows.at(-1).replace('</w:p>',tocFieldEnd+'</w:p>');
           } else rows.push(`<w:p>${start}${tocFieldEnd}</w:p>`);
           const headingRunPr = '<w:b/><w:bCs/><w:color w:val="111827"/><w:spacing w:val="120"/><w:sz w:val="32"/><w:szCs w:val="32"/>';
+          const tocBreakXml = (forceBreakBefore && index > 0 && !prevWasExplicitBreak) ? '<w:pageBreakBefore/>' : '';
           return `<w:sdt><w:sdtPr>${w('tag','WordElectronDirectory'+index)}<w:docPartObj>${w('docPartGallery','Table of Contents')}<w:docPartUnique/></w:docPartObj></w:sdtPr>`+
-            `<w:sdtContent><w:p><w:pPr>${w('pStyle','TOCHeading')}</w:pPr>${runs(settings.title, headingRunPr)}</w:p>${rows.join('')}</w:sdtContent></w:sdt>`;
+            `<w:sdtContent><w:p><w:pPr>${w('pStyle','TOCHeading')}${tocBreakXml}</w:pPr>${runs(settings.title, headingRunPr)}</w:p>${rows.join('')}</w:sdtContent></w:sdt>`;
         }
-        case 'table': return table(node);
+        case 'table': {
+          const preBreak = (forceBreakBefore && depth === 0 && index > 0 && !prevWasExplicitBreak) ? '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' : '';
+          return preBreak + table(node);
+        }
         case 'bulletList': case 'orderedList': {
           /// 多级编号的嵌套列表共享根列表的编号定义。
           const multilevel=node.type==='orderedList' ? inheritedMultilevel || (node.attrs?.multilevelStyle ?
             {style:node.attrs.multilevelStyle,id:node.attrs.multilevelId || `list-${++multilevelSequence}`,baseDepth:depth} : null) : null;
           const number = numbering.register(node, depth, multilevel);
-          return (node.content||[]).map(item=>{
+          return (node.content||[]).map((item, itemIdx)=>{
             /// 区块级列表修订应用于它的文字和嵌套条目。
             const children=item.content||[paragraph()];
             const marked=node.attrs?.wordBlockRevision?children.map(child=>({...child,attrs:{...child.attrs,wordBlockRevision:node.attrs.wordBlockRevision}})):children;
-            return p(marked[0]||paragraph(),number)+blocks(marked.slice(1),depth+1,multilevel);
+            const firstItemP = (forceBreakBefore && depth === 0 && itemIdx === 0 && index > 0 && !prevWasExplicitBreak)
+              ? { ...(marked[0] || paragraph()), attrs: { ...(marked[0]?.attrs || {}), pageBreakBefore: true } }
+              : (marked[0] || paragraph());
+            return p(firstItemP,number)+blocks(marked.slice(1),depth+1,multilevel);
           }).join('');
         }
         default: return node.content ? blocks(node.content, depth,inheritedMultilevel) : '';

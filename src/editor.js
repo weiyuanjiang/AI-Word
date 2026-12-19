@@ -244,11 +244,12 @@ const WordParagraph = Extension.create({
         keepNext: paragraphFlag('keepNext','break-after:avoid'),
         keepLines: paragraphFlag('keepLines','break-inside:avoid'),
         pageBreakBefore: paragraphFlag('pageBreakBefore','break-before:page'),
+        pageBreakAfter: paragraphFlag('pageBreakAfter','break-after:page'),
         widowControl: paragraphFlag('widowControl','orphans:2;widows:2','orphans:1;widows:1'),
         suppressLineNumbers: paragraphFlag('suppressLineNumbers',''),
         contextualSpacing: { default: null, rendered: false },
-        /** @brief 分散对齐保留 Word 的独立对齐类型，并拉伸最后一行。 */
-        wordDistributed: paragraphFlag('wordDistributed','text-align-last:justify'),
+        /** @brief 分散对齐保留 Word 的独立对齐类型，并拉伸所有行与最后一行。 */
+        wordDistributed: paragraphFlag('wordDistributed','text-align:justify;text-align-last:justify'),
         paragraphStyle: {
           default: null,
           parseHTML: element => element.dataset.paragraphStyle || null,
@@ -488,7 +489,11 @@ const WordNumbering = Extension.create({
   addGlobalAttributes() {
     /// 原生编号定义和项目符号外观分别保存在列表节点上。
     return [
-      { types: ['bulletList', 'orderedList'], attributes: { wordNumbering: { default: null, rendered: false },listAlign:{
+      { types: ['bulletList', 'orderedList'], attributes: {
+        wordNumbering: { default: null, rendered: false },
+        pageBreakBefore: paragraphFlag('pageBreakBefore', 'break-before:page'),
+        pageBreakAfter: paragraphFlag('pageBreakAfter', 'break-after:page'),
+        listAlign:{
         default:null,parseHTML:element=>element.dataset.listAlign || null,
         renderHTML:attrs=>['left','center','right'].includes(attrs.listAlign)?{'data-list-align':attrs.listAlign}:{},
       } } },
@@ -696,11 +701,15 @@ const TableOfContents = Node.create({
   addOptions() { return {pageAt:null}; },
   /** @brief 目录的显示配置随节点保存，并在解析 HTML 片段时恢复。 */
   addAttributes() {
-    /// 通过一个结构化属性保留原生大小、页码和前导符选项。
-    return {settings:{default:null,parseHTML:element=>{
-      try { return wordDirectorySettings(JSON.parse(element.dataset.tocSettings||'null')); }
-      catch { return wordDirectorySettings(null); }
-    },renderHTML:attrs=>({'data-toc-settings':JSON.stringify(wordDirectorySettings(attrs.settings))})}};
+    /// 通过一个结构化属性保留原生大小、页码和前导符选项，并支持段前/段后独立分页。
+    return {
+      settings:{default:null,parseHTML:element=>{
+        try { return wordDirectorySettings(JSON.parse(element.dataset.tocSettings||'null')); }
+        catch { return wordDirectorySettings(null); }
+      },renderHTML:attrs=>({'data-toc-settings':JSON.stringify(wordDirectorySettings(attrs.settings))})},
+      pageBreakBefore: paragraphFlag('pageBreakBefore', 'break-before:page'),
+      pageBreakAfter: paragraphFlag('pageBreakAfter', 'break-after:page'),
+    };
   },
   parseHTML: () => [{ tag: 'div[data-toc]' }],
   renderHTML: ({HTMLAttributes}) => ['div', {...HTMLAttributes,'data-toc':'',class:'word-toc'}],
@@ -710,16 +719,36 @@ const TableOfContents = Node.create({
       const dom = document.createElement('div');
       dom.className = 'word-toc';
       dom.contentEditable = 'false';
+      const syncBreakFlags = current => {
+        if (current.attrs?.pageBreakBefore) dom.dataset.pageBreakBefore = 'true';
+        else delete dom.dataset.pageBreakBefore;
+        if (current.attrs?.pageBreakAfter) dom.dataset.pageBreakAfter = 'true';
+        else delete dom.dataset.pageBreakAfter;
+      };
+      syncBreakFlags(node);
       let settings=wordDirectorySettings(node.attrs.settings);
       let previous;
       const draw = () => {
-        /// 根据当前目录级别收集标题和已出现的分页段落。
+        /// 根据当前目录级别收集标题和已出现的分页段落（同时计入显式分页符、段前分页与前一块段后分页）。
         const headings=getHeadings(editor.state.doc,settings.levels);
         const breaks=[];
+        let prevExplicitBreak = false;
+        let prevBreakAfter = false;
         editor.state.doc.forEach((block,pos)=>{
-          if (block.type.name==='pageBreak'&&block.attrs.kind!=='column') breaks.push(pos);
+          const isExplicit = block.type.name==='pageBreak'&&!['column','continuousSection'].includes(block.attrs.kind);
+          if (isExplicit) {
+            breaks.push(pos);
+            prevExplicitBreak = true;
+            prevBreakAfter = false;
+            return;
+          }
+          if (pos > 0 && !prevExplicitBreak && (block.attrs?.pageBreakBefore || prevBreakAfter)) {
+            breaks.push(pos);
+          }
+          prevExplicitBreak = false;
+          prevBreakAfter = Boolean(block.attrs?.pageBreakAfter);
         });
-        const pages=settings.pageNumbers?headings.map(item=>pageAt?.(item.pos)||1+breaks.filter(position=>position<item.pos).length):[];
+        const pages=settings.pageNumbers?headings.map(item=>pageAt?.(item.pos)||1+breaks.filter(position=>position<=item.pos).length):[];
         const key=JSON.stringify([settings,headings,pages]);
         if (previous === key) return;
         previous = key;
@@ -748,10 +777,12 @@ const TableOfContents = Node.create({
       };
       editor.on('update', draw);
       editor.on('transaction',draw);
+      window.addEventListener('word-pagination-updated', draw);
       queueMicrotask(draw);
       return {dom,ignoreMutation:()=>true,stopEvent:()=>true,update(next){
         /// 更改自定义目录设置后保留同一节点视图并立即刷新。
         if (next.type!==node.type) return false;
+        syncBreakFlags(next);
         settings=wordDirectorySettings(next.attrs.settings);
         draw();
         return true;
@@ -759,6 +790,7 @@ const TableOfContents = Node.create({
         /// 释放该目录节点订阅的内容和分页事件。
         editor.off('update',draw);
         editor.off('transaction',draw);
+        window.removeEventListener('word-pagination-updated', draw);
       }};
     };
   },
@@ -1272,6 +1304,11 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
       remaining=height-headers.reduce((sum,row)=>sum+row.size,0);
     };
     for (const [index,{node,start,isBreak,isFloatedBlock,floatHeight,inside,topMargin,bottomMargin,bodyAndBottom,blockSize,table,fnHeight,slices}] of blocks.entries()) {
+      const prevBlk = index > 0 ? blocks[index - 1] : null;
+      const forceBreakBefore = Boolean(node.attrs.pageBreakBefore || (prevBlk && !prevBlk.isBreak && prevBlk.node.attrs?.pageBreakAfter));
+      if (table && forceBreakBefore && remaining < height - 1) {
+        addGap(start);
+      }
       if (table && blockSize > remaining+1) {
         const {groups:rows,headers,firstBodyGroup}=table;
         if (rows.some(row => !row.splittable && row.size > height + 4)) { continuous=true; break; }
@@ -1348,7 +1385,7 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
       const atPageTop = remaining >= height - 1;
       if (slices && slices.length >= 2) {
         const firstSliceNeeded = (atPageTop ? 0 : topMargin) + slices[0].size;
-        if ((node.attrs.pageBreakBefore && !atPageTop) || (!atPageTop && remaining + 1 < firstSliceNeeded)) {
+        if ((forceBreakBefore && !atPageTop) || (!atPageTop && remaining + 1 < firstSliceNeeded)) {
           addGap(start);
         }
         const sumSlices = slices.reduce((s, l) => s + l.size, 0);
@@ -1372,7 +1409,7 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
       if ((node.attrs.keepNext || isFloatedBlock) && blocks[index + 1] && !blocks[index + 1].isBreak) {
         groupSize = isFloatedBlock ? fitSelf : effectiveSelf;
         for (let next=index; (blocks[next]?.node.attrs.keepNext || blocks[next]?.isFloatedBlock) && blocks[next+1] && !blocks[next+1].isBreak; next++) {
-          if (blocks[next+1].node.attrs.pageBreakBefore) break;
+          if (blocks[next+1].node.attrs.pageBreakBefore || blocks[next]?.node.attrs?.pageBreakAfter) break;
           if (blocks[next+1].table?.groups?.length) {
             const tbl = blocks[next+1].table;
             const firstNeeded = tbl.headers?.length ? Math.min(tbl.groups.length, tbl.firstBodyGroup + 1) : 1;
@@ -1387,7 +1424,7 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
       }
       if (groupSize>height) groupSize=fitSelf;
       const fnExtra = fnHeight > 0 ? ((pageHasFootnotes ? 0 : 18) + fnHeight) : 0;
-      if (isBreak || (node.attrs.pageBreakBefore && !atPageTop) || (!atPageTop && remaining + 1 < groupSize + fnExtra)) {
+      if (isBreak || (forceBreakBefore && !atPageTop) || (!atPageTop && remaining + 1 < groupSize + fnExtra)) {
         addGap(start,isBreak ? start+node.nodeSize : null);
       }
       if (metrics.flipMargins && pages%2===0 && !isBreak) flipped.push([start,start+node.nodeSize]);
@@ -1680,8 +1717,34 @@ export function createEditor(element, content, callbacks) {
           return false;
         },
       },
-      /** @brief 按高级编辑设置控制文档内拖放文字。 */
-      handleDrop(_view,event,_slice,moved) {
+      /** @brief 支持从系统剪贴板直接粘贴截图/位图/SVG 图片文件到文档正文。 */
+      handlePaste(view, event) {
+        if (!callbacks.editable?.()) return false;
+        const dt = event.clipboardData;
+        if (!dt) return false;
+        const hasText = Boolean(dt.getData('text/plain')?.trim());
+        const imgFiles = [...(dt.items || [])]
+          .filter(it => it.kind === 'file' && /^image\//i.test(it.type))
+          .map(it => it.getAsFile())
+          .filter(Boolean);
+        if (!imgFiles.length || (hasText && dt.getData('text/html')?.trim())) return false;
+        event.preventDefault();
+        callbacks.insertImageFiles?.(imgFiles, view);
+        return true;
+      },
+      /** @brief 按高级编辑设置控制文档内拖放文字，并支持直接拖入外部图片文件插入正文。 */
+      handleDrop(view,event,_slice,moved) {
+        if (!moved && callbacks.editable?.()) {
+          const files = [...(event.dataTransfer?.files || [])].filter(f =>
+            /^image\//i.test(f.type) || /\.(?:png|jpe?g|gif|bmp|webp|svg)$/i.test(f.name || '')
+          );
+          if (files.length) {
+            event.preventDefault();
+            const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
+            callbacks.insertImageFiles?.(files, view, hit?.pos ?? null);
+            return true;
+          }
+        }
         /// 保留外部文件打开逻辑，只拦截编辑器内部移动。
         if (!moved||callbacks.allowTextDrag?.()!==false) return false;
         event.preventDefault();

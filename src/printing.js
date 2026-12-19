@@ -13,6 +13,7 @@ import { wordManagedStyleRules } from './word-style-management.js';
 import { wordReviewNotes,wordReviewStoryLayout } from './word-reference-comparison.js';
 import { wordDirectorySettings } from './word-toc.js';
 import { normalizeNoteSettings } from './word-notes.js';
+import { extractStoryRichConfig } from './header-footer-story.js';
 import { wordReviewAppearance, wordReviewRules } from './word-review-options.js';
 
 const quoteCss = value => `"${String(value).replace(/["\\]/g, character => `\\${character}`).replace(/\r?\n/g, '\\a ').replace(/[\u0000-\u0008\u000b-\u001f]/g, '')}"`;
@@ -33,14 +34,24 @@ function lineLabelGutter(layout) {
 function pageRules(name, source) {
   const layout = normalizeLayout(source);
   const [width,height] = dimensions(layout);
-  const margin = (position,value,pageNumber = false) => {
+  const counterStyle = ({ upperRoman: 'upper-roman', lowerRoman: 'lower-roman', upperLetter: 'upper-alpha', lowerLetter: 'lower-alpha' })[layout.pageNumberFormat] || 'decimal';
+  const pageCounter = counterStyle === 'decimal' ? 'counter(page)' : `counter(page, ${counterStyle})`;
+  const margin = (position, value, pageNumberExpr = '') => {
     const distance=position.startsWith('top-') ? `vertical-align:top;padding-top:${layout.headerDistance??15}mm` : `vertical-align:bottom;padding-bottom:${layout.footerDistance??17.5}mm`;
-    return `@${position} { content:${pageNumber?'counter(page)':value?quoteCss(value):'none'}; ${distance}; white-space:pre-wrap; font:9pt DengXian, 'Microsoft YaHei', sans-serif; color:#444; }`;
+    return `@${position} { content:${pageNumberExpr||(value?quoteCss(value):'none')}; ${distance}; white-space:pre-wrap; font:9pt DengXian, 'Microsoft YaHei', sans-serif; color:#444; }`;
   };
   const stories = variant => ['header','footer'].map(kind => {
     const edge = kind==='header'?'top':'bottom';
     const story = variant==='default' ? {text:layout[kind],pageNumber:layout.pageNumber===kind} : layout[`${kind}Variants`]?.[variant] || {};
-    return margin(`${edge}-left`,story.text) + margin(`${edge}-center`,'',story.pageNumber);
+    const rich = extractStoryRichConfig(layout, kind, variant);
+    const numExpr = story.pageNumber
+      ? (rich.pageNumberStyle === 'page_x_of_y'
+          ? `"第 " ${pageCounter} " 页 共 " counter(pages) " 页"`
+          : rich.pageNumberStyle === 'page_x'
+            ? `"第 " ${pageCounter} " 页"`
+            : pageCounter)
+      : '';
+    return margin(`${edge}-left`,story.text) + margin(`${edge}-center`,'',numExpr);
   }).join(' ');
   const selector = name?` ${name}`:'';
   const labelGutter=lineLabelGutter(layout);
@@ -137,15 +148,19 @@ function printLineNumbers(editor, output, layout) {
 function applyPrintColumns(element,format,balance=false) {
   if (format.count<2) return;
   const runs=[[]];
+  let breakAfterPrev = false;
   for (const node of element.childNodes) {
     if (node.dataset?.pageBreak==='page') {
       runs.push([]);
+      breakAfterPrev = false;
       continue;
     }
-    if (node.dataset?.pageBreakBefore==='true') {
+    if (node.dataset?.pageBreakBefore==='true' || breakAfterPrev) {
       if (runs.at(-1).some(child=>child.nodeType===1)) runs.push([]);
-      node.style.removeProperty('break-before');
+      node.style?.removeProperty?.('break-before');
     }
+    breakAfterPrev = node.dataset?.pageBreakAfter === 'true';
+    if (breakAfterPrev) node.style?.removeProperty?.('break-after');
     runs.at(-1).push(node);
   }
   const apply=(target,fill)=>{
@@ -239,6 +254,9 @@ function printSections(editor,output,lastLayout,language) {
     const section=output.createElement('section');
     section.className='print-section';
     section.style.setProperty('page',pageName);
+    if (layout.pageNumberStart != null && Number.isFinite(Number(layout.pageNumberStart))) {
+      section.style.setProperty('counter-reset', `page ${Math.max(1, Number(layout.pageNumberStart))}`);
+    }
     const columnFormat=columnDefinition(normalizeLayout(layout));
     const columns=columnFormat.count;
     if (columns===1 && ['center','bottom','justify'].includes(layout.verticalAlign)) {
@@ -384,6 +402,10 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     [data-paragraph-style="caption"] { font-size:9pt; color:#595959; }
     [data-paragraph-style="quote"], blockquote { margin:8pt 20pt; font-style:italic; color:#404040; }
     [data-paragraph-style="dropcap"]::first-letter { float:left; font-size:3em; margin-right:.1em; line-height:.84; }
+    [data-word-drop-cap="drop"] { float:left; line-height:.86; margin:0 var(--word-drop-cap-hspace,5pt) 0 0 !important; padding:0 !important; text-indent:0 !important; }
+    [data-word-drop-cap="margin"] { float:left; line-height:.86; margin:0 var(--word-drop-cap-hspace,5pt) 0 -0.9em !important; padding:0 !important; text-indent:0 !important; }
+    [data-word-distributed="true"] { text-align:justify !important; text-align-last:justify !important; }
+    [data-word-character-border] { border:.5pt solid currentColor; box-decoration-break:clone; }
     table { border-collapse:collapse; table-layout:fixed; width:100%; margin:4pt 0 8pt; }
     th,td { border:1px solid #a0a0a0; padding:3pt 5pt; vertical-align:top; } th { background:#eef2f5; } tr { break-inside:avoid; }
     .document :is(td,th):not([data-word-cell-margins]) { padding:var(--word-table-padding-top,3pt) var(--word-table-padding-right,5pt) var(--word-table-padding-bottom,3pt) var(--word-table-padding-left,5pt); }

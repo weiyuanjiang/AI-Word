@@ -373,6 +373,9 @@ impl AppState {
 
         let http_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
+            .tcp_nodelay(true)
+            .tcp_keepalive(std::time::Duration::from_secs(45))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 

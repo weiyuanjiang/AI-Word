@@ -189,7 +189,7 @@ export function bindAiStreamEvents(desktop) {
 /**
  * @brief 通过 Electron 主进程发起多协议流式请求（支持原生 Tool Calling），返回完整文本与工具调用列表。
  */
-export function runApiTurn(desktop, endpoint, messages, { tools = null, toolChoice = 'auto', signal, onDelta, onReasoning, onToolProgress } = {}) {
+export function runApiTurn(desktop, endpoint, messages, { tools = null, toolChoice = 'auto', fastMode = false, signal, onDelta, onReasoning, onToolProgress } = {}) {
   return new Promise((resolve, reject) => {
     const requestId = crypto.randomUUID();
     let full = '';
@@ -258,6 +258,7 @@ export function runApiTurn(desktop, endpoint, messages, { tools = null, toolChoi
       apiKey: endpoint.apiKey,
       model: endpoint.model,
       temperature: endpoint.temperature,
+      fastMode: Boolean(fastMode),
       messages,
       ...(Array.isArray(tools) && tools.length ? { tools, toolChoice } : {}),
     }).catch(err => {
@@ -282,7 +283,7 @@ export async function runApiStream(desktop, endpoint, messages, opts = {}) {
 /**
  * @brief 构造「编辑模式」的专业 Word 文档生成与改写系统提示词。
  */
-export function buildAgentMessages({ prompt, blocks, selection, customSystemPrompt, history = [] }) {
+export function buildAgentMessages({ prompt, blocks, selection, surroundingContext = '', customSystemPrompt, history = [] }) {
   const hasDocContent = Boolean(blocks?.some(b => b.text?.trim()));
   const baseSystem = [
     '你是 AI-Word 专业 Word 文档写作与排版专家。你生成和修改的是【正式的 Microsoft Word 文档】，绝不是 Markdown 笔记。',
@@ -321,16 +322,41 @@ export function buildAgentMessages({ prompt, blocks, selection, customSystemProm
   ].filter(Boolean).join('\n');
 
   const docContext = selection
-    ? `【选中文本】\n${selection.text}`
-    : hasDocContent
-      ? `【当前文档结构（按 index 编号）】\n${blocks.map(b => `[${b.index}][${b.type === 'heading' ? `H${b.level || 1}` : 'P'}] ${b.text}`).join('\n')}`
-      : '【当前为空白文档】';
+    ? `${surroundingContext ? `【选区前后邻近段落（仅供上下文语境参考，请只改写下方选中文本）】\n${surroundingContext}\n\n` : ''}【选中文本】\n${selection.text}`
+    : surroundingContext
+      ? `【当前光标位置前后邻近段落（仅供承接上下文参考，请仅输出需在当前光标处新插入的 blocks）】\n${surroundingContext}`
+      : hasDocContent
+        ? `【当前文档结构（按 index 编号）】\n${blocks.map(b => `[${b.index}][${b.type === 'heading' ? `H${b.level || 1}` : 'P'}] ${b.text}`).join('\n')}`
+        : '【当前为空白文档】';
 
   const recent = history.slice(-4).map(m => ({ role: m.role, content: m.text }));
   return [
     { role: 'system', content: baseSystem },
     ...recent,
     { role: 'user', content: `${docContext}\n\n【用户指令（请严格落实每一项要求）】\n${prompt}` },
+  ];
+}
+
+/**
+ * @brief 构造「Alt+K 行内选区极速改写」轻量直出提示词（省去冗长 JSON 包裹，直接输出替换后的纯文本，大幅降低首字与完成耗时）。
+ */
+export function buildFastInlineRewriteMessages({ prompt, selectedText, surroundingContext = '', customSystemPrompt = '' }) {
+  const system = [
+    '你是 AI-Word 行内文字润色与改写助手。',
+    '请直接输出用于替换【选中文本】的最终纯文本结果：不要输出任何解释前言、引号包裹、JSON 或 Markdown 标记（严禁出现 **、```、# 等符号）。',
+    customSystemPrompt ? `用户写作偏好：${customSystemPrompt}` : '',
+  ].filter(Boolean).join('\n');
+
+  const userParts = [];
+  if (surroundingContext) {
+    userParts.push(`【上下文参考（请勿输出上下文，仅改写下方选中文本）】\n${surroundingContext}`);
+  }
+  userParts.push(`【选中文本】\n${selectedText}`);
+  userParts.push(`【修改要求】\n${prompt}`);
+
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: userParts.join('\n\n') },
   ];
 }
 
@@ -358,25 +384,27 @@ export function buildAskMessages({ prompt, fullText, selection, customSystemProm
 }
 
 /**
- * @brief 将文本中偶发夹杂的行内 Markdown（**加粗**、*斜体*、`行内代码`）转为真正的 Word 行内 runs，杜绝源码符号出现在 Word 中。
+ * @brief 将文本中偶发夹杂的行内 Markdown（[链接](url)、**加粗**、*斜体*、`行内代码`）转为真正的 Word 行内 runs，杜绝源码符号出现在 Word 中。
  */
 export function parseInlineRuns(rawText) {
   const text = String(rawText ?? '');
   if (!text) return [];
   const runs = [];
-  const pattern = /(\*\*([^*]+)\*\*|`([^`]+)`|\*([^*\n]+)\*)/g;
+  const pattern = /(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|\*([^*\n]+)\*)/g;
   let lastIndex = 0;
   let match;
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > lastIndex) {
       runs.push({ text: text.slice(lastIndex, match.index) });
     }
-    if (match[2] != null) {
-      runs.push({ text: match[2], bold: true });
-    } else if (match[3] != null) {
-      runs.push({ text: match[3], fontFamily: 'Consolas', color: '#1f2937', highlight: '#f3f4f6' });
+    if (match[2] != null && match[3] != null) {
+      runs.push({ text: match[2], href: match[3], underline: true });
     } else if (match[4] != null) {
-      runs.push({ text: match[4], italic: true });
+      runs.push({ text: match[4], bold: true });
+    } else if (match[5] != null) {
+      runs.push({ text: match[5], fontFamily: 'Consolas', color: '#1f2937', highlight: '#f3f4f6' });
+    } else if (match[6] != null) {
+      runs.push({ text: match[6], italic: true });
     }
     lastIndex = pattern.lastIndex;
   }

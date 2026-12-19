@@ -28,6 +28,7 @@ import { fontSizePoints, ribbonFontSizes } from './font-picker.js';
 import { wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import { chartActions, chartFormatPane } from './chart-tools.js';
 import { wordModelActions, wordModelFormatPane } from './word-model-tools.js';
+import { resolveWordRangeAt } from './word-interaction.js';
 import { selectedTextEffect } from './text-effect-gallery.js';
 import { wordTextEffect } from './word-text-effects.js';
 import { normalizeNoteSettings, noteFormats, notePositions, wordNoteLabel } from './word-notes.js';
@@ -43,6 +44,7 @@ import { mailWorksheets } from './ole-sheet-preview.js';
 import { bibliographyStyle, citationTag, formattedBibliography, formattedCitation, normalizeBibliographySource } from './word-bibliography.js';
 import { showWordBibliographyManager, showWordBibliographySource } from './word-bibliography-dialogs.js';
 import { showWordReviewOptions } from './word-review-options.js';
+import { buildRichHeaderFooterPatch } from './header-footer-story.js';
 
 const numberInput = (min,max,step=1) => ({ type:'number',min,max,step });
 const headingMarkup = (label, content) => `<div class="pane-heading">${label}${close('closePane')}</div>${content}`;
@@ -147,7 +149,26 @@ function inspection(editor, mode, preferences = {}) {
   return problems;
 }
 
-const shortcutRows = [ ['新建文档','Ctrl+N'],['打开','Ctrl+O'],['保存','Ctrl+S'],['另存为','F12'],['打印','Ctrl+P'],['查找','Ctrl+F'],['替换','Ctrl+H'],['加粗','Ctrl+B'],['撤消','Ctrl+Z'],['插入分页符','Ctrl+Enter'],['搜索命令','Alt+Q'],['折叠功能区','Ctrl+F1'] ];
+const shortcutRows = [
+  ['新建 / 打开 / 保存 / 另存为', 'Ctrl+N / Ctrl+O / Ctrl+S / F12'],
+  ['打印预览 / 关闭文档 / 拆分窗口', 'Ctrl+P / Ctrl+W / Ctrl+Alt+S'],
+  ['撤消 / 重做（重复上一步）', 'Ctrl+Z / Ctrl+Y 或 F4'],
+  ['查找 / 替换 / 定位 / 返回编辑处', 'Ctrl+F / Ctrl+H / Ctrl+G(F5) / Shift+F5'],
+  ['加粗 / 倾斜 / 下划线 / 双下划线', 'Ctrl+B / Ctrl+I / Ctrl+U / Ctrl+Shift+D'],
+  ['下标 / 上标 / 字体设置', 'Ctrl+= / Ctrl+Shift++ / Ctrl+D'],
+  ['字号 ±1 磅 / 字号按梯级缩放', 'Ctrl+]、[ / Ctrl+Shift+>、<'],
+  ['切换大小写 / 清除字符格式', 'Shift+F3 / Ctrl+Space'],
+  ['复制格式 / 粘贴格式（纯文本粘贴）', 'Ctrl+Shift+C / Ctrl+Shift+V'],
+  ['左 / 居中 / 右 / 两端 / 分散对齐', 'Ctrl+L / E / R / J / Ctrl+Shift+J'],
+  ['单倍 / 1.5 倍 / 2 倍行距 / 段前距', 'Ctrl+1 / Ctrl+5 / Ctrl+2 / Ctrl+0'],
+  ['左缩进增减 / 悬挂缩进 / 清段落格式', 'Ctrl+M(Shift+M) / Ctrl+T / Ctrl+Q'],
+  ['标题 1~3 / 正文 / 项目符号', 'Ctrl+Alt+1~3 / Ctrl+Shift+N / Ctrl+Shift+L'],
+  ['上下移动段落 / 升降大纲层级', 'Alt+Shift+↑↓ / Alt+Shift+←→'],
+  ['扩展选定模式（词→句→段→全文）', 'F8 / Shift+F8（Esc 退出）'],
+  ['分页符 / 分栏符 / 公式 / 批注', 'Ctrl+Enter / Ctrl+Shift+Enter / Alt+= / Ctrl+Alt+M'],
+  ['插入脚注 / 尾注 / 字数统计 / 同义词', 'Ctrl+Alt+F / Ctrl+Alt+D / Ctrl+Shift+G / Shift+F7'],
+  ['显示段落标记 / 折叠功能区 / 搜索命令', 'Ctrl+Shift+8 / Ctrl+F1 / Alt+Q'],
+];
 const shortcutTable = () => `<table class="dialog-count">${shortcutRows.map(([label,key])=>`<tr><td>${label}</td><td>${key}</td></tr>`).join('')}</table>`;
 
 export function renderSidePane(app, root) {
@@ -235,8 +256,31 @@ export function createActions(app) {
     ed().state.doc.descendants((node,pos)=>{ if(node.type.name==='bookmark' && node.attrs.edge!=='end') items.push({ name:node.attrs.name,pos }); });
     return items;
   };
-  let formatCopy;
+  let formatCopy = null;
+  let lastFormatPainterClickAt = 0;
   let clipboardMode=false;
+
+  function setPainterCursorState(active) {
+    document.body.classList.toggle('format-painter-active', Boolean(active));
+  }
+
+  function applyStoredFormatToSelection() {
+    if (!app.isEditable() || !formatCopy || !ed()) return false;
+    const editor = ed();
+    const { doc, selection } = editor.state;
+    // 单击落点未拖选范围时，按 Word 标准自动将字符格式刷到光标所在词上
+    if (selection.empty) {
+      const word = resolveWordRangeAt(doc, selection.from, state.prefs?.language || 'zh-CN');
+      if (word.to > word.from) {
+        editor.commands.setTextSelection({ from: word.from, to: word.to });
+      }
+    }
+    const chain = editor.chain().focus().unsetAllMarks();
+    for (const mark of formatCopy.marks) chain.setMark(mark.type, mark.attrs);
+    chain.run();
+    applyParagraph(formatCopy.attrs);
+    return true;
+  }
 
   /**
    * @brief 对当前段落应用项目符号或编号样式。
@@ -1141,6 +1185,10 @@ export function createActions(app) {
   }
 
   async function addPicture() {
+    if (state.headerStory && app.insertStoryPicture) {
+      await app.insertStoryPicture();
+      return;
+    }
     if (!app.isEditable()) return;
     const file=await desktop.image();
     if (!file) return;
@@ -1723,21 +1771,144 @@ export function createActions(app) {
     paragraphBorder:value=>applyParagraphBorder(value),paragraphBorderDialog,
     listDepth: value => change(value==='sink'?'sinkListItem':'liftListItem','listItem'),
     setFont,setFontSize,
-    /// 功能区按钮使用同一组字号梯级。
+    /// 功能区按钮使用同一组字号梯级；Ctrl+] / Ctrl+[ 使用精确 1 磅步进。
     growFont: () => stepFontSize(1),
     shrinkFont: () => stepFontSize(-1),
-    clearFormat: () => { if (app.isEditable()) ed().chain().focus().unsetAllMarks().clearNodes().run(); },
-    formatPainter: () => {
+    stepFontByPoint: delta => {
       if (!app.isEditable()) return;
-      if (!formatCopy) {
-        formatCopy={ marks:ed().state.selection.$from.marks().filter(mark=>!['commentAnchor','revision','link','aiChange'].includes(mark.type.name)),attrs:selectionAttrs(ed()) };
-        notify('已复制格式。选中目标文字后再次点击格式刷。');
-      } else {
-        const chain=ed().chain().focus().unsetAllMarks();
-        for (const mark of formatCopy.marks) chain.setMark(mark.type,mark.attrs);
-        chain.run(); applyParagraph(formatCopy.attrs); formatCopy=null;
-      }
+      const size = parseFloat(wordSelectionFont(ed()).fontSize) || 11;
+      setFontSize(clamp(Math.round((size + Number(delta || 0)) * 2) / 2, 1, 1638));
     },
+    toggleSpecialUnderline: style => {
+      if (!app.isEditable()) return;
+      const activeStyle = ed().isActive('underline') ? ed().getAttributes('underline').style : null;
+      if (activeStyle === style) change('unsetMark', 'underline');
+      else change('setMark', 'underline', { style, color: wordUnderlineColor(ed().getAttributes('underline').color) });
+    },
+    toggleTextFlag: flag => {
+      if (!app.isEditable() || !['caps', 'smallCaps'].includes(flag)) return;
+      const cur = Boolean(ed().getAttributes('textStyle')[flag]);
+      const patch = { [flag]: cur ? null : true };
+      if (!cur && flag === 'caps') patch.smallCaps = null;
+      if (!cur && flag === 'smallCaps') patch.caps = null;
+      change('setMark', 'textStyle', patch);
+    },
+    cycleLetterCase: () => {
+      if (!app.isEditable() || !ed()) return;
+      const editor = ed();
+      let { from, to, empty } = editor.state.selection;
+      if (empty) {
+        const word = resolveWordRangeAt(editor.state.doc, from, state.prefs?.language || 'zh-CN');
+        if (word.to <= word.from) return;
+        from = word.from;
+        to = word.to;
+        editor.commands.setTextSelection({ from, to });
+      }
+      const text = editor.state.doc.textBetween(from, to, '\n');
+      if (!text) return;
+      const upper = text.toLocaleUpperCase();
+      const lower = text.toLocaleLowerCase();
+      const title = lower.replace(/\b\p{L}/gu, c => c.toUpperCase());
+      const next = text === lower ? title : text === upper ? lower : upper;
+      editor.chain().focus().insertContentAt({ from, to }, next).setTextSelection({ from, to: from + next.length }).run();
+    },
+    clearFormat: () => { if (app.isEditable()) ed().chain().focus().unsetAllMarks().clearNodes().run(); },
+    clearCharacterFormat: () => { if (app.isEditable()) ed().chain().focus().unsetAllMarks().run(); },
+    clearParagraphFormat: () => {
+      if (!app.isEditable()) return;
+      applyParagraph({
+        textAlign: 'left',
+        wordDistributed: false,
+        indentLeft: null,
+        indentRight: null,
+        firstLine: null,
+        spaceBefore: null,
+        spaceAfter: null,
+        spaceBeforeLines: null,
+        spaceAfterLines: null,
+        lineHeight: null,
+        lineSpacingPoints: null,
+        lineSpacingRule: null,
+        shade: null,
+        paragraphBorders: null,
+        keepNext: null,
+        keepLines: null,
+        pageBreakBefore: null,
+      });
+    },
+    hangingIndent: direction => {
+      if (!app.isEditable()) return;
+      const step = 2 * (parseFloat(wordSelectionFont(ed()).fontSize) || 11);
+      const attrs = selectionAttrs(ed());
+      const curLeft = Number(attrs.indentLeft) || 0;
+      const curFirst = Number(attrs.firstLine) || 0;
+      const curHang = curFirst < 0 ? Math.abs(curFirst) : 0;
+      const nextHang = clamp(curHang + Math.sign(Number(direction)) * step, 0, 300);
+      const baseLeft = Math.max(0, curLeft - curHang);
+      applyParagraph({
+        indentLeft: nextHang > 0 ? baseLeft + nextHang : (baseLeft || null),
+        firstLine: nextHang > 0 ? -nextHang : null,
+      });
+    },
+    formatPainter: () => {
+      if (!app.isEditable() || !ed()) return;
+      const now = performance.now();
+      const isDoubleClick = now - lastFormatPainterClickAt < 380;
+      lastFormatPainterClickAt = now;
+
+      if (formatCopy && !formatCopy.keyboardOnly) {
+        if (isDoubleClick && !formatCopy.locked) {
+          formatCopy.locked = true;
+          setPainterCursorState(true);
+          notify('已锁定格式刷，可连续刷选多处文字（按 Esc 退出）。');
+          return;
+        }
+        formatCopy = null;
+        setPainterCursorState(false);
+        return;
+      }
+
+      formatCopy = {
+        marks: ed().state.selection.$from.marks().filter(mark => !['commentAnchor', 'revision', 'link', 'aiChange'].includes(mark.type.name)),
+        attrs: selectionAttrs(ed()),
+        locked: isDoubleClick,
+        keyboardOnly: false,
+      };
+      setPainterCursorState(true);
+      notify(isDoubleClick ? '已锁定格式刷，可连续刷选多处（按 Esc 退出）。' : '已复制格式，请在正文中单击或拖选目标文字即刻应用。');
+    },
+    copyFormat: () => {
+      if (!app.isEditable() || !ed()) return;
+      formatCopy = {
+        marks: ed().state.selection.$from.marks().filter(mark => !['commentAnchor', 'revision', 'link', 'aiChange'].includes(mark.type.name)),
+        attrs: selectionAttrs(ed()),
+        locked: true,
+        keyboardOnly: true,
+      };
+      notify('已复制所选格式 (Ctrl+Shift+V 应用格式)。');
+    },
+    pasteFormatOrPlain: () => {
+      if (!app.isEditable()) return;
+      if (formatCopy) {
+        applyStoredFormatToSelection();
+        return;
+      }
+      void app.dispatch('pasteText');
+    },
+    applyFormatPainterOnMouseUp: () => {
+      if (!formatCopy || formatCopy.keyboardOnly) return false;
+      const ok = applyStoredFormatToSelection();
+      if (ok && !formatCopy.locked) {
+        formatCopy = null;
+        setPainterCursorState(false);
+      }
+      return ok;
+    },
+    cancelFormatPainter: () => {
+      formatCopy = null;
+      setPainterCursorState(false);
+    },
+    isFormatPainterActive: () => Boolean(formatCopy && !formatCopy.keyboardOnly),
     clipboardPane: () => { clipboardMode=!clipboardMode; app.openPane(clipboardMode?'clipboard':''); },
     fontDialog, paragraphDialog, pageSetup, lineNumberMode,
     columnsDialog:async()=>{
@@ -1806,10 +1977,163 @@ export function createActions(app) {
     picture:addPicture, openObject:addPicture, screenImage:()=>{notify('可先用系统截图工具截图，再在文档中粘贴图片。');},
     shape: index=>insert({type:'image',attrs:shape(Number(index))}),
     imageAlt: async () => { const value=await prompt('替换文字','描述',activeImage().alt||''); if(value!=null)change('updateAttributes','image',{alt:value}); },
-    link: () => setLink(), crossReference: () => setLink('cross'), bookmark: makeBookmark,
-    header:()=>editStory('header'), footer:()=>editStory('footer'), setStory:key=>app.setLayout({[key]:''}), pageNumber:key=>app.setLayout({pageNumber:key==='none'?'':key}),
+    link: () => setLink(),
+    unsetLink: () => change('unsetMark', 'link'),
+    openContextLink: url => {
+      if (!url) return;
+      if (String(url).startsWith('#')) document.getElementById(String(url).slice(1))?.scrollIntoView({ block: 'center' });
+      else desktop.openLink(url).catch(() => {});
+    },
+    crossReference: () => setLink('cross'), bookmark: makeBookmark,
+    header:()=>editStory('header'), footer:()=>editStory('footer'),
+    setStory:key=>app.setLayout(buildRichHeaderFooterPatch(app.currentLayout(), {
+      kind: key, variant: 'default', text: '', rightText: '', divider: false, pageNumber: false, includeChapter: false, clearLogo: true,
+    })),
+    pageNumber:key=>app.setLayout({pageNumber:key==='none'?'':key}),
+    pageNumberFormatDialog: async () => {
+      const cur = app.currentLayout();
+      const hasStart = cur.pageNumberStart != null && Number.isFinite(Number(cur.pageNumberStart));
+      const res = await dialog('页码格式',
+        field('编号格式(F)', 'fmt', cur.pageNumberFormat || 'decimal', {
+          options: [
+            ['decimal', '1, 2, 3, ...'],
+            ['upperRoman', 'I, II, III, ...'],
+            ['lowerRoman', 'i, ii, iii, ...'],
+            ['upperLetter', 'A, B, C, ...'],
+            ['lowerLetter', 'a, b, c, ...'],
+          ],
+        }) +
+        field('页码编号', 'mode', hasStart ? 'start' : 'continue', {
+          options: [
+            ['continue', '续前节(C)'],
+            ['start', '起始页码(A)'],
+          ],
+        }) +
+        field('起始页码值', 'startVal', hasStart ? cur.pageNumberStart : 1, numberInput(0, 9999, 1)),
+        { className: 'office-native-dialog' }
+      );
+      if (!res) return;
+      app.setLayout({
+        pageNumberFormat: res.fmt || 'decimal',
+        pageNumberStart: res.mode === 'start' ? Math.max(0, Math.trunc(Number(res.startVal) || 1)) : null,
+      });
+    },
     artWord: async value => { const text=await prompt('编辑艺术字文字','文字',''); if(text)insertText(text,[{type:'textStyle',attrs:{fontSize:'28pt',color:value}},{type:'bold'}]); },
-    insertTitle:()=>insertText(state.document.title), dropCap:()=>applyParagraph({paragraphStyle:'dropcap'}),
+    insertTitle:()=>insertText(state.document.title),
+    dropCap: async () => {
+      if (!app.isEditable()) return;
+      const editor = ed();
+      const { doc, selection, schema } = editor.state;
+      const $from = selection.$from;
+      let blockIdx = $from.depth >= 1 ? $from.index(0) : 0;
+      const topBlocks = [];
+      doc.forEach((n, off) => topBlocks.push({ node: n, pos: off }));
+      if (!topBlocks[blockIdx]) return;
+
+      // 识别当前段落是否已是 OOXML 单字首字下沉框，或其紧随的正文段落
+      let frameEntry = null;
+      let bodyEntry = null;
+      if (topBlocks[blockIdx].node.attrs?.wordDropCap && [...topBlocks[blockIdx].node.textContent.trim()].length <= 2 && topBlocks[blockIdx + 1]?.node.type.name === 'paragraph') {
+        frameEntry = topBlocks[blockIdx];
+        bodyEntry = topBlocks[blockIdx + 1];
+      } else if (blockIdx > 0 && topBlocks[blockIdx - 1].node.attrs?.wordDropCap && [...topBlocks[blockIdx - 1].node.textContent.trim()].length <= 2) {
+        frameEntry = topBlocks[blockIdx - 1];
+        bodyEntry = topBlocks[blockIdx];
+      } else {
+        bodyEntry = topBlocks[blockIdx];
+      }
+      const cur = frameEntry?.node.attrs?.wordDropCap || bodyEntry?.node.attrs?.wordDropCap || null;
+      const res = await dialog('首字下沉',
+        field('位置', 'mode', cur?.mode || 'drop', {
+          options: [
+            ['none', '无(N)'],
+            ['drop', '下沉(D)'],
+            ['margin', '悬挂(M)'],
+          ],
+        }) +
+        field('下沉行数(L)', 'lines', cur?.lines || 3, numberInput(1, 10, 1)) +
+        field('距正文(X) (磅)', 'hSpace', cur?.hSpace ?? 4, numberInput(0, 72, 0.5)),
+        { className: 'office-native-dialog' }
+      );
+      if (!res || !app.isEditable() || ed() !== editor) return;
+
+      if (res.mode === 'none') {
+        if (frameEntry && bodyEntry && frameEntry !== bodyEntry) {
+          const dropChar = frameEntry.node.textContent;
+          const firstInlineMarks = bodyEntry.node.firstChild?.isText ? bodyEntry.node.firstChild.marks : [];
+          const mergedChildren = [];
+          if (dropChar) mergedChildren.push(schema.text(dropChar, firstInlineMarks));
+          bodyEntry.node.forEach(ch => mergedChildren.push(ch));
+          const mergedPara = schema.nodes.paragraph.create({ ...bodyEntry.node.attrs, wordDropCap: null, paragraphStyle: null }, mergedChildren);
+          const tr = editor.state.tr.replaceWith(frameEntry.pos, bodyEntry.pos + bodyEntry.node.nodeSize, mergedPara);
+          editor.view.dispatch(tr);
+        } else {
+          applyParagraph({ wordDropCap: null, paragraphStyle: null });
+        }
+        return;
+      }
+
+      const dcSpec = {
+        mode: res.mode === 'margin' ? 'margin' : 'drop',
+        lines: clamp(Math.round(Number(res.lines) || 3), 1, 10),
+        hSpace: clamp(Number(res.hSpace) || 0, 0, 72),
+      };
+      const baseSample = bodyEntry.node.firstChild?.isText ? bodyEntry.node.firstChild : frameEntry?.node.firstChild;
+      const sampleTs = baseSample?.marks?.find(m => m.type.name === 'textStyle')?.attrs || {};
+      const bodyPt = frameEntry && bodyEntry.node.firstChild?.isText
+        ? (parseFloat(bodyEntry.node.firstChild.marks.find(m => m.type.name === 'textStyle')?.attrs?.fontSize) || 12)
+        : (parseFloat(sampleTs.fontSize) || 12);
+      const dropPt = Math.round(bodyPt * dcSpec.lines * 1.05 * 2) / 2;
+
+      if (frameEntry && bodyEntry && frameEntry !== bodyEntry) {
+        const chText = frameEntry.node.textContent || 'A';
+        const oldMarks = frameEntry.node.firstChild?.marks || [];
+        const nextTs = schema.marks.textStyle.create({ ...(oldMarks.find(m => m.type.name === 'textStyle')?.attrs || {}), fontSize: `${dropPt}pt` });
+        const nextMarks = nextTs.addToSet(oldMarks);
+        const updatedFrame = schema.nodes.paragraph.create(
+          { ...frameEntry.node.attrs, wordDropCap: dcSpec, spaceBefore: 0, spaceAfter: 0, firstLine: null },
+          [schema.text(chText, nextMarks)],
+        );
+        editor.view.dispatch(editor.state.tr.replaceWith(frameEntry.pos, frameEntry.pos + frameEntry.node.nodeSize, updatedFrame));
+      } else if (bodyEntry?.node.isTextblock) {
+        const fullChars = [...bodyEntry.node.textContent.trimStart()];
+        if (!fullChars.length) return;
+        if (fullChars.length === 1) {
+          applyParagraph({ wordDropCap: dcSpec });
+          return;
+        }
+        let stripped = false;
+        let leadChar = '';
+        let leadMarks = [];
+        const restChildren = [];
+        bodyEntry.node.forEach(ch => {
+          if (!stripped && ch.isText && ch.text.trim()) {
+            const trimmedLead = ch.text.replace(/^\s+/, '');
+            const glyphs = [...trimmedLead];
+            leadChar = glyphs[0];
+            leadMarks = ch.marks;
+            stripped = true;
+            const remain = glyphs.slice(1).join('');
+            if (remain) restChildren.push(schema.text(remain, ch.marks));
+          } else if (stripped || !ch.isText || ch.text.trim()) {
+            restChildren.push(ch);
+          }
+        });
+        if (!leadChar) return;
+        const dropTs = schema.marks.textStyle.create({ ...(leadMarks.find(m => m.type.name === 'textStyle')?.attrs || {}), fontSize: `${dropPt}pt` });
+        const dropMarks = (schema.marks.bold ? schema.marks.bold.create().addToSet(dropTs.addToSet(leadMarks)) : dropTs.addToSet(leadMarks));
+        const frameNode = schema.nodes.paragraph.create(
+          { wordDropCap: dcSpec, spaceBefore: 0, spaceAfter: 0, firstLine: null },
+          [schema.text(leadChar, dropMarks)],
+        );
+        const restNode = bodyEntry.node.type.create(
+          { ...bodyEntry.node.attrs, wordDropCap: null, firstLine: null },
+          restChildren,
+        );
+        const tr = editor.state.tr.replaceWith(bodyEntry.pos, bodyEntry.pos + bodyEntry.node.nodeSize, [frameNode, restNode]);
+        editor.view.dispatch(tr);
+      }
+    },
     signature: async () => { const text=await prompt('签名设置','建议的签名人',''); if(text)insert([paragraph('____________________________'),paragraph(text,{paragraphStyle:'caption'})]); },
     insertText, moreSymbol:async()=>{ const value=await prompt('符号','字符','');if(value)insertText(value); },
     /** @brief 应用页边距预设和对应的对称页设置。 */

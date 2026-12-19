@@ -12,7 +12,7 @@ import {
   activeModelLabel,
   bindAiStreamEvents,
   buildAgentMessages,
-  buildAskMessages,
+  buildFastInlineRewriteMessages,
   createDefaultAiConfig,
   getActiveEndpoint,
   getConfiguredModelGroups,
@@ -25,6 +25,7 @@ import {
 import { createAiStageStore } from './ai-stage.js';
 import { WORD_SKILLS, getSkillById, resolvePromptSkill } from './ai-skills.js';
 import { runWordAgentTask } from './ai-agent.js';
+import { listTopLevelBlocks } from './ai-word-tools.js';
 
 const QUICK_ACTIONS = [
   { icon: 'FileBarChart', label: '商业报告', skillId: 'business-report', prompt: '请起草一份季度经营分析报告，设置页眉页码、自动目录、规范对比表格和营收趋势柱状图' },
@@ -32,6 +33,7 @@ const QUICK_ACTIONS = [
   { icon: 'Sparkles', label: '纯排版美化', skillId: 'format-only', prompt: '请不改动原文文字，仅对当前文档进行专业 Word 排版美化（页面边距、页码、标题样式、正文首行缩进与行距）' },
   { icon: 'WandSparkles', label: '润色全文', skillId: 'word-pro', prompt: '请先读取文档内容，对表达不够流畅专业的段落进行精准润色' },
   { icon: 'Table2', label: '插入表格', skillId: 'word-pro', prompt: '请根据当前主题插入一张素雅规范、列宽合理且垂直居中的 Word 结构化对比表格' },
+  { icon: 'Workflow', label: '流程图/框架图', skillId: 'diagram-pro', prompt: '请使用 Word 原生可编辑组件为当前文档绘制一张结构清晰的流程图或分层系统架构框架图，并附上规范图题' },
   { icon: 'ChartColumn', label: '插入图表', skillId: 'word-pro', prompt: '请根据当前文档内容插入一张直观的原生 Word 数据柱形图' },
 ];
 
@@ -50,6 +52,9 @@ function renderMarkdown(raw) {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+
+  const isTableSep = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+  const splitTableRow = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
 
   const lines = src.split('\n');
   const html = [];
@@ -71,6 +76,23 @@ function renderMarkdown(raw) {
       }
       if (i < lines.length) i++;
       html.push(`<pre class="ai-md-pre"><code>${h(codeLines.join('\n'))}</code></pre>`);
+      continue;
+    }
+
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim().includes('|') && !isTableSep(lines[i])) {
+        const cells = splitTableRow(lines[i]);
+        if (cells.some(Boolean)) bodyRows.push(cells);
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead>`;
+      const tbody = bodyRows.length
+        ? `<tbody>${bodyRows.map(r => `<tr>${headers.map((_, idx) => `<td>${inline(r[idx] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody>`
+        : '';
+      html.push(`<div class="ai-md-table-wrap"><table class="ai-md-table">${thead}${tbody}</table></div>`);
       continue;
     }
 
@@ -117,6 +139,7 @@ function renderMarkdown(raw) {
       i < lines.length
       && lines[i].trim()
       && !lines[i].trim().startsWith('```')
+      && !(lines[i].trim().includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))
       && !/^(#{1,4})\s+/.test(lines[i].trim())
       && !/^>\s?/.test(lines[i].trim())
       && !/^[-*•]\s+/.test(lines[i].trim())
@@ -311,19 +334,15 @@ export function createAiWorkspace(host) {
     }
   }
 
-  function renderPendingBanner(count, added, removed) {
+  function renderPendingBanner(count) {
     const banner = $('#ai-pending-banner', sidebar);
     if (!banner) return;
     if (!count) { banner.hidden = true; return; }
     banner.hidden = false;
-    const statsHtml = (added || removed)
-      ? `<span class="ai-diff-stats"><span class="ai-stat-add">+${added}</span><span class="ai-stat-del">-${removed}</span></span>`
-      : '';
     banner.innerHTML = `
       <div class="ai-pending-info">
         <span class="ai-review-dot"></span>
-        <span>${count} 个改动块</span>
-        ${statsHtml}
+        <span>${count} 处修改待确认</span>
       </div>
       <div class="ai-pending-actions">
         <button type="button" class="ai-mini-btn is-reject" data-ai-cmd="rejectAll">拒绝</button>
@@ -332,19 +351,15 @@ export function createAiWorkspace(host) {
     `;
   }
 
-  function renderCanvasReviewBar(count, added, removed, units) {
+  function renderCanvasReviewBar(count, _added, _removed, units) {
     if (!reviewBar) return;
     if (!count || !isOpen()) { reviewBar.hidden = true; return; }
     const streamingAny = units.some(item => item.streaming);
-    const statsHtml = (added || removed)
-      ? `<span class="ai-diff-stats"><span class="ai-stat-add">+${added}</span><span class="ai-stat-del">-${removed}</span></span>`
-      : '';
     reviewBar.hidden = false;
     reviewBar.innerHTML = `
       <div class="ai-review-summary">
         <span class="ai-review-dot"></span>
-        <span>${streamingAny ? '正在写入…' : `${count} 个改动块`}</span>
-        ${statsHtml}
+        <span>${streamingAny ? '正在写入…' : `${count} 处修改待确认`}</span>
       </div>
       <span class="ai-review-divider" aria-hidden="true"></span>
       <div class="ai-review-nav">
@@ -638,27 +653,45 @@ export function createAiWorkspace(host) {
   function renderToolSteps(msg) {
     if (!Array.isArray(msg.toolSteps) || !msg.toolSteps.length) return '';
     const running = msg.toolSteps.some(s => s.status === 'running');
+    const actionCount = msg.toolSteps.filter(s => s.kind !== 'note').length;
     const items = msg.toolSteps.map(step => {
+      if (step.kind === 'note') {
+        const phaseBadge = step.phase ? `<span class="ai-step-phase is-note">${h(step.phase)}</span>` : '';
+        return `
+          <div class="ai-tool-step is-note">
+            <span class="ai-step-dot is-note">●</span>
+            <div class="ai-step-note-wrap">
+              <div class="ai-step-note-head">${phaseBadge}<span class="ai-step-label">${h(step.label)}</span></div>
+              ${step.summary ? `<div class="ai-step-note-text">${h(step.summary)}</div>` : ''}
+            </div>
+          </div>
+        `;
+      }
       const iconHtml = step.status === 'running'
         ? '<span class="ai-spinner ai-step-spinner"></span>'
         : step.status === 'error'
           ? '<span class="ai-step-dot is-err">!</span>'
           : '<span class="ai-step-dot is-ok">✓</span>';
+      const phaseBadge = step.phase ? `<span class="ai-step-phase">${h(step.phase)}</span>` : '';
       const jumpAttr = step.unitId ? ` data-ai-jump="${h(step.unitId)}"` : '';
       const sum = step.summary ? `<span class="ai-step-summary">${h(step.summary)}</span>` : '';
       return `
         <div class="ai-tool-step is-${step.status}${step.unitId ? ' is-clickable' : ''}"${jumpAttr}>
           ${iconHtml}
+          ${phaseBadge}
           <span class="ai-step-label">${h(step.label)}</span>
           ${sum}
         </div>
       `;
     }).join('');
+    const headText = running
+      ? `正在执行工作流（第 ${Math.max(1, actionCount)} 步）…`
+      : `已完成 ${actionCount} 步 Word 工作流`;
     return `
-      <details class="ai-tool-steps" ${running || msg.toolSteps.length <= 5 ? 'open' : ''}>
+      <details class="ai-tool-steps" ${running || msg.toolSteps.length <= 7 ? 'open' : ''}>
         <summary class="ai-tool-steps-head">
           ${icon('Wrench')}
-          <span>${running ? `正在操作 Word（第 ${msg.toolSteps.length} 步）…` : `已执行 ${msg.toolSteps.length} 项 Word 工具`}</span>
+          <span>${headText}</span>
           ${icon('ChevronDown', 'ai-steps-chevron')}
         </summary>
         <div class="ai-tool-steps-body">${items}</div>
@@ -669,7 +702,12 @@ export function createAiWorkspace(host) {
   function unitKindLabel(rec) {
     if (rec.kind === 'layout') return '版式';
     if (rec.kind === 'delete_block') return '删除';
-    if (rec.kind === 'object') return rec.objectType === 'wordChart' ? '图表' : rec.objectType === 'tableOfContents' ? '目录' : '对象';
+    if (rec.kind === 'object') {
+      if (rec.objectType === 'wordChart') return '图表';
+      if (rec.objectType === 'tableOfContents') return '目录';
+      if (rec.objectType === 'wordGroup' || rec.objectType === 'image') return '流程图';
+      return '对象';
+    }
     if (rec.kind === 'format') return '格式';
     return '';
   }
@@ -686,14 +724,14 @@ export function createAiWorkspace(host) {
       const statusLabel = rec.status === 'accepted' ? '已接受' : rec.status === 'rejected' ? '已拒绝' : (rec.previewOriginal ? '查看原样' : '待确认');
       const kindTag = unitKindLabel(rec);
       const delLine = rec.deletedText
-        ? `<div class="ai-diff-line is-del">− ${h(rec.deletedText.slice(0, 60))}</div>`
+        ? `<div class="ai-diff-line is-del">原内容：${h(rec.deletedText.slice(0, 56))}</div>`
         : rec.beforeDesc
-          ? `<div class="ai-diff-line is-del">− 原样：${h(rec.beforeDesc)}</div>`
+          ? `<div class="ai-diff-line is-del">调整前：${h(rec.beforeDesc)}</div>`
           : '';
       const addLine = rec.insertedText
-        ? `<div class="ai-diff-line is-add">+ ${h(rec.insertedText.slice(0, 60))}</div>`
+        ? `<div class="ai-diff-line is-add">更新为：${h(rec.insertedText.slice(0, 56))}</div>`
         : rec.afterDesc
-          ? `<div class="ai-diff-line is-add">+ 新样：${h(rec.afterDesc)}</div>`
+          ? `<div class="ai-diff-line is-add">调整后：${h(rec.afterDesc)}</div>`
           : '';
       const detailLine = !delLine && !addLine && rec.detail ? `<div class="ai-diff-line is-meta">${h(rec.detail)}</div>` : '';
       return `
@@ -717,15 +755,10 @@ export function createAiWorkspace(host) {
       `;
     }).join('');
 
-    const statsHtml = (totalAdded || totalRemoved)
-      ? `<span class="ai-diff-stats"><span class="ai-stat-add">+${totalAdded}</span><span class="ai-stat-del">-${totalRemoved}</span></span>`
-      : '';
-
     return `
       <div class="ai-changes-card">
         <div class="ai-changes-header">
-          <span>文档改动 · ${records.length} 个变动块</span>
-          ${statsHtml}
+          <span>文档改动 · ${records.length} 处</span>
         </div>
         ${rows}
       </div>
@@ -978,39 +1011,47 @@ export function createAiWorkspace(host) {
 
     try {
       if (uiState.mode === 'ask') {
-        const messages = buildAskMessages({
+        const res = await runWordAgentTask({
+          desktop,
+          endpoint,
+          host,
+          stage,
           prompt: cleanPrompt,
-          fullText: ed.state.doc.textContent,
           selection,
-          customSystemPrompt: endpoint.systemPrompt,
           history: session.messages.slice(0, -2),
-        });
-        let askThoughtStart = 0;
-        await runApiStream(desktop, endpoint, messages, {
+          readOnlyMode: true,
           signal,
-          onReasoning: (_chunk, fullReasoning) => {
-            if (!askThoughtStart) askThoughtStart = Date.now();
-            assistantMsg.statusText = '';
-            assistantMsg.thoughtText = fullReasoning;
-            assistantMsg.thoughtActive = true;
-            assistantMsg.thoughtDurationMs = Date.now() - askThoughtStart;
-            updateThoughtDom(assistantMsg);
-          },
-          onDelta: (_chunk, full) => {
-            if (assistantMsg.thoughtActive) {
-              assistantMsg.thoughtActive = false;
-              if (askThoughtStart) assistantMsg.thoughtDurationMs = Date.now() - askThoughtStart;
+          onThoughtUpdate: thought => {
+            const wasActive = assistantMsg.thoughtActive;
+            assistantMsg.thoughtText = thought?.text || assistantMsg.thoughtText;
+            assistantMsg.thoughtActive = Boolean(thought?.active);
+            if (typeof thought?.durationMs === 'number') {
+              assistantMsg.thoughtDurationMs = thought.durationMs;
             }
+            if (assistantMsg.thoughtActive) {
+              assistantMsg.statusText = '';
+              updateThoughtDom(assistantMsg);
+            } else if (wasActive) {
+              renderThread(true);
+            }
+          },
+          onAssistantText: full => {
             assistantMsg.statusText = '';
             assistantMsg.text = full;
             renderThread(true);
           },
+          onToolStep: steps => {
+            assistantMsg.toolSteps = steps;
+            const running = steps.find(s => s.status === 'running');
+            assistantMsg.statusText = running ? `${running.label}…` : '思考中…';
+            renderThread(true);
+          },
         });
-        if (assistantMsg.thoughtActive) {
-          assistantMsg.thoughtActive = false;
-          if (askThoughtStart) assistantMsg.thoughtDurationMs = Date.now() - askThoughtStart;
+        assistantMsg.toolSteps = res.toolSteps || assistantMsg.toolSteps;
+        assistantMsg.text = res.text || assistantMsg.text;
+        if (assistantMsg.text && (assistantMsg.text.length >= 48 || assistantMsg.text.includes('\n'))) {
+          assistantMsg.suggestionText = assistantMsg.text;
         }
-        if (assistantMsg.text) assistantMsg.suggestionText = assistantMsg.text;
       } else {
         if (!isEditable()) throw new Error('当前文档为只读状态，请先启用编辑');
         const beforeAtoms = new Set(stage.listPendingUnits().flatMap(u => u.unitIds || [u.id]));
@@ -1201,39 +1242,77 @@ export function createAiWorkspace(host) {
 
     try {
       const hasSel = Boolean(uiState.inline.text.trim());
-      const messages = buildAgentMessages({
-        prompt,
-        blocks: [],
-        selection: hasSel ? { text: uiState.inline.text } : null,
-        customSystemPrompt: endpoint.systemPrompt,
-      });
-      const raw = await runApiStream(desktop, endpoint, messages, { signal });
-      const parsed = parseStructuredEditResponse(raw);
-      const firstEdit = parsed?.edits?.[0];
+      const topBlocks = listTopLevelBlocks(ed);
+      let anchorIdx = topBlocks.findIndex(b => uiState.inline.from >= b.from && uiState.inline.from <= b.to);
+      if (anchorIdx < 0) anchorIdx = Math.max(0, topBlocks.length - 1);
+      const ctxStart = Math.max(0, anchorIdx - 3);
+      const ctxEnd = Math.min(topBlocks.length - 1, anchorIdx + 3);
+      const surroundingContext = topBlocks
+        .slice(ctxStart, ctxEnd + 1)
+        .filter(b => b.text?.trim())
+        .map(b => `[${b.index}] ${b.text.replace(/\s+/g, ' ').slice(0, 260)}`)
+        .join('\n');
 
-      if (hasSel) {
-        const newText = firstEdit?.newText
-          || (Array.isArray(parsed?.blocks) ? parsed.blocks.map(b => b.text || b.runs?.map(r => r.text).join('') || '').filter(Boolean).join('\n') : raw.trim());
+      const needsStructuredInline = !hasSel || /(?:表格|列表|分点|拆成多段|标题|字号|字体|居中|居右|缩进|代码块)/.test(prompt);
+      if (hasSel && !needsStructuredInline) {
+        const fastMsgs = buildFastInlineRewriteMessages({
+          prompt,
+          selectedText: uiState.inline.text,
+          surroundingContext,
+          customSystemPrompt: endpoint.systemPrompt,
+        });
+        const raw = await runApiStream(desktop, endpoint, fastMsgs, { fastMode: true, signal });
+        const cleanText = String(raw || '')
+          .trim()
+          .replace(/^```(?:\w+)?\s*([\s\S]*?)\s*```$/, '$1')
+          .trim();
         const res = await streamDiffIntoRange(ed, {
           from: uiState.inline.from,
           to: uiState.inline.to,
-          newText,
-          style: firstEdit?.style || null,
-          summary: firstEdit?.summary || '行内改写',
+          newText: cleanText || uiState.inline.text,
+          summary: '行内改写',
+          speedMs: 0,
           signal,
         });
         uiState.inline.hunkId = res.hunkId;
       } else {
-        const blocks = Array.isArray(parsed?.blocks) && parsed.blocks.length
-          ? parsed.blocks
-          : parseMarkdownToWordBlocks(firstEdit?.newText || raw.trim());
-        const created = await streamWordBlocks(ed, {
-          blocks,
-          atPos: uiState.inline.from,
-          summary: '行内生成',
-          signal,
+        const messages = buildAgentMessages({
+          prompt,
+          blocks: [],
+          selection: hasSel ? { text: uiState.inline.text } : null,
+          surroundingContext,
+          customSystemPrompt: endpoint.systemPrompt,
         });
-        uiState.inline.hunkId = created[0]?.hunkId || '';
+        const raw = await runApiStream(desktop, endpoint, messages, { fastMode: true, signal });
+        const parsed = parseStructuredEditResponse(raw);
+        const firstEdit = parsed?.edits?.[0];
+
+        if (hasSel) {
+          const newText = firstEdit?.newText
+            || (Array.isArray(parsed?.blocks) ? parsed.blocks.map(b => b.text || b.runs?.map(r => r.text).join('') || '').filter(Boolean).join('\n') : raw.trim());
+          const res = await streamDiffIntoRange(ed, {
+            from: uiState.inline.from,
+            to: uiState.inline.to,
+            newText,
+            style: firstEdit?.style || null,
+            summary: firstEdit?.summary || '行内改写',
+            speedMs: 0,
+            signal,
+          });
+          uiState.inline.hunkId = res.hunkId;
+        } else {
+          const blocks = Array.isArray(parsed?.blocks) && parsed.blocks.length
+            ? parsed.blocks
+            : parseMarkdownToWordBlocks(firstEdit?.newText || raw.trim());
+          const created = await streamWordBlocks(ed, {
+            blocks,
+            atPos: uiState.inline.from,
+            summary: '行内生成',
+            speedMs: 0,
+            signal,
+          });
+          uiState.inline.hunkId = created[0]?.hunkId || '';
+        }
       }
       uiState.inline.status = 'review';
     } catch (error) {
@@ -1672,7 +1751,17 @@ export function createAiWorkspace(host) {
         const msg = currentSession().messages.find(m => m.id === applySuggestion.dataset.aiApplySuggestion);
         const ed = getEditor();
         if (msg?.suggestionText && ed && isEditable()) {
-          void streamWordBlocks(ed, { blocks: parseMarkdownToWordBlocks(msg.suggestionText), summary: 'AI 写入' }).then(() => syncHunks());
+          void streamWordBlocks(ed, {
+            blocks: parseMarkdownToWordBlocks(msg.suggestionText),
+            summary: 'AI 写入',
+            speedMs: 0,
+          }).then(created => {
+            for (const c of (created || [])) {
+              if (c?.hunkId && !msg.rawUnitIds.includes(c.hunkId)) msg.rawUnitIds.push(c.hunkId);
+            }
+            syncHunks();
+            renderThread(true);
+          });
         }
         return;
       }
@@ -1935,18 +2024,19 @@ export function createAiWorkspace(host) {
       if (!isOpen()) return false;
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
-      if ((event.altKey && !mod && !event.shiftKey && key === 'l') || (mod && event.shiftKey && !event.altKey && key === 'l')) {
+      /// 仅绑定 Alt+L / Alt+K / Alt+Shift+Enter / Alt+Shift+Backspace，绝不抢占标准 Word 的 Ctrl+Shift+L（项目符号）、Ctrl+Shift+K（小型大写字母）与 Ctrl+Shift+Enter（分栏符）。
+      if (event.altKey && !mod && !event.shiftKey && key === 'l') {
         toggleSidebar();
         return true;
       }
-      if ((event.altKey && !mod && !event.shiftKey && key === 'k') || (mod && event.shiftKey && !event.altKey && key === 'k')) {
+      if (event.altKey && !mod && !event.shiftKey && key === 'k') {
         openInlineBar();
         return true;
       }
-      if (mod && event.shiftKey && !event.altKey && event.key === 'Enter') {
+      if (event.altKey && event.shiftKey && !mod && event.key === 'Enter') {
         if (stage.hasPending()) { handleAcceptAll(); return true; }
       }
-      if (mod && event.shiftKey && !event.altKey && event.key === 'Backspace') {
+      if (event.altKey && event.shiftKey && !mod && event.key === 'Backspace') {
         if (stage.hasPending()) { handleRejectAll(); return true; }
       }
       return false;

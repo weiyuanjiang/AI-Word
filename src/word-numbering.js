@@ -215,6 +215,7 @@ export function packLists(entries) {
     if (current?.level !== list.level) {
       const parent = current?.node.content.at(-1)?.content || result;
       const attrs = { wordNumbering: list.wordNumbering,listAlign:list.listAlign };
+      if (parent === result && block.attrs?.pageBreakBefore) attrs.pageBreakBefore = true;
       /// 保留项目符号的预览外观，原始 Word 定义仍用于写回文档。
       if (list.kind === 'bulletList') { attrs.bulletStyle = list.bulletStyle; attrs.bulletSymbol = list.bulletSymbol; attrs.bulletImage=list.bulletImage; attrs.bulletFont=list.bulletFont; }
       if (list.kind === 'orderedList') {

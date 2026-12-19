@@ -456,7 +456,7 @@ function tableDesign({editor,designLayout}) {
 function headerFooter({storyLayout}) {
   const checkStory = (label,key,value) => `<label class="r-check"><input type="checkbox" data-story-option="${key}" ${value?'checked':''}>${label}</label>`;
   return [group('页眉和页脚',menu('PanelTop','页眉','headers',{color:'orange'})+menu('PanelBottom','页脚','footers',{color:'orange'})+menu('FileDigit','页码','pageNumbers',{color:'blue'})),
-    group('插入',big('CalendarClock','日期和时间','storyDate',{color:'blue'})+menu('PanelsTopLeft','页眉页脚类型','storyVariants')),
+    group('插入',big('Image','图片','storyImage',{color:'blue'})+big('CalendarClock','日期和时间','storyDate',{color:'blue'})+menu('FileSpreadsheet','文档信息','storyDocInfo',{color:'blue'})+menu('PanelsTopLeft','页眉页脚类型','storyVariants')),
     group('导航',big('PanelTop','转到页眉','header')+big('PanelBottom','转到页脚','footer')+column(line('ArrowLeft','上一节','storySection',{arg:-1}),line('ArrowRight','下一节','storySection',{arg:1}))),
     group('选项',column(checkStory('首页不同','differentFirstPage',storyLayout?.differentFirstPage),checkStory('奇偶页不同','evenAndOdd',storyLayout?.evenAndOdd))),
     group('关闭',big('SquareX','关闭页眉和页脚','endStory',{color:'red'}))];

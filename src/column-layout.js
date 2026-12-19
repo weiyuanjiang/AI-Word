@@ -50,9 +50,15 @@ function makeSkips(view,count) {
 
 function flowBreaks(view) {
   const breaks=[];
+  let prevBreakAfter = false;
   view.state.doc.forEach((node,pos)=>{
-    if (node.type.name==='pageBreak') breaks.push({pos,end:pos+node.nodeSize,kind:node.attrs.kind});
-    else if (node.attrs.pageBreakBefore) breaks.push({pos,end:pos,kind:'beforeBlock'});
+    if (node.type.name==='pageBreak') {
+      breaks.push({pos,end:pos+node.nodeSize,kind:node.attrs.kind});
+      prevBreakAfter = false;
+    } else {
+      if (node.attrs.pageBreakBefore || prevBreakAfter) breaks.push({pos,end:pos,kind:'beforeBlock'});
+      prevBreakAfter = Boolean(node.attrs.pageBreakAfter);
+    }
   });
   return breaks;
 }

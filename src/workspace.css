@@ -5,9 +5,19 @@
 .split-bar::after { position: absolute; content: ''; width: 30px; height: 2px; background: #919191; border-radius: 1px; left: calc(50% - 15px); top: 1.5px; }
 .split-bar:hover { background: var(--hover); }
 
-.story-edit { position: absolute; z-index: 2; left: 0; right: 0; padding-inline: var(--margin-left) var(--margin-right); }
-.story-edit[data-kind='header'] { top: var(--header-distance,9mm); min-height: 46px; border-bottom: 1px dashed #959595; }
-.story-edit[data-kind='footer'] { bottom: var(--footer-distance,9mm); min-height: 46px; border-top: 1px dashed #959595; }
+.story-edit { position: absolute; z-index: 4; left: 0; right: 0; padding-inline: var(--margin-left) var(--margin-right); background: var(--page-color, #ffffff); }
+.story-edit[data-kind='header'] { top: var(--header-distance,9mm); min-height: 46px; border-bottom: 1px dashed #959595; padding-bottom: 4px; }
+.story-edit[data-kind='footer'] { bottom: var(--footer-distance,9mm); min-height: 46px; border-top: 1px dashed #959595; padding-top: 4px; }
+.story-edit-body { display: flex; align-items: center; gap: 10px; width: 100%; }
+.story-edit-body.is-logo-right { flex-direction: row-reverse; }
+.story-edit-body.is-logo-center { flex-direction: column; align-items: center; gap: 4px; }
+.story-logo-box { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 2px 6px; border: 1px dashed #b5b5b5; border-radius: 4px; background: rgba(248, 250, 252, 0.9); }
+.story-logo-box[hidden] { display: none; }
+.story-logo-box img { display: block; max-width: 180px; max-height: 54px; object-fit: contain; }
+.story-logo-tools { display: inline-flex; align-items: center; gap: 2px; }
+.story-logo-tools button { height: 20px; min-width: 20px; padding: 0 4px; border: 1px solid #cbd5e1; border-radius: 3px; background: #ffffff; color: #334155; font: 11px/18px 'Microsoft YaHei UI', sans-serif; cursor: pointer; }
+.story-logo-tools button:hover { border-color: #2b579a; color: #2b579a; }
+.story-logo-tools button.is-active { background: #e8f0fe; border-color: #2b579a; color: #1e40af; font-weight: 600; }
 .page-header { top:var(--header-distance,9mm); }
 .page-footer { bottom:var(--footer-distance,9mm); }
 .canvas:not(.page-segmented) .page { display:flex; flex-direction:column; justify-content:var(--page-vertical-align,flex-start); }

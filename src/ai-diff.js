@@ -7,6 +7,11 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { diffArrays } from 'diff';
 import { parseInlineRuns } from './ai-engine.js';
 import { nativeTableLook } from './word-table-styles.js';
+import { createOfficeMath } from './word-equations.js';
+import { normalizeContentControl } from './word-content-controls.js';
+import { objectFloating } from './object-layout.js';
+import { wordTextEffect } from './word-text-effects.js';
+import { wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
 import { wasmComputeDiffSegments, wasmTokenizeForDiff } from './rust-wasm.js';
 
 export const aiDiffPluginKey = new PluginKey('aiWordDiffDecorations');
@@ -149,22 +154,176 @@ export function collectAiHunks(editor) {
 }
 
 export function hasPendingAiChanges(editor) {
-  return collectAiHunks(editor).length > 0;
+  if (!editor?.state) return false;
+  const stageUnits = aiDiffPluginKey.getState(editor.state)?.stageUnits || [];
+  return stageUnits.length > 0 || collectAiHunks(editor).length > 0;
 }
 
 /**
- * @brief 随 ProseMirror 事务坐标映射同步更新非文本暂存单元（object / format）的位置。
+ * @brief 递归剥离节点 JSON 上残留的临时 aiChange 标记，确保基线快照纯净无污染。
+ */
+export function stripAiMarksFromNodeJSON(nodeJson) {
+  if (!nodeJson || typeof nodeJson !== 'object') return nodeJson;
+  const copy = { ...nodeJson };
+  if (Array.isArray(copy.marks)) {
+    copy.marks = copy.marks.filter(m => m?.type !== 'aiChange');
+    if (!copy.marks.length) delete copy.marks;
+  }
+  if (Array.isArray(copy.content)) {
+    copy.content = copy.content.map(stripAiMarksFromNodeJSON);
+  }
+  return copy;
+}
+
+/**
+ * @brief 判断某个顶层节点是否完全由未确认的 AI 新增（aiChange kind="insert"）构成。
+ */
+function isPurePendingInsertBlock(node) {
+  if (!node) return false;
+  let hasInsert = false;
+  let hasOriginal = false;
+  node.descendants(ch => {
+    if (!ch.isInline) return;
+    const m = ch.marks?.find(mk => mk.type.name === 'aiChange');
+    if (m?.attrs?.kind === 'insert') hasInsert = true;
+    else if (ch.isText ? ch.text.length > 0 : ch.type.name !== 'hardBreak') hasOriginal = true;
+  });
+  return hasInsert && !hasOriginal;
+}
+
+/**
+ * @brief 在对区间 [sliceFrom, sliceTo] 执行原地替换/删除前，提取真实的修改前原始基线节点 JSON 数组，
+ *        并自动清理被本次新修改覆盖的旧未确认暂存单元，彻底杜绝多轮连续追问产生重复块叠压！
+ */
+export function extractBaselineBeforeSlice(editor, sliceFrom, sliceTo, { ignoreUnitId = '' } = {}) {
+  const doc = editor.state.doc;
+  const pluginUnits = aiDiffPluginKey.getState(editor.state)?.stageUnits || [];
+  const topBlocks = [];
+  doc.forEach((node, offset) => {
+    const end = offset + node.nodeSize;
+    if (end > sliceFrom && offset < sliceTo) {
+      topBlocks.push({ from: offset, to: end, node });
+    }
+  });
+
+  const beforeNodesJSON = [];
+  const consumedReplaceSlices = new Set();
+  const removeUnitIds = new Set();
+  const shrinkUnitPatches = new Map();
+
+  for (const blk of topBlocks) {
+    let handled = false;
+
+    for (const u of pluginUnits) {
+      if (u.id === ignoreUnitId) continue;
+      if (u.kind === 'replace_slice' && Array.isArray(u.slices)) {
+        const hitIdx = u.slices.findIndex(sl => sl.to > sl.from && blk.from >= sl.from && blk.to <= sl.to);
+        if (hitIdx >= 0) {
+          const key = `${u.id}:${hitIdx}`;
+          if (!consumedReplaceSlices.has(key)) {
+            consumedReplaceSlices.add(key);
+            const sl = u.slices[hitIdx];
+            const baseArr = u.previewOriginal ? (sl.afterNodesJSON || []) : (sl.beforeNodesJSON || []);
+            beforeNodesJSON.push(...baseArr.map(stripAiMarksFromNodeJSON));
+            const remaining = (shrinkUnitPatches.get(u.id) || u.slices).filter((s, idx) => s !== sl && !(u.slices[idx] === sl));
+            if (!remaining.length) removeUnitIds.add(u.id);
+            else shrinkUnitPatches.set(u.id, remaining);
+          }
+          handled = true;
+          break;
+        }
+      } else if (u.kind === 'format' && Array.isArray(u.blocks)) {
+        const hitBlk = u.blocks.find(fb => fb.from === blk.from);
+        if (hitBlk) {
+          if (hitBlk.beforeNodeJSON) {
+            beforeNodesJSON.push(stripAiMarksFromNodeJSON(hitBlk.beforeNodeJSON));
+          } else {
+            beforeNodesJSON.push(stripAiMarksFromNodeJSON(blk.node.toJSON()));
+          }
+          const remaining = u.blocks.filter(fb => fb !== hitBlk);
+          if (!remaining.length) removeUnitIds.add(u.id);
+          handled = true;
+          break;
+        }
+      } else if (u.kind === 'object') {
+        const matchesObj = Array.isArray(u.blocks)
+          ? u.blocks.some(ob => ob.from === blk.from)
+          : (u.from === blk.from);
+        if (matchesObj) {
+          removeUnitIds.add(u.id);
+          handled = true;
+          break;
+        }
+      }
+    }
+
+    if (handled) continue;
+    if (isPurePendingInsertBlock(blk.node)) continue;
+    beforeNodesJSON.push(stripAiMarksFromNodeJSON(blk.node.toJSON()));
+  }
+
+  // 同时捕获恰好锚定在 [sliceFrom, sliceTo] 边界内的纯删除点位（sl.from === sl.to）
+  for (const u of pluginUnits) {
+    if (u.id === ignoreUnitId || u.kind !== 'replace_slice' || !Array.isArray(u.slices)) continue;
+    for (const sl of u.slices) {
+      if (sl.from === sl.to && sl.from >= sliceFrom && sl.from <= sliceTo && sl.beforeNodesJSON?.length) {
+        const key = `${u.id}:pt:${sl.from}`;
+        if (!consumedReplaceSlices.has(key)) {
+          consumedReplaceSlices.add(key);
+          removeUnitIds.add(u.id);
+        }
+      }
+    }
+  }
+
+  if (removeUnitIds.size || shrinkUnitPatches.size) {
+    const cleanTr = editor.state.tr.setMeta('skipRevision', true).setMeta('addToHistory', false);
+    cleanTr.setMeta(aiDiffPluginKey, {
+      pruneStageUnitIds: [...removeUnitIds],
+      shrinkReplaceSlices: [...shrinkUnitPatches.entries()].map(([id, slices]) => ({ id, slices })),
+    });
+    editor.view.dispatch(cleanTr);
+  }
+
+  return {
+    beforeNodesJSON,
+    alignedFrom: topBlocks.length ? topBlocks[0].from : sliceFrom,
+    alignedTo: topBlocks.length ? topBlocks.at(-1).to : sliceTo,
+  };
+}
+
+/**
+ * @brief 随 ProseMirror 事务坐标映射同步更新非文本与原地快照暂存单元（object / format / replace_slice）的位置。
  */
 function mapStageUnits(units, tr) {
   if (!units.length || !tr.docChanged) return units;
   const maxPos = tr.doc.content.size;
   return units.map(unit => {
-    if (unit.kind === 'object') {
-      const from = Math.max(0, Math.min(tr.mapping.map(unit.from, 1), maxPos));
-      const to = Math.max(from, Math.min(tr.mapping.map(unit.to, -1), maxPos));
-      return { ...unit, from, to };
+    if (unit.kind === 'replace_slice' && Array.isArray(unit.slices)) {
+      const slices = unit.slices.map(sl => {
+        if (sl.to > sl.from) {
+          const from = Math.max(0, Math.min(tr.mapping.map(sl.from, 1), maxPos));
+          const to = Math.max(from, Math.min(tr.mapping.map(sl.to, -1), maxPos));
+          return { ...sl, from, to };
+        }
+        const pt = Math.max(0, Math.min(tr.mapping.map(sl.from, 1), maxPos));
+        return { ...sl, from: pt, to: pt };
+      });
+      return { ...unit, slices, from: slices[0]?.from ?? 0, to: slices.at(-1)?.to ?? 0 };
     }
-    if ((unit.kind === 'format' || unit.kind === 'delete_block') && Array.isArray(unit.blocks)) {
+    if (unit.kind === 'object') {
+      const from = Number.isInteger(unit.from) ? Math.max(0, Math.min(tr.mapping.map(unit.from, 1), maxPos)) : unit.from;
+      const to = Number.isInteger(unit.to) ? Math.max(from, Math.min(tr.mapping.map(unit.to, -1), maxPos)) : unit.to;
+      const blocks = Array.isArray(unit.blocks)
+        ? unit.blocks.map(b => {
+            const bf = Math.max(0, Math.min(tr.mapping.map(b.from, 1), maxPos));
+            const bt = Math.max(bf, Math.min(tr.mapping.map(b.to, -1), maxPos));
+            return { ...b, from: bf, to: bt };
+          })
+        : undefined;
+      return { ...unit, from, to, ...(blocks ? { blocks } : {}) };
+    }
+    if ((unit.kind === 'format' || unit.kind === 'delete_block' || unit.kind === 'note') && Array.isArray(unit.blocks)) {
       const blocks = unit.blocks.map(b => {
         const from = Math.max(0, Math.min(tr.mapping.map(b.from, 1), maxPos));
         const to = Math.max(from, Math.min(tr.mapping.map(b.to, -1), maxPos));
@@ -177,27 +336,45 @@ function mapStageUnits(units, tr) {
 }
 
 /**
- * @brief 创建块级审阅操作栏 DOM（统一用于 content / object / format 三类变动块；格式/表格修改额外提供「对比原样 ↔ 查看新效果」实时切换）。
+ * @brief 计算顶层块的有效段前/段后间距（磅），与 editor.js blockMarginPoints 保持 1:1 一致，确保相邻块连续底纹在任意大段距（如论文封面 48pt~72pt 留白）下都严丝合缝无断层。
  */
-function createBlockReviewWidget({ id, label, statsHtml = '', streaming = false, isActive = false, kind = 'content', canCompare = false, previewOriginal = false, options }) {
+function getEffectiveBlockMarginsPt(pmNode) {
+  if (!pmNode) return { before: 0, after: 0 };
+  const type = pmNode.type.name;
+  if (type === 'paragraph' || type === 'heading') {
+    const before = pmNode.attrs?.spaceBefore != null
+      ? (Number(pmNode.attrs.spaceBefore) || 0)
+      : (type === 'heading' ? 12 : 0);
+    const after = pmNode.attrs?.spaceAfter != null
+      ? (Number(pmNode.attrs.spaceAfter) || 0)
+      : (type === 'heading' ? 5 : 8);
+    return { before: Math.max(0, before), after: Math.max(0, after) };
+  }
+  if (type === 'bulletList' || type === 'orderedList') {
+    return { before: 4, after: 6 };
+  }
+  return { before: 0, after: 0 };
+}
+
+/**
+ * @brief 创建外置于 A4 右页边距空白区的轻量审阅胶囊 DOM（绝不遮挡正文任何一行文字）。
+ */
+function createBlockReviewWidget({ id, label, barTopPx = 0, isPointDelete = false, streaming = false, isActive = false, kind = 'content', canCompare = false, previewOriginal = false, options }) {
   const bar = document.createElement('div');
-  bar.className = `ai-block-bar ai-block-kind-${kind}${streaming ? ' is-streaming' : ''}${isActive ? ' is-active' : ''}${previewOriginal ? ' is-comparing' : ''}`;
+  bar.className = `ai-block-bar ai-block-kind-${kind}${isPointDelete ? ' is-point-delete' : ''}${streaming ? ' is-streaming' : ''}${isActive ? ' is-active' : ''}${previewOriginal ? ' is-comparing' : ''}`;
+  bar.style.setProperty('--ai-bar-top', `${barTopPx}px`);
   bar.contentEditable = 'false';
   bar.dataset.aiHunkPill = id;
 
   const pill = document.createElement('div');
   pill.className = 'ai-block-bar-inner';
+  pill.title = label || '待确认修改';
 
   if (streaming) {
-    pill.innerHTML = '<span class="ai-stream-caret" aria-hidden="true"></span><span class="ai-block-meta">AI 正在写入此块…</span>';
+    pill.innerHTML = '<span class="ai-stream-caret" aria-hidden="true"></span><span style="font-size:11px;font-weight:600">写入中…</span>';
     bar.append(pill);
     return bar;
   }
-
-  const info = document.createElement('span');
-  info.className = 'ai-block-meta';
-  info.innerHTML = `<span class="ai-block-label"></span>${statsHtml ? `<span class="ai-diff-stats">${statsHtml}</span>` : ''}`;
-  info.querySelector('.ai-block-label').textContent = label;
 
   const bind = (btn, handler) => {
     btn.addEventListener('mousedown', event => {
@@ -216,32 +393,32 @@ function createBlockReviewWidget({ id, label, statsHtml = '', streaming = false,
     compareBtn = document.createElement('button');
     compareBtn.type = 'button';
     compareBtn.className = `ai-hunk-btn ai-hunk-compare${previewOriginal ? ' is-active' : ''}`;
-    compareBtn.title = previewOriginal ? '切回修改后的新效果' : '临时切换查看修改前的原样进行对比';
+    compareBtn.title = previewOriginal ? '切回修改后的新效果' : `对比修改前原样（${label}）`;
     compareBtn.dataset.aiCompareHunk = id;
-    compareBtn.innerHTML = previewOriginal ? '<span>⇄</span><span>查看新效果</span>' : '<span>⇄</span><span>对比原样</span>';
+    compareBtn.innerHTML = previewOriginal ? '<span>⇄</span><span>新稿</span>' : '<span>⇄</span>';
     bind(compareBtn, options.onCompareHunk);
   }
-
-  const acceptBtn = document.createElement('button');
-  acceptBtn.type = 'button';
-  acceptBtn.className = 'ai-hunk-btn ai-hunk-accept';
-  acceptBtn.title = '接受整块修改';
-  acceptBtn.dataset.aiAcceptHunk = id;
-  acceptBtn.innerHTML = '<span>✓</span><span>接受</span>';
 
   const rejectBtn = document.createElement('button');
   rejectBtn.type = 'button';
   rejectBtn.className = 'ai-hunk-btn ai-hunk-reject';
-  rejectBtn.title = '拒绝并还原整块修改';
+  rejectBtn.title = `拒绝并还原（${label}）`;
   rejectBtn.dataset.aiRejectHunk = id;
-  rejectBtn.innerHTML = '<span>✕</span><span>拒绝</span>';
+  rejectBtn.innerHTML = '<span>✕</span>';
+
+  const acceptBtn = document.createElement('button');
+  acceptBtn.type = 'button';
+  acceptBtn.className = 'ai-hunk-btn ai-hunk-accept';
+  acceptBtn.title = `接受确认（${label}）`;
+  acceptBtn.dataset.aiAcceptHunk = id;
+  acceptBtn.innerHTML = '<span>✓</span><span>接受</span>';
 
   bind(acceptBtn, options.onAcceptHunk);
   bind(rejectBtn, options.onRejectHunk);
 
   pill.addEventListener('mouseenter', () => options.onFocusHunk?.(id, false));
-  if (compareBtn) pill.append(info, compareBtn, rejectBtn, acceptBtn);
-  else pill.append(info, rejectBtn, acceptBtn);
+  if (compareBtn) pill.append(compareBtn, rejectBtn, acceptBtn);
+  else pill.append(rejectBtn, acceptBtn);
   bar.append(pill);
   return bar;
 }
@@ -313,33 +490,101 @@ export function collectContiguousAiClusters(state) {
     }
   }
 
-  /// 2. 映射 object / format stageUnits 到顶层块
+  const pointDeleteClusters = [];
+
+  /// 2. 映射 replace_slice / object / format stageUnits 到顶层块
   for (const unit of stageUnits) {
-    if (unit.kind === 'object') {
-      let targetFrom = null;
-      if (unit.objectId) {
-        doc.descendants((node, pos) => {
-          if (targetFrom != null) return false;
-          if (node.attrs?.objectId === unit.objectId) {
-            const $p = doc.resolve(pos);
-            targetFrom = $p.depth >= 1 ? $p.before(1) : pos;
-            return false;
+    if (unit.kind === 'replace_slice' && Array.isArray(unit.slices)) {
+      let firstTagged = false;
+      let matchedAnyBlock = false;
+      for (const sl of unit.slices) {
+        if (sl.to > sl.from) {
+          const hits = topBlocks.filter(tb => tb.to > sl.from && tb.from < sl.to);
+          for (const target of hits) {
+            matchedAnyBlock = true;
+            target.unitIds.add(unit.id);
+            target.kinds.add('content');
+            target.canCompare = true;
+            if (unit.previewOriginal) target.previewOriginal = true;
+            if (!firstTagged) {
+              firstTagged = true;
+              if (unit.summary) target.summaries.push(unit.summary);
+              if (unit.beforeDesc) target.beforeDesc = unit.beforeDesc;
+              if (unit.afterDesc) target.afterDesc = unit.afterDesc;
+              target.added += unit.added || 0;
+              target.removed += unit.removed || 0;
+              if (unit.insertedText) target.insertedText += unit.insertedText;
+              if (unit.deletedText) target.deletedText += unit.deletedText;
+            }
           }
-        });
-      }
-      if (targetFrom == null && Number.isInteger(unit.from)) {
-        if (blockByFrom.has(unit.from)) targetFrom = unit.from;
-        else {
-          const hit = topBlocks.find(b => unit.from >= b.from && unit.from < b.to);
-          if (hit) targetFrom = hit.from;
         }
       }
-      const target = targetFrom != null ? blockByFrom.get(targetFrom) : null;
-      if (target) {
-        target.unitIds.add(unit.id);
-        target.kinds.add('object');
-        if (unit.objectType) target.objectTypes.add(unit.objectType);
-        if (unit.summary) target.summaries.push(unit.summary);
+      if (!matchedAnyBlock) {
+        const anchorPos = Math.max(0, Math.min(unit.slices[0]?.from ?? 0, doc.content.size));
+        pointDeleteClusters.push({
+          id: unit.id,
+          unitIds: [unit.id],
+          kind: 'delete_block',
+          kinds: ['delete_block'],
+          objectType: '',
+          segments: [[]],
+          blocks: [],
+          blockCount: unit.slices.reduce((s, sl) => s + (sl.beforeNodesJSON?.length || 1), 0),
+          from: anchorPos,
+          to: anchorPos,
+          summary: unit.summary || '已移除区块',
+          streaming: false,
+          canCompare: true,
+          previewOriginal: Boolean(unit.previewOriginal),
+          beforeDesc: unit.beforeDesc || '',
+          afterDesc: unit.afterDesc || '已移除',
+          added: 0,
+          removed: unit.removed || 0,
+          insertedText: '',
+          deletedText: unit.deletedText || '',
+          inlineRanges: [],
+        });
+      }
+    } else if (unit.kind === 'object') {
+      if (Array.isArray(unit.blocks) && unit.blocks.length) {
+        let firstTagged = false;
+        for (const b of unit.blocks) {
+          const target = blockByFrom.get(b.from) || topBlocks.find(tb => b.from >= tb.from && b.from < tb.to);
+          if (!target) continue;
+          target.unitIds.add(unit.id);
+          target.kinds.add('object');
+          if (b.objectType || unit.objectType) target.objectTypes.add(b.objectType || unit.objectType);
+          if (!firstTagged) {
+            firstTagged = true;
+            if (unit.summary) target.summaries.push(unit.summary);
+          }
+        }
+      } else {
+        let targetFrom = null;
+        if (unit.objectId) {
+          doc.descendants((node, pos) => {
+            if (targetFrom != null) return false;
+            if (node.attrs?.objectId === unit.objectId) {
+              const $p = doc.resolve(pos);
+              targetFrom = $p.depth >= 1 ? $p.before(1) : pos;
+              return false;
+            }
+          });
+        }
+        if (targetFrom == null && Number.isInteger(unit.from)) {
+          if (blockByFrom.has(unit.from)) targetFrom = unit.from;
+          else {
+            const hit = topBlocks.find(b => unit.from >= b.from && unit.from < b.to);
+            if (hit) targetFrom = hit.from;
+          }
+        }
+        const target = targetFrom != null ? blockByFrom.get(targetFrom) : null;
+        if (target) {
+          target.unitIds.add(unit.id);
+          target.kinds.add('object');
+          if (unit.objectType) target.objectTypes.add(unit.objectType);
+          if (unit.summary) target.summaries.push(unit.summary);
+        }
       }
     } else if (unit.kind === 'format' && Array.isArray(unit.blocks)) {
       let firstTagged = false;
@@ -369,6 +614,18 @@ export function collectContiguousAiClusters(state) {
           firstTagged = true;
           if (unit.summary) target.summaries.push(unit.summary);
           if (unit.beforeDesc) target.beforeDesc = unit.beforeDesc;
+        }
+      }
+    } else if (unit.kind === 'note' && Array.isArray(unit.blocks)) {
+      let firstTagged = false;
+      for (const blk of unit.blocks) {
+        const target = blockByFrom.get(blk.from) || topBlocks.find(b => blk.from >= b.from && blk.from < b.to);
+        if (!target) continue;
+        target.unitIds.add(unit.id);
+        target.kinds.add('format');
+        if (!firstTagged) {
+          firstTagged = true;
+          if (unit.summary) target.summaries.push(unit.summary);
         }
       }
     }
@@ -468,7 +725,7 @@ export function collectContiguousAiClusters(state) {
     }
   }
 
-  return ordered.map(c => {
+  const mappedOrdered = ordered.map(c => {
     const primaryKind = c.kinds.has('content')
       ? 'content'
       : c.kinds.has('delete_block')
@@ -503,6 +760,7 @@ export function collectContiguousAiClusters(state) {
       inlineRanges: c.inlineRanges,
     };
   });
+  return [...mappedOrdered, ...pointDeleteClusters].sort((a, b) => a.from - b.from);
 }
 
 /**
@@ -535,7 +793,48 @@ export const AiDiffDecorations = Extension.create({
             if (meta) {
               if (Object.hasOwn(meta, 'activeId')) activeId = meta.activeId || '';
               if (meta.clearStageUnits) stageUnits = [];
-              if (meta.addStageUnit) stageUnits = [...stageUnits.filter(u => u.id !== meta.addStageUnit.id), meta.addStageUnit];
+              if (Array.isArray(meta.pruneStageUnitIds) && meta.pruneStageUnitIds.length) {
+                const drop = new Set(meta.pruneStageUnitIds);
+                stageUnits = stageUnits.filter(u => !drop.has(u.id));
+              }
+              if (Array.isArray(meta.shrinkReplaceSlices) && meta.shrinkReplaceSlices.length) {
+                const patchMap = new Map(meta.shrinkReplaceSlices.map(p => [p.id, p.slices]));
+                stageUnits = stageUnits.map(u => (patchMap.has(u.id) ? { ...u, slices: patchMap.get(u.id) } : u));
+              }
+              if (meta.addStageUnit) {
+                const incoming = meta.addStageUnit;
+                const existing = stageUnits.find(u => u.id === incoming.id);
+                if (existing && existing.kind === 'replace_slice' && incoming.kind === 'replace_slice') {
+                  const mergedSlices = [...(existing.slices || [])];
+                  for (const sl of (incoming.slices || [])) {
+                    const overlapIdx = mergedSlices.findIndex(e => e.from === sl.from || (sl.to > sl.from && e.to > e.from && sl.from < e.to && sl.to > e.from));
+                    if (overlapIdx >= 0) {
+                      mergedSlices[overlapIdx] = {
+                        ...mergedSlices[overlapIdx],
+                        from: Math.min(mergedSlices[overlapIdx].from, sl.from),
+                        to: sl.to,
+                        afterNodesJSON: sl.afterNodesJSON,
+                      };
+                    } else {
+                      mergedSlices.push(sl);
+                    }
+                  }
+                  mergedSlices.sort((a, b) => a.from - b.from);
+                  const mergedUnit = {
+                    ...existing,
+                    slices: mergedSlices,
+                    from: mergedSlices[0]?.from ?? 0,
+                    to: mergedSlices.at(-1)?.to ?? 0,
+                    added: (existing.added || 0) + (incoming.added || 0),
+                    removed: (existing.removed || 0) + (incoming.removed || 0),
+                    insertedText: [existing.insertedText, incoming.insertedText].filter(Boolean).join(' ').slice(0, 240),
+                    deletedText: [existing.deletedText, incoming.deletedText].filter(Boolean).join(' ').slice(0, 240),
+                  };
+                  stageUnits = stageUnits.map(u => (u.id === incoming.id ? mergedUnit : u));
+                } else {
+                  stageUnits = [...stageUnits.filter(u => u.id !== incoming.id), incoming];
+                }
+              }
               if (meta.updateStageUnit) {
                 stageUnits = stageUnits.map(u => (u.id === meta.updateStageUnit.id ? { ...u, ...meta.updateStageUnit.patch } : u));
               }
@@ -558,54 +857,94 @@ export const AiDiffDecorations = Extension.create({
               const segs = Array.isArray(cluster.segments) ? cluster.segments : [cluster.blocks];
 
               for (const seg of segs) {
-                const segLen = seg.length;
-                seg.forEach((blk, idx) => {
-                  if (blk.from < 0 || blk.to > state.doc.content.size || blk.to <= blk.from) return;
-                  const posClass = segLen === 1
-                    ? 'ai-diff-block-single'
-                    : idx === 0
-                      ? 'ai-diff-block-start'
-                      : idx === segLen - 1
-                        ? 'ai-diff-block-end'
-                        : 'ai-diff-block-mid';
-                  const classes = ['ai-diff-block', posClass];
-                  if (cluster.previewOriginal) classes.push('ai-diff-comparing-original');
-                  else if (blk.kinds.has('delete_block')) classes.push('ai-diff-delete-block');
-                  else if (blk.kinds.has('object') && !blk.kinds.has('content')) classes.push('ai-diff-object');
-                  else if (blk.kinds.has('format') && !blk.kinds.has('content')) classes.push('ai-diff-format');
-                  if (isActive) classes.push('ai-diff-block-active');
-                  if (cluster.streaming) classes.push('ai-diff-block-streaming');
-                  decorations.push(Decoration.node(blk.from, blk.to, { class: classes.join(' ') }));
-                });
-              }
+                if (!seg.length) continue;
+                // 在跨页分页边界处断开视觉底纹段，避免底纹跨过灰色的页间缝隙（.page-spacer），而在同页内相邻块间无缝桥接段落间距
+                const visualSubSegs = [];
+                let curSub = [];
+                for (let sIdx = 0; sIdx < seg.length; sIdx++) {
+                  const item = seg[sIdx];
+                  const pmNode = state.doc.nodeAt(item.from);
+                  if (pmNode?.type.name === 'pageBreak') {
+                    if (curSub.length) { visualSubSegs.push(curSub); curSub = []; }
+                    continue;
+                  }
+                  // 首字下沉拆出的 0px 高首字浮动框由紧随其后的全宽正文段统一承载柔和底纹，避免在首字上方出现 1 字宽窄条
+                  if (pmNode?.attrs?.wordDropCap && sIdx + 1 < seg.length) {
+                    if (curSub.length && pmNode?.attrs?.pageBreakBefore) {
+                      visualSubSegs.push(curSub);
+                      curSub = [];
+                    }
+                    continue;
+                  }
+                  if (curSub.length && pmNode?.attrs?.pageBreakBefore) {
+                    visualSubSegs.push(curSub);
+                    curSub = [];
+                  }
+                  curSub.push({ ...item, pmNode });
+                  if (pmNode?.attrs?.pageBreakAfter) {
+                    visualSubSegs.push(curSub);
+                    curSub = [];
+                  }
+                }
+                if (curSub.length) visualSubSegs.push(curSub);
 
-              if (isActive) {
-                for (const range of cluster.inlineRanges) {
-                  decorations.push(Decoration.inline(range.from, range.to, { class: 'ai-diff-active' }));
+                for (const vSeg of visualSubSegs) {
+                  const segLen = vSeg.length;
+                  const segMargins = vSeg.map(b => getEffectiveBlockMarginsPt(b.pmNode));
+                  vSeg.forEach((blk, idx) => {
+                    if (blk.from < 0 || blk.to > state.doc.content.size || blk.to <= blk.from) return;
+                    const posClass = segLen === 1
+                      ? 'ai-diff-block-single'
+                      : idx === 0
+                        ? 'ai-diff-block-start'
+                        : idx === segLen - 1
+                          ? 'ai-diff-block-end'
+                          : 'ai-diff-block-mid';
+                    const classes = ['ai-diff-block', posClass];
+                    if (cluster.previewOriginal) classes.push('ai-diff-comparing-original');
+                    else if (blk.kinds.has('delete_block')) classes.push('ai-diff-delete-block');
+                    else if (blk.kinds.has('object') && !blk.kinds.has('content')) classes.push('ai-diff-object');
+                    else if (blk.kinds.has('format') && !blk.kinds.has('content')) classes.push('ai-diff-format');
+                    if (isActive) classes.push('ai-diff-block-active');
+                    if (cluster.streaming) classes.push('ai-diff-block-streaming');
+
+                    // 精确取相邻两块折叠段间距的一半 (+2px 亚像素无缝闭合)，在任意大段距（如论文封面 72pt 留白）下均 100% 连续无白缝且绝不越界
+                    const prevGapPx = idx === 0
+                      ? 0
+                      : Math.max(segMargins[idx - 1].after, segMargins[idx].before) * (96 / 72);
+                    const nextGapPx = idx === segLen - 1
+                      ? 0
+                      : Math.max(segMargins[idx].after, segMargins[idx + 1].before) * (96 / 72);
+                    const bleedTop = idx === 0 ? 4 : Math.ceil(prevGapPx / 2) + 2;
+                    const bleedBottom = idx === segLen - 1 ? 4 : Math.ceil(nextGapPx / 2) + 2;
+
+                    decorations.push(Decoration.node(blk.from, blk.to, {
+                      class: classes.join(' '),
+                      style: `--ai-bleed-top:${bleedTop}px;--ai-bleed-bottom:${bleedBottom}px`,
+                    }));
+                  });
                 }
               }
 
-              const widgetPos = Math.min(cluster.to, state.doc.content.size);
+              const firstBlk = cluster.blocks?.[0] || null;
+              const firstPmNode = firstBlk ? state.doc.nodeAt(firstBlk.from) : null;
+              const isPointDelete = !firstBlk;
+              const anchorPos = Math.max(0, Math.min(firstBlk ? firstBlk.from : cluster.from, state.doc.content.size));
+              const firstTopPt = firstPmNode ? getEffectiveBlockMarginsPt(firstPmNode).before : 0;
+              const barTopPx = isPointDelete ? -11 : Math.max(-2, Math.round(firstTopPt * (96 / 72)) - 2);
+              const dropCapFrameCount = (cluster.blocks || []).filter(b => state.doc.nodeAt(b.from)?.attrs?.wordDropCap).length;
+              const effectiveBlockCount = Math.max(1, (cluster.blockCount || 1) - dropCapFrameCount);
               const metaText = cluster.previewOriginal
-                ? '正在查看修改前原样'
-                : (cluster.blockCount > 1 ? `${cluster.summary} · ${cluster.blockCount} 块` : cluster.summary);
-              const statParts = [];
-              if (cluster.previewOriginal) {
-                statParts.push('<span class="ai-stat-tag is-orig">原样</span>');
-              } else {
-                if (cluster.added) statParts.push(`<span class="ai-stat-add">+${cluster.added}</span>`);
-                if (cluster.removed) statParts.push(`<span class="ai-stat-del">-${cluster.removed}</span>`);
-                if (!statParts.length && cluster.kind === 'delete_block') statParts.push('<span class="ai-stat-tag is-orig">待删除</span>');
-                else if (!statParts.length && cluster.kind === 'object') statParts.push('<span class="ai-stat-tag">对象</span>');
-                else if (!statParts.length && cluster.kind === 'format') statParts.push('<span class="ai-stat-tag is-fmt">格式</span>');
-              }
+                ? `正在查看修改前原样 · ${cluster.summary}`
+                : (effectiveBlockCount > 1 ? `${cluster.summary} · ${effectiveBlockCount} 块` : cluster.summary);
 
               decorations.push(Decoration.widget(
-                widgetPos,
+                anchorPos,
                 () => createBlockReviewWidget({
                   id: cluster.id,
                   label: metaText,
-                  statsHtml: statParts.join(''),
+                  barTopPx,
+                  isPointDelete,
                   streaming: cluster.streaming,
                   isActive,
                   kind: cluster.kind,
@@ -613,7 +952,7 @@ export const AiDiffDecorations = Extension.create({
                   previewOriginal: cluster.previewOriginal,
                   options,
                 }),
-                { side: 1, key: `ai-cluster-${cluster.id}-${cluster.streaming ? 's' : 'r'}-${isActive ? 'a' : 'i'}-${cluster.previewOriginal ? 'o' : 'n'}-${cluster.blockCount}-${cluster.added}-${cluster.removed}` }
+                { side: 0, key: `ai-cluster-${cluster.id}-${cluster.streaming ? 's' : 'r'}-${isActive ? 'a' : 'i'}-${cluster.previewOriginal ? 'o' : 'n'}-${cluster.blockCount}-${barTopPx}` }
               ));
             }
 
@@ -867,84 +1206,50 @@ export function groupParagraphsIntoBlocks(paragraphs, defaultSummary = 'AI 生�
  * @brief 在指定文档范围 [from, to] 内实时流式渲染 AI Diff（支持传入共享 hunkId，与相邻段落合为同一变动块）。
  */
 export async function streamDiffIntoRange(editor, { from, to, newText, summary = 'AI 修改', style = null, hunkId = crypto.randomUUID(), finalize = true, signal, speedMs = 14, onProgress }) {
-  let safeFrom = Math.max(0, Math.min(from, editor.state.doc.content.size));
-  let safeTo = Math.max(safeFrom, Math.min(to, editor.state.doc.content.size));
+  const safeFrom = Math.max(0, Math.min(from, editor.state.doc.content.size));
+  const safeTo = Math.max(safeFrom, Math.min(to, editor.state.doc.content.size));
 
-  /// 若目标段落含尚未确认的上一轮 AI 暂存标记，先无损归一到原始基线文本再重算 Diff，避免多轮追问产生红绿叠压。
-  {
-    const markTypePre = editor.schema.marks.aiChange;
-    const preOps = [];
-    editor.state.doc.nodesBetween(safeFrom, safeTo, (node, pos) => {
-      if (!node.isInline) return;
-      const fromPos = Math.max(pos, safeFrom);
-      const toPos = Math.min(pos + node.nodeSize, safeTo);
-      if (toPos <= fromPos) return;
-      const aiMark = node.marks.find(m => m.type.name === 'aiChange');
-      if (!aiMark) return;
-      if (aiMark.attrs?.kind === 'insert') {
-        preOps.push({ type: 'delete', from: fromPos, to: toPos });
-      } else if (aiMark.attrs?.kind === 'delete') {
-        preOps.push({ type: 'unmark', from: fromPos, to: toPos, mark: aiMark });
-      }
-    });
-    if (preOps.length) {
-      const cleanTr = editor.state.tr.setMeta('skipRevision', true).setMeta('addToHistory', false);
-      let delta = 0;
-      for (const op of preOps.sort((a, b) => b.from - a.from)) {
-        if (op.type === 'delete') {
-          cleanTr.delete(op.from, op.to);
-          delta -= (op.to - op.from);
-        } else if (markTypePre) {
-          cleanTr.removeMark(op.from, op.to, op.mark);
-        }
-      }
-      if (cleanTr.docChanged) {
-        editor.view.dispatch(cleanTr);
-        safeTo = Math.max(safeFrom, safeTo + delta);
-      }
-    }
+  const docBefore = editor.state.doc;
+  const originalText = docBefore.textBetween(safeFrom, safeTo, '\n', '\n');
+
+  const hasBlockStyle = Boolean(
+    style && typeof style === 'object' && (
+      style.align !== undefined
+      || style.firstLine !== undefined
+      || style.lineHeight !== undefined
+      || style.paragraphStyle !== undefined
+      || style.shade !== undefined
+      || style.headingLevel !== undefined
+    )
+  );
+
+  const resolvedPre = docBefore.resolve(Math.min(safeFrom, docBefore.content.size));
+  const parentPre = resolvedPre.depth >= 1 ? resolvedPre.node(1) : null;
+  const isHeadingPre = parentPre?.type.name === 'heading'
+    || (Number(style?.headingLevel) >= 1 && Number(style?.headingLevel) <= 6);
+
+  /// 清理模型可能夹带的纯 Markdown 加粗/反引号符号及标题节点内的多余 # 前缀。
+  let cleanNewText = String(newText || '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1');
+  if (isHeadingPre) {
+    cleanNewText = cleanNewText.replace(/^\s*#{1,6}\s+/, '');
+  }
+  if (originalText === cleanNewText && !hasBlockStyle) {
+    return { hunkId, changed: false, added: 0, removed: 0 };
   }
 
-  const doc = editor.state.doc;
-  const originalText = doc.textBetween(safeFrom, safeTo, '\n', '\n');
+  /// 捕获被修改区间所在顶层块的真实原始基线快照（原地干净替换，绝不在页面保留红色删除线残影占用版面！）
+  const $s = docBefore.resolve(Math.min(safeFrom, docBefore.content.size));
+  const $e = docBefore.resolve(Math.min(safeTo, docBefore.content.size));
+  const blockStartPos = $s.depth >= 1 ? $s.before(1) : 0;
+  const blockEndPos = $e.depth >= 1 ? $e.after(1) : docBefore.content.size;
+  const { beforeNodesJSON } = extractBaselineBeforeSlice(editor, blockStartPos, blockEndPos, { ignoreUnitId: hunkId });
 
-  /// 若附带段落排版指令（居中、首行缩进、标题级别、行距），同步应用到所在段落。
-  if (style && typeof style === 'object') {
-    const $start = editor.state.doc.resolve(safeFrom);
-    if ($start.depth >= 1) {
-      const blkPos = $start.before(1);
-      const blkNode = editor.state.doc.nodeAt(blkPos);
-      if (blkNode?.isTextblock) {
-        const nextAttrs = { ...blkNode.attrs };
-        if (['left', 'center', 'right', 'justify'].includes(style.align)) nextAttrs.textAlign = style.align;
-        if (Number.isFinite(Number(style.firstLine))) nextAttrs.firstLine = Number(style.firstLine);
-        if (Number.isFinite(Number(style.lineHeight))) nextAttrs.lineHeight = Number(style.lineHeight);
-        if (style.paragraphStyle) nextAttrs.paragraphStyle = style.paragraphStyle;
-        if (style.shade) nextAttrs.shade = style.shade;
-        const targetType = Number(style.headingLevel) >= 1 && Number(style.headingLevel) <= 4 && editor.schema.nodes.heading
-          ? editor.schema.nodes.heading
-          : blkNode.type;
-        if (targetType === editor.schema.nodes.heading) nextAttrs.level = Number(style.headingLevel);
-        const tr = editor.state.tr.setMeta('skipRevision', true).setNodeMarkup(blkPos, targetType, nextAttrs);
-        if (tr.docChanged) editor.view.dispatch(tr);
-      }
-    }
-  }
-
-  /// 清理模型可能夹带的纯 Markdown 加粗/反引号符号。
-  const cleanNewText = String(newText || '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1');
-  if (originalText === cleanNewText) {
-    return { hunkId, changed: Boolean(style), added: 0, removed: 0 };
-  }
-
-  const markType = editor.schema.marks.aiChange;
-  const segments = computeDiffSegments(originalText, cleanNewText);
+  /// 提取段落内首个有效文本节点的样式（含原有黑色 #111827），防止首位置为空或局部替换时丢失原有颜色回退为标题默认蓝色。
   const resolved = editor.state.doc.resolve(Math.min(safeFrom, editor.state.doc.content.size));
   const parentBlock = resolved.depth >= 1 ? resolved.node(1) : null;
   const isHeadingTarget = parentBlock?.type.name === 'heading'
     || (Number(style?.headingLevel) >= 1 && Number(style?.headingLevel) <= 6);
 
-  /// 提取段落内首个有效文本节点的样式（含原有黑色 #111827），防止首位置为空或局部替换时丢失原有颜色回退为标题默认蓝色。
   let rawSampleMarks = resolved.nodeAfter?.marks || resolved.marks() || [];
   let existingBlockColor = '';
   editor.state.doc.nodesBetween(safeFrom, safeTo, node => {
@@ -959,102 +1264,243 @@ export async function streamDiffIntoRange(editor, { from, to, newText, summary =
     effectiveStyle.color = existingBlockColor || '#111827';
   }
   const styledSampleMarks = buildRunMarks(editor.schema, effectiveStyle, sampleMarks);
-  const hasRunStylePatch = Boolean(
-    effectiveStyle.fontFamily
-    || effectiveStyle.fontSize
-    || effectiveStyle.color
-    || typeof effectiveStyle.bold === 'boolean'
-    || typeof effectiveStyle.italic === 'boolean'
-    || typeof effectiveStyle.underline === 'boolean'
-  );
 
-  const deleteMark = markType.create({ id: hunkId, kind: 'delete', streaming: true, summary });
-  const insertMark = markType.create({ id: hunkId, kind: 'insert', streaming: true, summary });
-
-  let cursor = safeFrom;
-  const insertOps = [];
-  const initTr = editor.state.tr.setMeta('skipRevision', true);
-
-  for (const seg of segments) {
-    if (seg.kind === 'equal') {
-      const segEnd = Math.min(cursor + seg.text.length, safeTo);
-      /// 当改写同步附带字体/字号/颜色/加粗或针对标题块时，同步更新保留片段样式，确保新序号「2. 」与原标题文字「安装前的准备」颜色字号 100% 一致。
-      if (hasRunStylePatch && segEnd > cursor) {
-        editor.state.doc.nodesBetween(cursor, segEnd, (node, pos) => {
-          if (!node.isText) return;
-          const fromPos = Math.max(pos, cursor);
-          const toPos = Math.min(pos + node.nodeSize, segEnd);
-          if (toPos <= fromPos) return;
-          const base = node.marks.filter(m => !['aiChange', 'revision', 'commentAnchor'].includes(m.type.name));
-          const mergedMarks = buildRunMarks(editor.schema, effectiveStyle, base);
-          if (effectiveStyle.bold === false && editor.schema.marks.bold) initTr.removeMark(fromPos, toPos, editor.schema.marks.bold);
-          if (effectiveStyle.italic === false && editor.schema.marks.italic) initTr.removeMark(fromPos, toPos, editor.schema.marks.italic);
-          for (const m of mergedMarks) initTr.addMark(fromPos, toPos, m);
-        });
+  if (hasBlockStyle) {
+    const $start = editor.state.doc.resolve(safeFrom);
+    if ($start.depth >= 1) {
+      const blkPos = $start.before(1);
+      const blkNode = editor.state.doc.nodeAt(blkPos);
+      if (blkNode?.isTextblock) {
+        const nextAttrs = { ...blkNode.attrs };
+        if (['left', 'center', 'right', 'justify'].includes(style.align)) nextAttrs.textAlign = style.align;
+        if (Number.isFinite(Number(style.firstLine))) nextAttrs.firstLine = Number(style.firstLine);
+        if (Number.isFinite(Number(style.lineHeight))) nextAttrs.lineHeight = Number(style.lineHeight);
+        if (style.paragraphStyle) nextAttrs.paragraphStyle = style.paragraphStyle;
+        if (style.shade) nextAttrs.shade = style.shade;
+        let targetType = blkNode.type;
+        const hLvl = Number(style.headingLevel);
+        if (hLvl === 0 && editor.schema.nodes.paragraph) {
+          targetType = editor.schema.nodes.paragraph;
+          delete nextAttrs.level;
+          nextAttrs.wordStyleId = 'Normal';
+        } else if (hLvl >= 1 && hLvl <= 6 && editor.schema.nodes.heading) {
+          targetType = editor.schema.nodes.heading;
+          nextAttrs.level = hLvl;
+          nextAttrs.wordStyleId = `Heading${hLvl}`;
+        }
+        const tr = editor.state.tr.setMeta('skipRevision', true).setNodeMarkup(blkPos, targetType, nextAttrs);
+        if (tr.docChanged) editor.view.dispatch(tr);
       }
-      cursor = segEnd;
-    } else if (seg.kind === 'delete') {
-      const segEnd = Math.min(cursor + seg.text.length, safeTo);
-      if (segEnd > cursor) initTr.addMark(cursor, segEnd, deleteMark);
-      cursor = segEnd;
-    } else if (seg.kind === 'insert') {
-      insertOps.push({ anchor: cursor, text: seg.text });
     }
   }
 
-  if (initTr.docChanged) editor.view.dispatch(initTr);
-  setActiveAiHunk(editor, hunkId, true);
-
-  let insertedOffset = 0;
-  let totalAdded = 0;
+  const segments = computeDiffSegments(originalText, cleanNewText);
+  const totalAdded = segments.filter(s => s.kind === 'insert').reduce((sum, s) => sum + s.text.length, 0);
   const totalRemoved = segments.filter(s => s.kind === 'delete').reduce((sum, s) => sum + s.text.length, 0);
-  const totalToAdd = insertOps.reduce((sum, op) => sum + op.text.length, 0);
 
-  try {
-    const hbType = editor.schema.nodes.hardBreak;
-    for (const op of insertOps) {
-      const parts = hbType && op.text.includes('\n') ? op.text.split('\n') : [op.text];
-      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
-        if (pIdx > 0 && hbType) {
-          if (signal?.aborted) throw new DOMException('已停止生成', 'AbortError');
-          const pos = Math.min(op.anchor + insertedOffset, editor.state.doc.content.size);
-          const hbMarks = hbType.allowsMarkType?.(markType) ? [insertMark] : [];
-          const hbNode = hbType.create(null, null, hbMarks);
-          const tr = editor.state.tr.setMeta('skipRevision', true).setMeta('addToHistory', false).insert(pos, hbNode);
-          editor.view.dispatch(tr);
-          insertedOffset += hbNode.nodeSize;
-          totalAdded += 1;
-        }
-        const segText = parts[pIdx];
-        if (!segText) continue;
-        const chars = [...segText];
-        const stepSize = chars.length > 80 ? 5 : chars.length > 30 ? 3 : 2;
-        for (let i = 0; i < chars.length; i += stepSize) {
-          if (signal?.aborted) throw new DOMException('已停止生成', 'AbortError');
-          const chunk = chars.slice(i, i + stepSize).join('');
-          const pos = Math.min(op.anchor + insertedOffset, editor.state.doc.content.size);
-          const textNode = editor.schema.text(chunk, insertMark.addToSet(styledSampleMarks));
-          const tr = editor.state.tr
-            .setMeta('skipRevision', true)
-            .setMeta('addToHistory', i === 0 && pIdx === 0 && insertedOffset === 0)
-            .insert(pos, textNode);
-          editor.view.dispatch(tr);
-          insertedOffset += chunk.length;
-          totalAdded += chunk.length;
-          onProgress?.({ hunkId, added: totalAdded, totalToAdd });
-          await sleep(speedMs, signal);
-        }
-      }
-    }
-  } finally {
-    if (finalize) finalizeAiHunkStreaming(editor, hunkId);
+  const hbType = editor.schema.nodes.hardBreak;
+  const parts = hbType && cleanNewText.includes('\n') ? cleanNewText.split('\n') : [cleanNewText];
+  const replacementInline = [];
+  for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+    if (pIdx > 0 && hbType) replacementInline.push(hbType.create());
+    if (parts[pIdx]) replacementInline.push(editor.schema.text(parts[pIdx], styledSampleMarks));
   }
+
+  if (signal?.aborted) throw new DOMException('已停止生成', 'AbortError');
+  const replaceTr = editor.state.tr.setMeta('skipRevision', true);
+  if (replacementInline.length) {
+    replaceTr.replaceWith(safeFrom, safeTo, replacementInline);
+  } else if (safeTo > safeFrom) {
+    replaceTr.delete(safeFrom, safeTo);
+  }
+  if (replaceTr.docChanged) editor.view.dispatch(replaceTr);
+
+  // 计算替换后的顶层块精确范围，并注册原地快照审阅块（支持「⇄ 对比原样」、一键接受消隐底色与一键拒绝无损回滚）
+  const afterDoc = editor.state.doc;
+  const afterEndMapped = replaceTr.mapping.map(blockEndPos, -1);
+  const afterStartPos = Math.max(0, Math.min(blockStartPos, afterDoc.content.size));
+  const afterEndPos = Math.max(afterStartPos, Math.min(afterEndMapped, afterDoc.content.size));
+  const afterNodesJSON = [];
+  afterDoc.forEach((node, offset) => {
+    const end = offset + node.nodeSize;
+    if (end > afterStartPos && offset < afterEndPos) {
+      afterNodesJSON.push(stripAiMarksFromNodeJSON(node.toJSON()));
+    }
+  });
+
+  const stageTr = editor.state.tr.setMeta('skipRevision', true).setMeta('addToHistory', false);
+  stageTr.setMeta(aiDiffPluginKey, {
+    addStageUnit: {
+      id: hunkId,
+      kind: 'replace_slice',
+      from: afterStartPos,
+      to: afterEndPos,
+      slices: [{
+        from: afterStartPos,
+        to: afterEndPos,
+        beforeNodesJSON,
+        afterNodesJSON,
+      }],
+      summary,
+      detail: '内容改写',
+      beforeDesc: originalText.trim().slice(0, 80),
+      afterDesc: cleanNewText.trim().slice(0, 80),
+      added: totalAdded,
+      removed: totalRemoved,
+      insertedText: cleanNewText.trim().slice(0, 160),
+      deletedText: originalText.trim().slice(0, 160),
+      previewOriginal: false,
+      createdAt: Date.now(),
+    },
+  });
+  editor.view.dispatch(stageTr);
+  if (finalize) setActiveAiHunk(editor, hunkId, true);
+  onProgress?.({ hunkId, added: totalAdded, totalToAdd: totalAdded });
 
   return { hunkId, changed: true, added: totalAdded, removed: totalRemoved };
 }
 
 /**
- * @brief 根据 run 样式配置生成 TipTap 原生字符标记数组（加粗、斜体、字体、字号、颜色、高亮）。
+ * @brief 将 wrapMode（inline/square/tight/through/topAndBottom/behind/inFront）与对齐转换为原生 Word wp:anchor 浮动配置。
+ */
+export function buildWordFloatingAttr(spec = {}) {
+  const mode = String(spec.wrapMode || spec.wrap || 'inline').trim();
+  if (!mode || mode === 'inline') return null;
+  const hAlign = ['left', 'center', 'right', 'inside', 'outside'].includes(spec.floatAlign || spec.align)
+    ? (spec.floatAlign || spec.align)
+    : 'right';
+  const hRel = ['character', 'column', 'margin', 'page', 'leftMargin', 'rightMargin'].includes(spec.horizontalRelative)
+    ? spec.horizontalRelative
+    : 'column';
+  const vRel = ['paragraph', 'line', 'margin', 'page', 'topMargin', 'bottomMargin'].includes(spec.verticalRelative)
+    ? spec.verticalRelative
+    : 'paragraph';
+  const horizontal = Number.isFinite(Number(spec.offsetX))
+    ? { relative: hRel, offset: Number(spec.offsetX) }
+    : { relative: hRel, align: hAlign };
+  const vertical = Number.isFinite(Number(spec.offsetY))
+    ? { relative: vRel, offset: Number(spec.offsetY) }
+    : (['top', 'center', 'bottom'].includes(spec.verticalPosition)
+        ? { relative: vRel, align: spec.verticalPosition }
+        : { relative: vRel, offset: 4 });
+  const isNoneWrap = mode === 'behind' || mode === 'inFront' || mode === 'none';
+  return objectFloating({
+    horizontal,
+    vertical,
+    wrap: isNoneWrap ? 'none' : mode,
+    wrapSide: ['bothSides', 'left', 'right', 'largest'].includes(spec.wrapSide) ? spec.wrapSide : 'bothSides',
+    behindDoc: mode === 'behind',
+    distance: { top: 6, right: 12, bottom: 6, left: 12, ...(spec.wrapDistance || {}) },
+    relativeHeight: mode === 'behind' ? 251657216 : 251659264,
+    allowOverlap: spec.allowOverlap !== false,
+    layoutInCell: true,
+  });
+}
+
+/**
+ * @brief 解析首字下沉参数（支持 "none"、"drop"、"margin"、"drop:3"、"margin:3:4" 或 { mode, lines, hSpace }）。
+ */
+export function parseWordDropCapSpec(rawVal) {
+  if (!rawVal || rawVal === 'none' || rawVal === 'false' || rawVal === false) return null;
+  if (typeof rawVal === 'object') {
+    if (!rawVal.mode || rawVal.mode === 'none') return null;
+    return {
+      mode: rawVal.mode === 'margin' ? 'margin' : 'drop',
+      lines: Math.max(1, Math.min(10, Math.round(Number(rawVal.lines) || 3))),
+      hSpace: Math.max(0, Math.min(72, Number(rawVal.hSpace) || 4)),
+    };
+  }
+  const parts = String(rawVal).trim().split(/[:：]/);
+  const modeStr = parts[0]?.toLowerCase();
+  if (!modeStr || modeStr === 'none' || modeStr === 'false') return null;
+  return {
+    mode: modeStr === 'margin' ? 'margin' : 'drop',
+    lines: Math.max(1, Math.min(10, Math.round(Number(parts[1]) || 3))),
+    hSpace: Math.max(0, Math.min(72, parts[2] !== undefined && Number.isFinite(Number(parts[2])) ? Number(parts[2]) : 4)),
+  };
+}
+
+/**
+ * @brief 按原生 OOXML / Microsoft Word 标准，将带 wordDropCap 的多字符段落拆分为「单字浮动首字框段落 + 剩余正文段落」双段组合，
+ *        确保多页流式画布（height:0 浮动绕排）与 Microsoft Word 打开 .docx 时均呈现真正的首字下沉效果。
+ */
+export function splitParagraphNodeForDropCap(schema, pmNode) {
+  const dc = pmNode?.attrs?.wordDropCap;
+  if (!dc || pmNode.type.name !== 'paragraph') return pmNode ? [pmNode] : [];
+  const fullChars = [...pmNode.textContent.trimStart()];
+  if (fullChars.length < 2) return [pmNode];
+
+  let stripped = false;
+  let leadChar = '';
+  let leadMarks = [];
+  const restChildren = [];
+  pmNode.forEach(ch => {
+    if (!stripped && ch.isText && ch.text.trim()) {
+      const trimmedLead = ch.text.replace(/^\s+/, '');
+      const glyphs = [...trimmedLead];
+      leadChar = glyphs[0];
+      leadMarks = ch.marks;
+      stripped = true;
+      const remain = glyphs.slice(1).join('');
+      if (remain) restChildren.push(schema.text(remain, ch.marks));
+    } else if (stripped || !ch.isText || ch.text.trim()) {
+      restChildren.push(ch);
+    }
+  });
+  if (!leadChar) return [pmNode];
+
+  const basePt = parseFloat(leadMarks.find(m => m.type.name === 'textStyle')?.attrs?.fontSize) || 12;
+  const dropPt = Math.round(basePt * (Number(dc.lines) || 3) * 1.05 * 2) / 2;
+  const dropMarks = buildRunMarks(schema, { fontSize: `${dropPt}pt`, bold: true }, leadMarks);
+  const frameNode = schema.nodes.paragraph.create(
+    { wordDropCap: dc, spaceBefore: 0, spaceAfter: 0, firstLine: null },
+    [schema.text(leadChar, dropMarks)],
+  );
+  const restNode = schema.nodes.paragraph.create(
+    { ...pmNode.attrs, wordDropCap: null, firstLine: null },
+    restChildren,
+  );
+  return [frameNode, restNode];
+}
+
+export function expandWordBlockNodes(schema, block, insertMark) {
+  const single = buildWordBlockNode(schema, block, insertMark);
+  if (!single) return [];
+  return splitParagraphNodeForDropCap(schema, single);
+}
+
+/**
+ * @brief 解析段落边框配置（支持 "true"、"#dc2626"、"double:#dc2626"、"thick:#dc2626" 或 { style, width, color, space }）。
+ */
+export function parseWordParagraphBorderSpec(rawVal, defaultHex = 'd1d5db', defaultWidthPt = 0.75, defaultSpace = 6) {
+  if (rawVal === false || rawVal === 'false' || rawVal === 'none' || rawVal === '') return null;
+  if (rawVal && typeof rawVal === 'object') {
+    const rawStyle = String(rawVal.style || 'single').trim();
+    const style = ['single', 'double', 'thick', 'dotted', 'dashed', 'dotDash', 'wave'].includes(rawStyle)
+      ? (rawStyle === 'dashed' ? 'dash' : rawStyle)
+      : 'single';
+    const widthPt = Number.isFinite(Number(rawVal.width)) ? Math.max(0.25, Math.min(12, Number(rawVal.width))) : defaultWidthPt;
+    const hexMatch = String(rawVal.color || '').trim().match(/^#?([0-9a-f]{6})$/i);
+    const color = hexMatch ? hexMatch[1].toLowerCase() : defaultHex;
+    const space = Number.isFinite(Number(rawVal.space)) ? Math.max(0, Math.min(31, Math.round(Number(rawVal.space)))) : defaultSpace;
+    return { style, size: Math.max(2, Math.round(widthPt * 8)), space, color };
+  }
+  const str = String(rawVal ?? '').trim();
+  const prefixed = str.match(/^(single|double|thick|dotted|dashed|dash|wave)\s*[:：]\s*#?([0-9a-f]{6})?(?:\s*[:：]\s*(\d+(?:\.\d+)?))?$/i);
+  if (prefixed) {
+    const rawS = prefixed[1].toLowerCase();
+    const style = rawS === 'dashed' ? 'dash' : rawS;
+    const color = (prefixed[2] || defaultHex).toLowerCase();
+    const widthPt = prefixed[3] ? Math.max(0.25, Math.min(12, Number(prefixed[3]))) : (style === 'thick' ? 2.25 : style === 'double' ? 1.5 : defaultWidthPt);
+    return { style, size: Math.max(2, Math.round(widthPt * 8)), space: defaultSpace, color };
+  }
+  const hexOnly = str.match(/^#?([0-9a-f]{6})$/i);
+  const color = hexOnly ? hexOnly[1].toLowerCase() : defaultHex;
+  return { style: 'single', size: Math.max(2, Math.round(defaultWidthPt * 8)), space: defaultSpace, color };
+}
+
+/**
+ * @brief 根据 run 样式配置生成 TipTap 原生字符标记数组（加粗、斜体、线型下划线、字间距、字符缩放、字符边框、文字效果、双行合一、字体、字号、颜色、高亮）。
  */
 export function buildRunMarks(schema, spec = {}, baseMarks = []) {
   let marks = [...baseMarks];
@@ -1062,12 +1508,35 @@ export function buildRunMarks(schema, spec = {}, baseMarks = []) {
   if (spec.bold && schema.marks.bold) add(schema.marks.bold.create());
   if (spec.italic && schema.marks.italic) add(schema.marks.italic.create());
   if (spec.strike && schema.marks.strike) add(schema.marks.strike.create());
-  if (spec.underline && (schema.marks.wordUnderline || schema.marks.underline)) {
+  const wantUnderline = (spec.underline && spec.underline !== 'none' && spec.underline !== 'false')
+    || (spec.underlineStyle && spec.underlineStyle !== 'none');
+  if (wantUnderline && (schema.marks.wordUnderline || schema.marks.underline)) {
     const u = schema.marks.wordUnderline || schema.marks.underline;
-    add(u.create());
+    const uStyle = wordUnderlineStyle(
+      typeof spec.underlineStyle === 'string'
+        ? spec.underlineStyle
+        : (typeof spec.underline === 'string' && spec.underline !== 'true' ? spec.underline : 'single'),
+    );
+    const uColor = wordUnderlineColor(spec.underlineColor);
+    add(u.create({ style: uStyle, ...(uColor ? { color: uColor } : {}) }));
   }
-  if (spec.highlight && schema.marks.highlight) {
-    add(schema.marks.highlight.create({ color: typeof spec.highlight === 'string' ? spec.highlight : '#fff3bf' }));
+  if (spec.superscript && schema.marks.superscript) add(schema.marks.superscript.create());
+  if (spec.subscript && schema.marks.subscript) add(schema.marks.subscript.create());
+  if (spec.characterBorder && schema.marks.characterBorder) {
+    add(schema.marks.characterBorder.create());
+  }
+  if (spec.textEffect && typeof spec.textEffect === 'object' && schema.marks.wordTextEffect) {
+    const normalizedEff = wordTextEffect(spec.textEffect);
+    if (normalizedEff) add(schema.marks.wordTextEffect.create({ effect: normalizedEff }));
+  }
+  if (spec.highlight && spec.highlight !== 'false' && spec.highlight !== 'none' && schema.marks.highlight) {
+    add(schema.marks.highlight.create({ color: typeof spec.highlight === 'string' && spec.highlight !== 'true' ? spec.highlight : '#fff3bf' }));
+  }
+  const rawHref = spec.href !== undefined ? spec.href : spec.link;
+  if ((rawHref === false || rawHref === 'false' || rawHref === 'none') && schema.marks.link) {
+    marks = marks.filter(m => m.type.name !== 'link');
+  } else if (typeof rawHref === 'string' && /^(https?:\/\/|mailto:|tel:|#)/i.test(rawHref.trim()) && schema.marks.link) {
+    add(schema.marks.link.create({ href: rawHref.trim() }));
   }
   /// 继承 baseMarks 中已有的 textStyle 属性（尤其是原有的黑色 color: #111827），防止仅改字号/字体时覆盖丢失颜色而回退为标题默认蓝色！
   const existingTs = marks.find(m => m.type.name === 'textStyle')?.attrs || {};
@@ -1075,8 +1544,31 @@ export function buildRunMarks(schema, spec = {}, baseMarks = []) {
   if (spec.fontFamily) tsAttrs.fontFamily = spec.fontFamily;
   if (spec.fontSize) tsAttrs.fontSize = /^\d+(\.\d+)?$/.test(String(spec.fontSize)) ? `${spec.fontSize}pt` : String(spec.fontSize);
   if (spec.color && /^#[0-9a-f]{3,8}$/i.test(String(spec.color))) tsAttrs.color = spec.color;
+  if (spec.backgroundColor && /^#[0-9a-f]{3,8}$/i.test(String(spec.backgroundColor))) tsAttrs.backgroundColor = spec.backgroundColor;
+  if (spec.letterSpacing !== undefined) {
+    tsAttrs.letterSpacing = (spec.letterSpacing === null || spec.letterSpacing === 0) ? null : Number(spec.letterSpacing);
+  }
+  if (spec.textScale !== undefined) {
+    const sc = Number(spec.textScale);
+    tsAttrs.textScale = (spec.textScale === null || sc === 100) ? null : (Number.isFinite(sc) && sc >= 1 && sc <= 600 ? sc : null);
+  }
+  if (spec.textPosition !== undefined) {
+    const tp = Number(spec.textPosition);
+    tsAttrs.textPosition = (spec.textPosition === null || tp === 0) ? null : (Number.isFinite(tp) ? tp : null);
+  }
+  if (spec.eastAsianCombine) {
+    tsAttrs.eastAsianCombine = typeof spec.eastAsianCombine === 'object'
+      ? spec.eastAsianCombine
+      : {
+          brackets: ['round', 'square', 'angle', 'curly'].includes(spec.eastAsianCombine) ? spec.eastAsianCombine : 'none',
+          count: Math.max(2, String(spec.text || '').length),
+        };
+  }
+  if (spec.eastAsianVertical) {
+    tsAttrs.eastAsianVertical = { fit: true };
+  }
   for (const key of Object.keys(tsAttrs)) {
-    if (tsAttrs[key] == null || tsAttrs[key] === '') delete tsAttrs[key];
+    if (tsAttrs[key] == null || tsAttrs[key] === '' || Number.isNaN(tsAttrs[key])) delete tsAttrs[key];
   }
   if (Object.keys(tsAttrs).length && schema.marks.textStyle) {
     add(schema.marks.textStyle.create(tsAttrs));
@@ -1088,25 +1580,58 @@ export function buildRunMarks(schema, spec = {}, baseMarks = []) {
  * @brief 将一个块内的 text / runs / boldPrefix 规范化为带样式的 run 数组，同时清除残留 Markdown 符号。
  */
 function normalizeBlockRuns(block, defaultStyle = {}) {
+  const inheritedStyle = {
+    ...defaultStyle,
+    ...(block.letterSpacing !== undefined ? { letterSpacing: block.letterSpacing } : {}),
+    ...(block.textScale !== undefined ? { textScale: block.textScale } : {}),
+    ...(block.underlineStyle ? { underlineStyle: block.underlineStyle } : {}),
+    ...(block.underlineColor ? { underlineColor: block.underlineColor } : {}),
+    ...(block.underline ? { underline: block.underline } : {}),
+    ...(block.characterBorder ? { characterBorder: true } : {}),
+    ...(block.textEffect ? { textEffect: block.textEffect } : {}),
+  };
   if (Array.isArray(block.runs) && block.runs.length) {
     const out = [];
     for (const r of block.runs) {
-      if (!r || !r.text) continue;
+      if (!r) continue;
+      if (r.equation) {
+        out.push({ ...inheritedStyle, ...r, equation: String(r.equation).trim(), text: '' });
+        continue;
+      }
+      if (r.field) {
+        out.push({ ...inheritedStyle, ...r, field: String(r.field).trim(), text: '' });
+        continue;
+      }
+      if (r.control || r.checkbox !== undefined) {
+        const ctrlSpec = r.control && typeof r.control === 'object'
+          ? r.control
+          : { kind: 'checkbox', checked: Boolean(r.checkbox), text: String(r.text || '') };
+        out.push({ ...inheritedStyle, ...r, control: ctrlSpec, text: '' });
+        continue;
+      }
+      if (r.bookmark) {
+        out.push({ bookmark: String(r.bookmark).trim(), text: '' });
+        continue;
+      }
+      if (!r.text) continue;
       const parsed = parseInlineRuns(r.text);
       for (const p of parsed) {
-        out.push({ ...defaultStyle, ...r, ...p, bold: Boolean(defaultStyle.bold || r.bold || p.bold), italic: Boolean(defaultStyle.italic || r.italic || p.italic) });
+        out.push({ ...inheritedStyle, ...r, ...p, bold: Boolean(inheritedStyle.bold || r.bold || p.bold), italic: Boolean(inheritedStyle.italic || r.italic || p.italic) });
       }
     }
     return out;
   }
   const out = [];
+  if (block.bookmark) {
+    out.push({ bookmark: String(block.bookmark).trim(), text: '' });
+  }
   if (block.boldPrefix) {
-    out.push({ ...defaultStyle, text: String(block.boldPrefix), bold: true });
+    out.push({ ...inheritedStyle, text: String(block.boldPrefix), bold: true });
   }
   const text = String(block.text ?? '').trim();
   if (text) {
     for (const p of parseInlineRuns(text)) {
-      out.push({ ...defaultStyle, ...p, bold: Boolean(defaultStyle.bold || p.bold), italic: Boolean(defaultStyle.italic || p.italic) });
+      out.push({ ...inheritedStyle, ...p, bold: Boolean(inheritedStyle.bold || p.bold), italic: Boolean(inheritedStyle.italic || p.italic) });
     }
   }
   return out;
@@ -1226,13 +1751,121 @@ export function computeSmartTableLayout(headers = [], rows = [], { columnWidths 
 }
 
 /**
+ * @brief 计算表格内简单 Word 域公式（如 =SUM(ABOVE), =AVERAGE(ABOVE), =SUM(LEFT), =COUNT(ABOVE), =MAX(ABOVE), =MIN(ABOVE)）的初始值。
+ */
+export function evaluateSimpleWordTableFormula(formulaStr, numericGrid, rIdx, cIdx) {
+  const clean = String(formulaStr || '').trim().replace(/^=\s*/, '');
+  const m = clean.match(/^(SUM|AVERAGE|COUNT|MAX|MIN|PRODUCT)\s*\(\s*(ABOVE|BELOW|LEFT|RIGHT)\s*\)$/i);
+  if (!m) return '0';
+  const fn = m[1].toUpperCase();
+  const dir = m[2].toUpperCase();
+  const nums = [];
+  const pushCell = val => {
+    const cleaned = String(val ?? '').replace(/[,¥$€£%\s]/g, '');
+    if (cleaned !== '' && Number.isFinite(Number(cleaned))) nums.push(Number(cleaned));
+  };
+  if (dir === 'ABOVE') {
+    for (let r = 0; r < rIdx; r++) pushCell(numericGrid[r]?.[cIdx]);
+  } else if (dir === 'BELOW') {
+    for (let r = rIdx + 1; r < numericGrid.length; r++) pushCell(numericGrid[r]?.[cIdx]);
+  } else if (dir === 'LEFT') {
+    for (let c = 0; c < cIdx; c++) pushCell(numericGrid[rIdx]?.[c]);
+  } else if (dir === 'RIGHT') {
+    const rowLen = numericGrid[rIdx]?.length || 0;
+    for (let c = cIdx + 1; c < rowLen; c++) pushCell(numericGrid[rIdx]?.[c]);
+  }
+  if (!nums.length) return '0';
+  let result = 0;
+  if (fn === 'SUM') result = nums.reduce((a, b) => a + b, 0);
+  else if (fn === 'AVERAGE') result = nums.reduce((a, b) => a + b, 0) / nums.length;
+  else if (fn === 'COUNT') result = nums.length;
+  else if (fn === 'MAX') result = Math.max(...nums);
+  else if (fn === 'MIN') result = Math.min(...nums);
+  else if (fn === 'PRODUCT') result = nums.reduce((a, b) => a * b, 1);
+  return Number.isInteger(result) ? String(result) : result.toFixed(2).replace(/\.?0+$/, '');
+}
+
+function defaultWordFieldPreview(instruction, explicitValue) {
+  if (explicitValue !== undefined && explicitValue !== null && String(explicitValue) !== '') {
+    return String(explicitValue);
+  }
+  const trimmed = String(instruction || '').trim();
+  const head = trimmed.replace(/^=/, '=').split(/\s+/)[0].toUpperCase();
+  if (head === 'PAGE' || head === 'NUMPAGES' || head === 'SECTIONPAGES' || head === 'SEQ') return '1';
+  if (head === 'DATE') return new Date().toLocaleDateString('zh-CN');
+  if (head === 'TIME') return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  if (head === 'STYLEREF') return '章节标题';
+  if (head.startsWith('=')) return '0';
+  return `«${head || 'FIELD'}»`;
+}
+
+/**
  * @brief 将单个 WordBlock 构建为完整的原生 TipTap/ProseMirror 节点（支持原生 Word 样式、比例列宽、对齐、单元格内边距与行高等）。
  */
 export function buildWordBlockNode(schema, block, insertMark) {
   const makeInlineNodes = (runs, defaultStyle = {}) => {
     const nodes = [];
     const hbType = schema.nodes.hardBreak;
+    const eqType = schema.nodes.wordEquation;
+    const fieldType = schema.nodes.wordField;
+    const ctrlType = schema.nodes.wordContentControl;
+    const bmType = schema.nodes.bookmark;
     for (const run of runs) {
+      if (run.bookmark && bmType) {
+        const bmName = String(run.bookmark).replace(/[^A-Za-z0-9_\u4e00-\u9fa5]/g, '_').slice(0, 40);
+        if (bmName) {
+          nodes.push(bmType.create({ name: bmName, edge: 'point' }));
+        }
+        continue;
+      }
+      if (run.field && fieldType) {
+        const instr = String(run.field).trim();
+        if (instr) {
+          const base = buildRunMarks(schema, { ...defaultStyle, ...run });
+          const fMarks = (insertMark ? insertMark.addToSet(base) : base)
+            .filter(m => !fieldType.allowsMarkType || fieldType.allowsMarkType(m.type));
+          nodes.push(fieldType.create({
+            instruction: ` ${instr} `,
+            value: defaultWordFieldPreview(instr, run.value),
+          }, null, fMarks));
+          continue;
+        }
+      }
+      if (run.control && ctrlType) {
+        const rawCtrl = run.control;
+        const normalizedItems = Array.isArray(rawCtrl.items)
+          ? rawCtrl.items.map(it => (typeof it === 'string' ? { label: it, value: it } : it))
+          : [];
+        const ctrl = normalizeContentControl({
+          kind: rawCtrl.kind || 'text',
+          text: rawCtrl.text ?? (rawCtrl.kind === 'dropDownList' && normalizedItems[0] ? normalizedItems[0].label : ''),
+          name: rawCtrl.name || rawCtrl.title || '',
+          tag: rawCtrl.tag || '',
+          items: normalizedItems,
+          checked: Boolean(rawCtrl.checked),
+          locked: Boolean(rawCtrl.locked),
+        });
+        if (ctrl) {
+          const base = buildRunMarks(schema, { ...defaultStyle, ...run });
+          const cMarks = (insertMark ? insertMark.addToSet(base) : base)
+            .filter(m => !ctrlType.allowsMarkType || ctrlType.allowsMarkType(m.type));
+          nodes.push(ctrlType.create({ control: ctrl }, null, cMarks));
+          continue;
+        }
+      }
+      if (run.equation && eqType) {
+        const expr = String(run.equation).trim();
+        if (!expr) continue;
+        try {
+          const xml = createOfficeMath(expr, Boolean(run.display));
+          const eqMarks = insertMark && eqType.allowsMarkType?.(insertMark.type) ? [insertMark] : [];
+          nodes.push(eqType.create({ xml, linear: expr, display: Boolean(run.display) }, null, eqMarks));
+          continue;
+        } catch {
+          run.text = expr;
+          run.italic = true;
+        }
+      }
       if (!run.text) continue;
       const base = buildRunMarks(schema, { ...defaultStyle, ...run });
       const marks = insertMark ? insertMark.addToSet(base) : base;
@@ -1252,19 +1885,97 @@ export function buildWordBlockNode(schema, block, insertMark) {
 
   const paraAttrs = (extra = {}) => {
     const attrs = { ...extra };
-    if (['left', 'center', 'right', 'justify'].includes(block.align)) attrs.textAlign = block.align;
-    if (Number.isFinite(Number(block.firstLine)) && Number(block.firstLine) > 0) attrs.firstLine = Number(block.firstLine);
-    if (Number.isFinite(Number(block.indentLeft)) && Number(block.indentLeft) > 0) attrs.indentLeft = Number(block.indentLeft);
-    if (Number.isFinite(Number(block.lineHeight)) && Number(block.lineHeight) >= 0.8) attrs.lineHeight = Number(block.lineHeight);
+    if (block.align === 'distributed') {
+      attrs.textAlign = 'justify';
+      attrs.wordDistributed = true;
+    } else if (['left', 'center', 'right', 'justify'].includes(block.align)) {
+      attrs.textAlign = block.align;
+    }
+    const parsedDc = parseWordDropCapSpec(block.dropCap);
+    if (parsedDc) {
+      attrs.wordDropCap = parsedDc;
+    }
+    if (Number.isFinite(Number(block.firstLine)) && Number(block.firstLine) !== 0) attrs.firstLine = Number(block.firstLine);
+    if (Number.isFinite(Number(block.hanging)) && Number(block.hanging) > 0) {
+      attrs.firstLine = -Math.abs(Number(block.hanging));
+      if (!Number.isFinite(Number(block.indentLeft))) attrs.indentLeft = Math.abs(Number(block.hanging));
+    }
+    if (Number.isFinite(Number(block.indentLeft))) attrs.indentLeft = Number(block.indentLeft);
+    if (Number.isFinite(Number(block.indentRight))) attrs.indentRight = Number(block.indentRight);
+    if (Number.isFinite(Number(block.lineHeight)) && Number(block.lineHeight) >= 0.5) attrs.lineHeight = Number(block.lineHeight);
+    if (Number.isFinite(Number(block.lineSpacingPoints)) && Number(block.lineSpacingPoints) > 0) {
+      attrs.lineSpacingPoints = Number(block.lineSpacingPoints);
+      attrs.lineSpacingRule = block.lineSpacingRule === 'atLeast' ? 'atLeast' : 'exact';
+    }
     if (Number.isFinite(Number(block.spaceBefore))) attrs.spaceBefore = Number(block.spaceBefore);
     if (Number.isFinite(Number(block.spaceAfter))) attrs.spaceAfter = Number(block.spaceAfter);
     if (block.shade || block.shading) attrs.shade = block.shade || block.shading;
-    if (block.paragraphBorders) attrs.paragraphBorders = block.paragraphBorders;
+    if (block.paragraphBorders) {
+      attrs.paragraphBorders = block.paragraphBorders;
+    } else if (
+      block.borderBottom !== undefined
+      || block.borderTop !== undefined
+      || block.borderLeft !== undefined
+      || block.borderRight !== undefined
+      || block.borderBox !== undefined
+    ) {
+      const bObj = {};
+      if (block.borderBox !== undefined) {
+        const edge = parseWordParagraphBorderSpec(block.borderBox, 'cbd5e1', 0.75, 6);
+        if (edge) {
+          bObj.top = edge;
+          bObj.right = { ...edge, space: 8 };
+          bObj.bottom = edge;
+          bObj.left = { ...edge, space: 8 };
+        }
+      }
+      if (block.borderTop !== undefined) {
+        const edge = parseWordParagraphBorderSpec(block.borderTop, 'd1d5db', 0.75, 6);
+        if (edge) bObj.top = edge;
+      }
+      if (block.borderRight !== undefined) {
+        const edge = parseWordParagraphBorderSpec(block.borderRight, 'd1d5db', 0.75, 8);
+        if (edge) bObj.right = edge;
+      }
+      if (block.borderBottom !== undefined) {
+        const edge = parseWordParagraphBorderSpec(block.borderBottom, 'd1d5db', 0.75, 6);
+        if (edge) bObj.bottom = edge;
+      }
+      if (block.borderLeft !== undefined) {
+        const edge = parseWordParagraphBorderSpec(block.borderLeft, '4b5563', 2.25, 8);
+        if (edge) bObj.left = edge;
+      }
+      if (Object.keys(bObj).length) attrs.paragraphBorders = bObj;
+    }
     if (block.wordStyleId) attrs.wordStyleId = block.wordStyleId;
     if (block.paragraphStyle) attrs.paragraphStyle = block.paragraphStyle;
     if (block.keepNext) attrs.keepNext = true;
+    if (block.keepLines) attrs.keepLines = true;
+    if (typeof block.widowControl === 'boolean') attrs.widowControl = block.widowControl;
+    if (block.pageBreakBefore) attrs.pageBreakBefore = true;
+    if (block.pageBreakAfter) attrs.pageBreakAfter = true;
     return attrs;
   };
+
+  if (block.type === 'pageBreak' && schema.nodes.pageBreak) {
+    const kind = ['page', 'column', 'section', 'continuousSection'].includes(block.kind) ? block.kind : 'page';
+    return schema.nodes.pageBreak.create({ kind });
+  }
+
+  if (block.type === 'equation' && schema.nodes.wordEquation) {
+    const expr = String(block.expression || block.equation || block.text || '').trim();
+    if (!expr) return null;
+    const inlineRuns = [{ equation: expr, display: block.display !== false }];
+    if (block.number) {
+      inlineRuns.push({ text: `    ${String(block.number).trim()}`, color: '#374151' });
+    }
+    const content = makeInlineNodes(inlineRuns);
+    return schema.nodes.paragraph.create(paraAttrs({
+      textAlign: block.align || 'center',
+      spaceBefore: 6,
+      spaceAfter: 6,
+    }), content);
+  }
 
   if (block.type === 'title') {
     const style = { bold: true, fontFamily: block.fontFamily || '黑体', fontSize: block.fontSize || '22pt', color: block.color || '#111827' };
@@ -1290,7 +2001,7 @@ export function buildWordBlockNode(schema, block, insertMark) {
   }
 
   if (block.type === 'heading' && schema.nodes.heading) {
-    const level = Math.min(4, Math.max(1, Number(block.level) || 1));
+    const level = Math.min(6, Math.max(1, Number(block.level) || 1));
     const style = {
       bold: block.bold !== false,
       color: block.color || '#111827',
@@ -1369,96 +2080,256 @@ export function buildWordBlockNode(schema, block, insertMark) {
     return schema.nodes.horizontalRule.create();
   }
 
-  if ((block.type === 'bulletList' || block.type === 'orderedList') && schema.nodes[block.type] && schema.nodes.listItem) {
-    const items = (Array.isArray(block.items) ? block.items : [])
-      .map(item => (typeof item === 'string' ? { text: item } : item))
-      .filter(item => item && (item.text || item.boldPrefix || item.runs?.length));
-    if (!items.length) return null;
-    const listItems = items.map(item => {
-      const content = makeInlineNodes(normalizeBlockRuns(item));
-      const p = schema.nodes.paragraph.create({ lineHeight: block.lineHeight || 1.5, spaceAfter: 3 }, content);
-      return schema.nodes.listItem.create(null, [p]);
+  if (block.type === 'textbox' && schema.nodes.wordTextBox) {
+    const rawText = String(block.text || '').trim();
+    const lines = rawText ? rawText.split(/\r?\n/) : [];
+    const innerParagraphs = Array.isArray(block.blocks) && block.blocks.length
+      ? block.blocks.map(sub => buildWordBlockNode(schema, sub, null)).filter(Boolean).map(n => n.toJSON())
+      : lines.map(line => {
+          const pRuns = normalizeBlockRuns({ text: line }, {
+            ...(block.bold ? { bold: true } : {}),
+            ...(block.italic ? { italic: true } : {}),
+            ...(block.fontFamily ? { fontFamily: block.fontFamily } : {}),
+            fontSize: block.fontSize || '10.5pt',
+            color: block.color || '#1f2937',
+          });
+          return schema.nodes.paragraph.create(
+            { textAlign: ['left', 'center', 'right', 'justify'].includes(block.textAlign) ? block.textAlign : 'left', lineHeight: 1.4, spaceBefore: 0, spaceAfter: 2 },
+            makeInlineNodes(pRuns),
+          ).toJSON();
+        });
+    const plainJoined = Array.isArray(block.blocks) && block.blocks.length
+      ? block.blocks.map(b => String(b.text || '').trim()).filter(Boolean).join('\n')
+      : lines.join('\n');
+    const floating = buildWordFloatingAttr(block);
+    const tbWidth = Math.max(48, Math.min(560, Math.round(Number(block.width) || 240)));
+    const tbHeight = Math.max(28, Math.min(720, Math.round(Number(block.height) || Math.max(64, (plainJoined.split('\n').length || 1) * 24 + 24))));
+    const tbNode = schema.nodes.wordTextBox.create({
+      objectId: block.objectId || crypto.randomUUID(),
+      objectName: block.title || block.objectName || '文本框',
+      alt: block.alt || block.title || '文本框',
+      text: plainJoined,
+      wordBaselineText: plainJoined,
+      wordContent: innerParagraphs.length ? innerParagraphs : null,
+      width: tbWidth,
+      height: tbHeight,
+      shapeType: ['rect', 'roundRect', 'ellipse', 'diamond', 'parallelogram', 'chevron'].includes(block.shapeType) ? block.shapeType : 'rect',
+      fill: block.fill !== undefined ? block.fill : '#f8fafc',
+      borderColor: block.borderColor !== undefined ? block.borderColor : '#cbd5e1',
+      borderWidth: Number.isFinite(Number(block.borderWidth)) ? Math.max(0, Math.min(12, Number(block.borderWidth))) : 1,
+      borderStyle: ['solid', 'dashed', 'dotted'].includes(block.borderStyle) ? block.borderStyle : 'solid',
+      verticalAlign: ['top', 'center', 'bottom'].includes(block.verticalAlign) ? block.verticalAlign : 'center',
+      padding: { top: 8, right: 12, bottom: 8, left: 12 },
+      ...(floating ? { floating } : {}),
     });
-    const listAttrs = block.type === 'orderedList' && block.numberStyle ? { numberStyle: block.numberStyle } : null;
-    return schema.nodes[block.type].create(listAttrs, listItems);
+    const wrapperAlign = floating ? 'left' : (['left', 'center', 'right'].includes(block.align) ? block.align : 'center');
+    return schema.nodes.paragraph.create(paraAttrs({ textAlign: wrapperAlign, spaceBefore: 4, spaceAfter: 6 }), [tbNode]);
+  }
+
+  if ((block.type === 'bulletList' || block.type === 'orderedList') && schema.nodes[block.type] && schema.nodes.listItem) {
+    const buildListRecursive = (listType, rawItems, numStyle, bulStyle, multiStyle) => {
+      const items = (Array.isArray(rawItems) ? rawItems : [])
+        .map(item => (typeof item === 'string' ? { text: item } : item))
+        .filter(item => item && (item.text || item.boldPrefix || item.runs?.length || item.children?.length));
+      if (!items.length) return null;
+      const listItems = items.map(item => {
+        const content = makeInlineNodes(normalizeBlockRuns(item));
+        const p = schema.nodes.paragraph.create({ lineHeight: block.lineHeight || 1.5, spaceAfter: 3 }, content);
+        const itemChildren = [p];
+        if (Array.isArray(item.children) && item.children.length) {
+          const subType = item.subListType === 'orderedList' || item.subListType === 'bulletList' ? item.subListType : listType;
+          const subNode = buildListRecursive(subType, item.children, item.numberStyle || null, item.bulletStyle || null, null);
+          if (subNode) itemChildren.push(subNode);
+        }
+        return schema.nodes.listItem.create(null, itemChildren);
+      });
+      const listAttrs = {};
+      if (listType === 'orderedList' && numStyle) listAttrs.numberStyle = numStyle;
+      if (listType === 'orderedList' && multiStyle) listAttrs.multilevelStyle = multiStyle;
+      if (listType === 'bulletList' && bulStyle) listAttrs.bulletStyle = bulStyle;
+      return schema.nodes[listType].create(Object.keys(listAttrs).length ? listAttrs : null, listItems);
+    };
+    return buildListRecursive(block.type, block.items, block.numberStyle, block.bulletStyle, block.multilevelStyle);
   }
 
   if (block.type === 'table' && schema.nodes.table && schema.nodes.tableRow && schema.nodes.tableCell) {
-    const headers = Array.isArray(block.headers) ? block.headers : [];
-    const rows = Array.isArray(block.rows) ? block.rows : [];
+    const rawHeaders = Array.isArray(block.headers) ? block.headers : [];
+    const rawRows = Array.isArray(block.rows) ? block.rows : [];
+    const stylePreset = block.tableStyle || block.style || 'clean_classic';
+    const isCoverForm = stylePreset === 'cover_form';
+    // 论文/报告封面信息对齐表单（cover_form）：不设灰底表头行，所有行统一为「左列 4 字全角分散对齐标签 + 右列下划线横线居中/左对齐」
+    const headers = isCoverForm ? [] : rawHeaders;
+    let rows = isCoverForm && rawHeaders.length ? [rawHeaders, ...rawRows] : rawRows;
+    if (isCoverForm && rows.length) {
+      const has4CharLabel = rows.some(r => Array.isArray(r) && /^[\u4e00-\u9fa5]{3,4}\s*[:：]?$/.test(String(r[0]?.text ?? r[0] ?? '').replace(/[\s\u3000]+/g, '')));
+      rows = rows.map(r => {
+        if (!Array.isArray(r) || !r.length) return r;
+        const first = r[0];
+        const rawText = first && typeof first === 'object' ? String(first.text ?? '') : String(first ?? '');
+        const compact = rawText.replace(/[\s\u3000]+/g, '').replace(/[:：]$/, '');
+        let formatted = rawText.trim();
+        if (has4CharLabel && /^[\u4e00-\u9fa5]{2}$/.test(compact)) {
+          formatted = `${compact[0]}\u3000\u3000${compact[1]}：`;
+        } else if (has4CharLabel && /^[\u4e00-\u9fa5]{3}$/.test(compact)) {
+          formatted = `${compact[0]}\u2002${compact[1]}\u2002${compact[2]}：`;
+        } else if (/^[\u4e00-\u9fa5]{4}$/.test(compact)) {
+          formatted = `${compact}：`;
+        }
+        if (first && typeof first === 'object') {
+          return [{ ...first, text: formatted }, ...r.slice(1)];
+        }
+        return [formatted, ...r.slice(1)];
+      });
+    }
+
+    const cellTextOf = c => (c && typeof c === 'object' && !Array.isArray(c) ? String(c.text ?? '') : String(c ?? ''));
+    const plainHeaders = headers.map(cellTextOf);
+    const plainRows = rows.map(r => (Array.isArray(r) ? r.map(cellTextOf) : []));
     const colCount = Math.max(headers.length, ...rows.map(r => (Array.isArray(r) ? r.length : 0)), 0);
     if (!colCount) return null;
 
-    const { colWidths, colAligns, headerAligns } = computeSmartTableLayout(headers, rows, {
-      columnWidths: block.columnWidths,
-      columnAligns: block.columnAligns,
+    const widthPct = Number.isFinite(Number(block.widthPct))
+      ? Math.min(100, Math.max(25, Number(block.widthPct)))
+      : (isCoverForm ? 64 : 100);
+    const defaultCoverWeights = isCoverForm && !block.columnWidths
+      ? Array.from({ length: colCount }, (_, i) => (i % 2 === 0 ? 31 : 69))
+      : block.columnWidths;
+    const defaultCoverAligns = isCoverForm && !block.columnAligns
+      ? Array.from({ length: colCount }, (_, i) => (i % 2 === 0 ? 'right' : 'center'))
+      : block.columnAligns;
+
+    const { colWidths: rawColWidths, colAligns, headerAligns } = computeSmartTableLayout(plainHeaders, plainRows, {
+      columnWidths: defaultCoverWeights,
+      columnAligns: defaultCoverAligns,
       headerAlign: block.headerAlign,
     });
-    const vAlign = ['top', 'center', 'bottom'].includes(block.verticalAlign) ? block.verticalAlign : 'center';
+    const scaleFactor = widthPct / 100;
+    const colWidths = rawColWidths.map(w => Math.max(44, Math.round(w * scaleFactor)));
+    const vAlign = ['top', 'center', 'bottom'].includes(block.verticalAlign) ? block.verticalAlign : (isCoverForm ? 'bottom' : 'center');
     const cellFont = {
-      ...(block.fontFamily ? { fontFamily: block.fontFamily } : {}),
-      fontSize: block.fontSize || '10.5pt',
+      ...(block.fontFamily ? { fontFamily: block.fontFamily } : (isCoverForm ? { fontFamily: '宋体' } : {})),
+      fontSize: block.fontSize || (isCoverForm ? '13.5pt' : '10.5pt'),
     };
 
-    const stylePreset = block.tableStyle || 'clean_classic';
     const isClassicNeutral = stylePreset === 'clean_classic' || stylePreset === 'TableGrid' || stylePreset === 'PlainTable1';
     const isThreeLine = stylePreset === 'three_line' || stylePreset === 'PlainTable3';
+    const isBorderless = stylePreset === 'borderless';
     const resolvedStyleId = isThreeLine
       ? 'PlainTable3'
-      : isClassicNeutral
+      : (isClassicNeutral || isCoverForm || isBorderless)
         ? 'TableGrid'
         : stylePreset;
 
-    const cleanBorder = { style: 'single', size: 4, space: 0, color: 'd1d5db' };
-    const threeLineHeavy = { style: 'single', size: 12, space: 0, color: '1f2937' };
-    const threeLineLight = { style: 'single', size: 6, space: 0, color: '6b7280' };
+    const customBorderHex = typeof block.borderColor === 'string' && /^#?[0-9a-f]{6}$/i.test(block.borderColor.trim())
+      ? block.borderColor.trim().replace(/^#/, '').toLowerCase()
+      : '';
+    const cleanBorder = { style: 'single', size: 4, space: 0, color: customBorderHex || 'd1d5db' };
+    const threeLineHeavy = { style: 'single', size: 12, space: 0, color: customBorderHex || '1f2937' };
+    const threeLineLight = { style: 'single', size: 6, space: 0, color: customBorderHex || '6b7280' };
+    const coverUnderline = { style: 'single', size: 6, space: 0, color: customBorderHex || '1f2937' };
     const noBorder = { style: 'nil', size: 0, space: 0, color: 'auto' };
 
-    const wordBorders = isThreeLine
-      ? { top: threeLineHeavy, bottom: threeLineHeavy, left: noBorder, right: noBorder, insideH: noBorder, insideV: noBorder }
-      : isClassicNeutral
-        ? { top: cleanBorder, bottom: cleanBorder, left: cleanBorder, right: cleanBorder, insideH: cleanBorder, insideV: cleanBorder }
-        : null;
+    const wordBorders = (isCoverForm || isBorderless)
+      ? { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder, insideH: noBorder, insideV: noBorder }
+      : isThreeLine
+        ? { top: threeLineHeavy, bottom: threeLineHeavy, left: noBorder, right: noBorder, insideH: noBorder, insideV: noBorder }
+        : (isClassicNeutral || customBorderHex)
+          ? { top: cleanBorder, bottom: cleanBorder, left: cleanBorder, right: cleanBorder, insideH: cleanBorder, insideV: cleanBorder }
+          : null;
+
+    const buildCellNode = (cellSpec, idx, isHeader, rIdx) => {
+      const isObj = cellSpec && typeof cellSpec === 'object' && !Array.isArray(cellSpec);
+      const text = isObj ? String(cellSpec.text ?? '').trim() : String(cellSpec ?? '').trim();
+      const customBg = isObj ? (cellSpec.bg || cellSpec.backgroundColor || null) : null;
+      const defaultBg = (isCoverForm || isBorderless)
+        ? null
+        : isHeader
+          ? (block.headerBg || (isClassicNeutral ? '#f4f5f7' : null))
+          : (isClassicNeutral && block.bandedRows === true && rIdx % 2 === 1 ? '#fafbfc' : null);
+      const bg = customBg || defaultBg;
+      const align = (isObj && ['left', 'center', 'right', 'justify'].includes(cellSpec.align))
+        ? cellSpec.align
+        : (isHeader ? headerAligns[idx] : colAligns[idx]);
+      const isCoverLabelCol = isCoverForm && idx % 2 === 0;
+      const baseRunStyle = {
+        ...cellFont,
+        ...(isHeader || isCoverLabelCol ? { bold: true } : {}),
+        ...(isHeader && (isClassicNeutral || isThreeLine) ? { color: '#111827' } : { color: isCoverLabelCol ? '#111827' : '#1f2937' }),
+        ...(isObj && cellSpec.bold != null ? { bold: Boolean(cellSpec.bold) } : {}),
+        ...(isObj && cellSpec.italic != null ? { italic: Boolean(cellSpec.italic) } : {}),
+        ...(isObj && cellSpec.color ? { color: cellSpec.color } : {}),
+      };
+      const runs = isObj && typeof cellSpec.formula === 'string' && cellSpec.formula.trim()
+        ? [{
+            field: cellSpec.formula.trim().startsWith('=') ? cellSpec.formula.trim() : `=${cellSpec.formula.trim()}`,
+            value: evaluateSimpleWordTableFormula(cellSpec.formula, plainRows, isHeader ? 0 : rIdx, idx),
+          }]
+        : (isObj && Array.isArray(cellSpec.runs) && cellSpec.runs.length
+            ? normalizeBlockRuns(cellSpec, baseRunStyle)
+            : (text ? parseInlineRuns(text) : []));
+      const content = runs.length ? makeInlineNodes(runs, baseRunStyle) : [];
+      const colspan = isObj && Number(cellSpec.colspan) > 1 ? Math.round(Number(cellSpec.colspan)) : 1;
+      const rowspan = isObj && Number(cellSpec.rowspan) > 1 ? Math.round(Number(cellSpec.rowspan)) : 1;
+      const spanWidths = colWidths.slice(idx, idx + colspan);
+      const cellType = isHeader ? (schema.nodes.tableHeader || schema.nodes.tableCell) : schema.nodes.tableCell;
+      let cellBorders = isCoverForm
+        ? (isCoverLabelCol
+            ? { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder }
+            : { top: noBorder, left: noBorder, right: noBorder, bottom: coverUnderline })
+        : (isHeader && isThreeLine ? { bottom: threeLineLight } : null);
+      if (isObj && cellSpec.borderBottom === true) {
+        cellBorders = { top: noBorder, left: noBorder, right: noBorder, bottom: coverUnderline };
+      } else if (isObj && cellSpec.borderBottom === false) {
+        cellBorders = { top: noBorder, left: noBorder, right: noBorder, bottom: noBorder };
+      }
+      const cellTextDir = isObj && ['lrTb', 'tbRl', 'btLr'].includes(cellSpec.textDirection) ? cellSpec.textDirection : null;
+      const cellParagraphAttrs = {
+        lineHeight: isCoverForm ? 1.35 : (isHeader ? 1.4 : 1.45),
+        textAlign: align === 'distributed' ? 'justify' : align,
+        ...(align === 'distributed' ? { wordDistributed: true } : {}),
+        spaceBefore: 0,
+        spaceAfter: 0,
+      };
+      return cellType.create(
+        {
+          colspan,
+          rowspan,
+          verticalAlign: (isObj && ['top', 'center', 'bottom'].includes(cellSpec.verticalAlign)) ? cellSpec.verticalAlign : vAlign,
+          colwidth: spanWidths.length ? spanWidths : [colWidths[idx] || 100],
+          ...(bg ? { backgroundColor: bg } : {}),
+          ...(cellBorders ? { wordBorders: cellBorders } : {}),
+          ...(cellTextDir ? { textDirection: cellTextDir } : {}),
+          ...(isObj && cellSpec.noWrap ? { noWrap: true } : {}),
+        },
+        [schema.nodes.paragraph.create(cellParagraphAttrs, content)],
+      );
+    };
 
     const pmRows = [];
     if (headers.length) {
-      const thType = schema.nodes.tableHeader || schema.nodes.tableCell;
-      const cells = Array.from({ length: colCount }, (_, idx) => {
-        const text = String(headers[idx] ?? '').trim();
-        const headerRunStyle = isClassicNeutral || isThreeLine
-          ? { ...cellFont, bold: true, color: '#111827' }
-          : { ...cellFont, bold: true };
-        const content = text ? makeInlineNodes(parseInlineRuns(text), headerRunStyle) : [];
-        return thType.create(
-          {
-            verticalAlign: vAlign,
-            colwidth: [colWidths[idx]],
-            ...(isClassicNeutral ? { backgroundColor: '#f4f5f7' } : {}),
-            ...(isThreeLine ? { wordBorders: { bottom: threeLineLight } } : {}),
-          },
-          [schema.nodes.paragraph.create({ lineHeight: 1.4, textAlign: headerAligns[idx], spaceBefore: 0, spaceAfter: 0 }, content)]
-        );
-      });
-      pmRows.push(schema.nodes.tableRow.create({ repeatHeader: true, cantSplit: true, rowHeight: block.headerRowHeight || 34, heightRule: 'atLeast' }, cells));
+      const cells = [];
+      for (let idx = 0; idx < headers.length && idx < colCount; idx++) {
+        if (headers[idx] === null) continue;
+        cells.push(buildCellNode(headers[idx], idx, true, 0));
+      }
+      if (cells.length) {
+        pmRows.push(schema.nodes.tableRow.create({ repeatHeader: true, cantSplit: true, rowHeight: block.headerRowHeight || 34, heightRule: 'atLeast' }, cells));
+      }
     }
     for (let rIdx = 0; rIdx < rows.length; rIdx++) {
       const row = rows[rIdx];
       if (!Array.isArray(row)) continue;
-      const cells = Array.from({ length: colCount }, (_, idx) => {
-        const text = String(row[idx] ?? '').trim();
-        const content = text ? makeInlineNodes(parseInlineRuns(text), { ...cellFont, color: '#1f2937' }) : [];
-        return schema.nodes.tableCell.create(
-          {
-            verticalAlign: vAlign,
-            colwidth: [colWidths[idx]],
-            ...(isClassicNeutral && block.bandedRows === true && rIdx % 2 === 1 ? { backgroundColor: '#fafbfc' } : {}),
-          },
-          [schema.nodes.paragraph.create({ lineHeight: 1.45, textAlign: colAligns[idx], spaceBefore: 0, spaceAfter: 0 }, content)]
-        );
-      });
-      pmRows.push(schema.nodes.tableRow.create({ cantSplit: true, rowHeight: block.rowHeight || 30, heightRule: 'atLeast' }, cells));
+      const cells = [];
+      for (let idx = 0; idx < colCount; idx++) {
+        const rawCell = idx < row.length ? row[idx] : '';
+        if (rawCell === null) continue;
+        cells.push(buildCellNode(rawCell, idx, false, rIdx));
+      }
+      if (cells.length) {
+        pmRows.push(schema.nodes.tableRow.create({ cantSplit: true, rowHeight: block.rowHeight || (isCoverForm ? 36 : 30), heightRule: 'atLeast' }, cells));
+      }
     }
-    const cellMargins = block.cellMargins || { top: 8, right: 12, bottom: 8, left: 12 };
+    const cellMargins = block.cellMargins || (isCoverForm ? { top: 8, right: 6, bottom: 4, left: 6 } : { top: 8, right: 12, bottom: 8, left: 12 });
     const tableAttrs = {
       nativeTable: true,
       layout: 'fixed',
@@ -1469,13 +2340,15 @@ export function buildWordBlockNode(schema, block, insertMark) {
       wordTableLook: nativeTableLook({
         firstRow: headers.length > 0,
         lastRow: Boolean(block.totalRow),
-        bandH: isClassicNeutral || isThreeLine ? false : block.bandedRows !== false,
+        bandH: isClassicNeutral || isThreeLine || isCoverForm || isBorderless ? false : block.bandedRows !== false,
         firstColumn: Boolean(block.firstColumn),
         lastColumn: false,
         bandV: false,
       }),
-      preferredWidth: { value: 100, unit: 'pct' },
+      preferredWidth: { value: widthPct, unit: 'pct' },
       alignment: block.align || 'center',
+      ...(block.pageBreakBefore ? { pageBreakBefore: true } : {}),
+      ...(block.pageBreakAfter ? { pageBreakAfter: true } : {}),
     };
     return pmRows.length ? schema.nodes.table.create(tableAttrs, pmRows) : null;
   }
@@ -1516,6 +2389,7 @@ export async function streamSingleHunkBlocks(editor, { blocks, hunkId = crypto.r
   let firstUseEmptyDoc = !editor.state.doc.textContent.trim() && editor.state.doc.childCount === 1;
   let insertCursorPos = atPos;
   let blockAdded = 0;
+  const atomBlocks = [];
 
   const trailingEmptyRange = () => {
     if (insertCursorPos != null) return null;
@@ -1528,63 +2402,87 @@ export async function streamSingleHunkBlocks(editor, { blocks, hunkId = crypto.r
   };
 
   try {
+    const nodeHasAiMark = n => {
+      let hit = false;
+      n.descendants(c => {
+        if (c.marks?.some(m => m.type.name === 'aiChange')) hit = true;
+      });
+      return hit;
+    };
+    const instantBlocks = speedMs <= 0 || valid.length <= 2;
     for (let idx = 0; idx < valid.length; idx++) {
       if (signal?.aborted) throw new DOMException('已停止生成', 'AbortError');
       const block = valid[idx];
-      const isStreamableTextBlock = ['title', 'subtitle', 'heading', 'paragraph', 'code', 'codeBlock', 'callout', 'quote'].includes(block.type);
+      const hasDropCapSplit = Boolean(parseWordDropCapSpec(block.dropCap));
+      const isStreamableTextBlock = !instantBlocks && !hasDropCapSplit && ['title', 'subtitle', 'heading', 'paragraph', 'code', 'codeBlock', 'callout', 'quote'].includes(block.type);
 
       if (!isStreamableTextBlock) {
-        const pmNode = buildWordBlockNode(editor.schema, block, insertMark);
-        if (!pmNode) continue;
-        const tr = editor.state.tr.setMeta('skipRevision', true).setMeta('addToHistory', idx === 0);
-        const trailing = trailingEmptyRange();
-        if (firstUseEmptyDoc) {
-          firstUseEmptyDoc = false;
-          tr.replaceWith(0, editor.state.doc.content.size, pmNode);
-        } else if (trailing) {
-          tr.replaceWith(trailing.from, trailing.to, pmNode);
-        } else {
-          const insertPos = insertCursorPos != null
-            ? resolveTopLevelInsertPos(editor.state.doc, insertCursorPos)
-            : editor.state.doc.content.size;
-          tr.insert(insertPos, pmNode);
-          if (insertCursorPos != null) insertCursorPos = insertPos + pmNode.nodeSize;
+        const pmNodes = expandWordBlockNodes(editor.schema, block, insertMark);
+        if (!pmNodes.length) continue;
+        for (let nIdx = 0; nIdx < pmNodes.length; nIdx++) {
+          const pmNode = pmNodes[nIdx];
+          const tr = editor.state.tr.setMeta('skipRevision', true).setMeta('addToHistory', idx === 0 && nIdx === 0);
+          const trailing = trailingEmptyRange();
+          let actualFrom = 0;
+          if (firstUseEmptyDoc) {
+            firstUseEmptyDoc = false;
+            actualFrom = 0;
+            tr.replaceWith(0, editor.state.doc.content.size, pmNode);
+          } else if (trailing) {
+            actualFrom = trailing.from;
+            tr.replaceWith(trailing.from, trailing.to, pmNode);
+          } else {
+            const insertPos = insertCursorPos != null
+              ? resolveTopLevelInsertPos(editor.state.doc, insertCursorPos)
+              : editor.state.doc.content.size;
+            actualFrom = insertPos;
+            tr.insert(insertPos, pmNode);
+            if (insertCursorPos != null) insertCursorPos = insertPos + pmNode.nodeSize;
+          }
+          editor.view.dispatch(tr);
+          if (!nodeHasAiMark(pmNode)) {
+            atomBlocks.push({ from: actualFrom, to: actualFrom + pmNode.nodeSize, objectType: pmNode.type.name });
+          }
+          blockAdded += pmNode.textContent.length;
         }
-        editor.view.dispatch(tr);
-        blockAdded += pmNode.textContent.length;
         if (idx === 0) setActiveAiHunk(editor, hunkId, true);
-        await sleep(speedMs * 2, signal);
+        if (!instantBlocks && speedMs > 2) await sleep(Math.min(speedMs, 4), signal);
         continue;
       }
 
       const built = buildWordBlockNode(editor.schema, block, insertMark);
-      if (!built || !built.textContent) continue;
+      if (!built || (!built.textContent && built.childCount === 0)) continue;
       const emptyShell = built.type.create(built.attrs);
       const inlineChildren = [];
       built.content.forEach(child => inlineChildren.push(child));
 
       let writePos;
+      let blockStartFrom = 0;
       const trailing = trailingEmptyRange();
       if (firstUseEmptyDoc) {
         firstUseEmptyDoc = false;
         const tr = editor.state.tr.setMeta('skipRevision', true).replaceWith(0, editor.state.doc.content.size, emptyShell);
         editor.view.dispatch(tr);
+        blockStartFrom = 0;
         writePos = 1;
         insertCursorPos = null;
       } else if (trailing) {
         const tr = editor.state.tr.setMeta('skipRevision', true).replaceWith(trailing.from, trailing.to, emptyShell);
         editor.view.dispatch(tr);
+        blockStartFrom = trailing.from;
         writePos = trailing.from + 1;
       } else if (insertCursorPos != null) {
         const afterBlock = resolveTopLevelInsertPos(editor.state.doc, insertCursorPos);
         const tr = editor.state.tr.setMeta('skipRevision', true).insert(afterBlock, emptyShell);
         editor.view.dispatch(tr);
+        blockStartFrom = afterBlock;
         writePos = afterBlock + 1;
         insertCursorPos = afterBlock + emptyShell.nodeSize;
       } else {
         const endPos = editor.state.doc.content.size;
         const tr = editor.state.tr.setMeta('skipRevision', true).insert(endPos, emptyShell);
         editor.view.dispatch(tr);
+        blockStartFrom = endPos;
         writePos = endPos + 1;
       }
 
@@ -1601,7 +2499,7 @@ export async function streamSingleHunkBlocks(editor, { blocks, hunkId = crypto.r
           continue;
         }
         const chars = [...child.text];
-        const stepSize = chars.length > 90 ? 8 : chars.length > 40 ? 5 : 4;
+        const stepSize = Math.max(64, Math.ceil(chars.length / 4));
         for (let i = 0; i < chars.length; i += stepSize) {
           if (signal?.aborted) throw new DOMException('已停止生成', 'AbortError');
           const chunk = chars.slice(i, i + stepSize).join('');
@@ -1615,15 +2513,19 @@ export async function streamSingleHunkBlocks(editor, { blocks, hunkId = crypto.r
           offsetInBlock += chunk.length;
           blockAdded += chunk.length;
           if (insertCursorPos != null) insertCursorPos += chunk.length;
-          await sleep(speedMs, signal);
+          if (speedMs > 0) await sleep(Math.min(speedMs, 4), signal);
         }
+      }
+      const finalBlockNode = editor.state.doc.nodeAt(blockStartFrom);
+      if (finalBlockNode && !nodeHasAiMark(finalBlockNode)) {
+        atomBlocks.push({ from: blockStartFrom, to: blockStartFrom + finalBlockNode.nodeSize, objectType: finalBlockNode.type.name });
       }
     }
   } finally {
     finalizeAiHunkStreaming(editor, hunkId);
   }
 
-  return { hunkId, summary, added: blockAdded, removed: 0 };
+  return { hunkId, summary, added: blockAdded, removed: 0, atomBlocks };
 }
 
 /**

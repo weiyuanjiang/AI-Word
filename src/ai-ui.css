@@ -143,65 +143,66 @@ body.dark .collaboration .ai-entry-btn:not(.is-active) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 2. 文档内 Cursor 风格块级 Diff 高亮与块级审阅栏                        */
+/* 2. 文档内柔和连续块底纹与块级审阅栏（无红绿字符删除线干扰，确认后完全消隐） */
 /* ------------------------------------------------------------------ */
-.document span[data-ai-change][data-ai-kind='delete'] {
-  background: rgba(239, 68, 68, 0.12);
-  color: #b91c1c;
-  text-decoration: line-through;
-  text-decoration-color: rgba(220, 38, 38, 0.72);
-  text-decoration-thickness: 1.5px;
-  border-radius: 3px;
-  padding: 0 2px;
+.document {
+  isolation: isolate;
 }
-.document span[data-ai-change][data-ai-kind='insert'] {
-  background: rgba(16, 185, 129, 0.14);
-  color: #065f46;
-  border-radius: 3px;
-  padding: 0 2px;
-}
-.document table th span[data-ai-change][data-ai-kind='insert'],
-.document table[data-word-table-first-fill='true'][data-word-table-look~='firstColumn'] tr > :first-child span[data-ai-change][data-ai-kind='insert'] {
-  color: inherit;
-  background: rgba(16, 185, 129, 0.24);
-}
-.document table th span[data-ai-change][data-ai-kind='delete'],
-.document table[data-word-table-first-fill='true'][data-word-table-look~='firstColumn'] tr > :first-child span[data-ai-change][data-ai-kind='delete'] {
-  color: #fecaca;
-  background: rgba(239, 68, 68, 0.28);
-  text-decoration-color: #fecaca;
+.document span[data-ai-change] {
+  background: transparent;
 }
 .document span[data-ai-change][data-ai-streaming='true'] {
-  animation: ai-stream-pulse 1.1s ease-in-out infinite;
-}
-.document span[data-ai-change].ai-diff-active {
-  box-shadow: 0 0 0 1.5px rgba(79, 70, 229, 0.28);
+  animation: ai-stream-pulse 1.15s ease-in-out infinite;
 }
 
-/* 同属一个变动块的连续段落呈现统一块底色与连贯左侧边框（严禁改变 margin/padding，确保 Word A4 分页计算 0px 偏差） */
+/* 同属一个变动块的连续段落通过 ::before 在段落间距（margin）上无缝桥接为同一块极淡柔和底色，确认接受后完全消失，且 0px 影响 Word A4 分页计算 */
+.document .tableWrapper.ai-diff-block {
+  overflow: visible;
+}
 .document .ai-diff-block {
-  background: rgba(16, 185, 129, 0.045);
-  box-shadow: -9px 0 0 -6px rgba(16, 185, 129, 0.65);
-  transition: background 0.15s ease, box-shadow 0.15s ease;
+  position: relative;
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 96.4%, #64748b 3.6%);
+  --ai-pending-bar: color-mix(in srgb, var(--page-color, #ffffff) 72%, #6366f1 28%);
 }
-.document .ai-diff-block-start {
-  border-radius: 4px 4px 0 0;
+.document .ai-diff-block::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  left: -10px;
+  right: -10px;
+  top: calc(-1 * var(--ai-bleed-top, 4px));
+  bottom: calc(-1 * var(--ai-bleed-bottom, 4px));
+  background: var(--ai-pending-tint);
+  border-left: 2px solid var(--ai-pending-bar);
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
-.document .ai-diff-block-mid {
+.document .ai-diff-block-start::before {
+  border-radius: 5px 5px 0 0;
+}
+.document .ai-diff-block-mid::before {
   border-radius: 0;
 }
-.document .ai-diff-block-end {
-  border-radius: 0 0 4px 4px;
+.document .ai-diff-block-end::before {
+  border-radius: 0 0 5px 5px;
 }
-.document .ai-diff-block-single {
-  border-radius: 4px;
+.document .ai-diff-block-single::before {
+  border-radius: 5px;
 }
 .document .ai-diff-block-active {
-  background: rgba(79, 70, 229, 0.045);
-  box-shadow: -9px 0 0 -5.5px var(--ai-accent);
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 94.8%, #6366f1 5.2%);
+  --ai-pending-bar: color-mix(in srgb, var(--page-color, #ffffff) 48%, #6366f1 52%);
+}
+body.dark .document .ai-diff-block {
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #1e1e1e) 94%, #818cf8 6%);
+  --ai-pending-bar: color-mix(in srgb, var(--page-color, #1e1e1e) 58%, #818cf8 42%);
+}
+body.dark .document .ai-diff-block-active {
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #1e1e1e) 91%, #818cf8 9%);
+  --ai-pending-bar: #818cf8;
 }
 
-/* 零占位高度（height: 0）的浮动块级审阅栏：绝对不推挤 Word A4 正文流，彻底杜绝页码/页眉/分页符与文字重叠 */
+/* 零占位高度（height: 0）且外置于 A4 右页边距空白区的轻量审阅胶囊：绝不遮挡正文任何一行一字，0px 影响 Word 分页计算 */
 .document .ai-block-bar {
   position: relative;
   display: block;
@@ -216,21 +217,35 @@ body.dark .collaboration .ai-entry-btn:not(.is-active) {
   line-height: 1;
   text-indent: 0;
 }
+.document .ai-block-bar.is-point-delete::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  right: -8px;
+  top: 0;
+  border-top: 1.5px dashed color-mix(in srgb, var(--page-color, #ffffff) 55%, #6366f1 45%);
+  pointer-events: none;
+}
 .document .ai-block-bar-inner {
   position: absolute;
-  right: 4px;
-  top: -26px;
+  left: calc(100% + 10px);
+  top: var(--ai-bar-top, 0px);
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 4px 2px 9px;
-  border-radius: 8px;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(8px);
-  border: 1px solid rgba(15, 23, 42, 0.13);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.1), 0 1px 2px rgba(15, 23, 42, 0.04);
-  transition: box-shadow 0.14s ease, border-color 0.14s ease;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: box-shadow 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.canvas:is(.web-mode, .draft-mode, .outline-mode) .document .ai-block-bar-inner {
+  left: auto;
+  right: 2px;
+  top: calc(var(--ai-bar-top, 0px) - 26px);
 }
 .document .ai-block-bar:hover,
 .document .ai-block-bar.is-active {
@@ -239,41 +254,28 @@ body.dark .collaboration .ai-entry-btn:not(.is-active) {
 .document .ai-block-bar.is-active .ai-block-bar-inner,
 .document .ai-block-bar:hover .ai-block-bar-inner {
   background: #ffffff;
-  border-color: rgba(79, 70, 229, 0.36);
-  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.16);
+  border-color: rgba(79, 70, 229, 0.34);
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.14);
 }
 .document .ai-block-bar.is-streaming .ai-block-bar-inner {
-  padding: 4px 10px;
-  background: #ecfdf5;
-  border-color: rgba(16, 185, 129, 0.35);
-  color: #047857;
-}
-.document .ai-block-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: #6b7280;
-  margin-right: 2px;
-}
-.document .ai-block-label {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
+  padding: 4px 8px;
+  background: #f8fafc;
+  border-color: rgba(99, 102, 241, 0.28);
+  color: #4f46e5;
 }
 .document .ai-hunk-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  min-width: 22px;
   height: 22px;
-  padding: 0 9px;
-  border-radius: 6px;
+  padding: 0 6px;
+  border-radius: 5px;
   border: 0;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease;
 }
 .document .ai-hunk-accept {
@@ -306,23 +308,25 @@ body.dark .collaboration .ai-entry-btn:not(.is-active) {
   box-shadow: inset 0 0 0 1px rgba(79, 70, 229, 0.3);
 }
 .document .ai-diff-comparing-original {
-  background: rgba(239, 68, 68, 0.045);
-  box-shadow: -9px 0 0 -6px rgba(220, 38, 38, 0.65);
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 93.5%, #64748b 6.5%);
+  --ai-pending-bar: #64748b;
 }
 .document .ai-diff-delete-block {
-  background: rgba(239, 68, 68, 0.075);
-  outline: 1.5px dashed rgba(220, 38, 38, 0.55);
-  outline-offset: 2px;
-  box-shadow: -9px 0 0 -6px rgba(220, 38, 38, 0.78);
-  opacity: 0.72;
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 94%, #94a3b8 6%);
+  --ai-pending-bar: #94a3b8;
+  opacity: 0.76;
 }
 .ai-unit-kind-badge.is-delete_block {
-  background: var(--ai-del-bg);
-  color: var(--ai-del-ink);
+  background: var(--ai-surface-2);
+  color: var(--ai-ink-2);
 }
 .document .ai-stat-tag.is-orig {
-  background: rgba(239, 68, 68, 0.12);
-  color: #b91c1c;
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+}
+.document .ai-stat-tag.is-edit {
+  background: rgba(79, 70, 229, 0.1);
+  color: #4338ca;
 }
 .ai-hunk-mini.is-compare.is-active {
   background: var(--ai-accent-soft) !important;
@@ -824,6 +828,38 @@ body.ai-sidebar-open .toast {
   font-family: Consolas, monospace;
   font-size: 11.5px;
 }
+.ai-assistant-body .ai-md-table-wrap {
+  margin: 6px 0;
+  overflow-x: auto;
+  border-radius: 7px;
+  border: 1px solid var(--ai-border);
+}
+.ai-assistant-body .ai-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.ai-assistant-body .ai-md-table th,
+.ai-assistant-body .ai-md-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ai-border);
+  border-right: 1px solid var(--ai-border);
+  text-align: left;
+  vertical-align: top;
+}
+.ai-assistant-body .ai-md-table th:last-child,
+.ai-assistant-body .ai-md-table td:last-child {
+  border-right: none;
+}
+.ai-assistant-body .ai-md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.ai-assistant-body .ai-md-table th {
+  background: var(--ai-surface-2);
+  font-weight: 600;
+  color: var(--ai-ink);
+}
 .ai-msg-error {
   padding: 8px 10px;
   border-radius: 8px;
@@ -912,8 +948,8 @@ body.ai-sidebar-open .toast {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ai-diff-line.is-del { background: var(--ai-del-bg); color: var(--ai-del-ink); text-decoration: line-through; }
-.ai-diff-line.is-add { background: var(--ai-add-bg); color: var(--ai-add-ink); }
+.ai-diff-line.is-del { background: var(--ai-surface-2); color: var(--ai-ink-3); }
+.ai-diff-line.is-add { background: var(--ai-accent-soft); color: var(--ai-ink); }
 
 /* 底部 Composer 输入框与模型下拉菜单 */
 .ai-composer-wrap {
@@ -939,28 +975,37 @@ body.ai-sidebar-open .toast {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px 6px;
   padding: 7px 9px 0;
   user-select: none;
 }
 .ai-composer-context-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
+  min-width: 0;
 }
 .ai-ctx-chip {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
   gap: 4px;
-  height: 21px;
+  height: 22px;
   padding: 0 7px;
   border-radius: 5px;
   border: 1px solid transparent;
   background: var(--ai-surface-2);
   color: var(--ai-ink-3);
   font-size: 11px;
+  line-height: 1;
   font-weight: 500;
   cursor: pointer;
+}
+.ai-ctx-chip span {
+  white-space: nowrap;
 }
 .ai-ctx-chip:hover { color: var(--ai-ink); background: var(--ai-surface-hover) !important; }
 .ai-ctx-chip.is-active {
@@ -969,7 +1014,7 @@ body.ai-sidebar-open .toast {
   color: var(--ai-accent);
   font-weight: 600;
 }
-.ai-ctx-chip .icon { width: 11px; height: 11px; }
+.ai-ctx-chip .icon { width: 11px; height: 11px; flex: 0 0 auto; }
 .ai-composer-input {
   width: 100%;
   min-height: 46px;
@@ -1599,19 +1644,8 @@ body.ai-sidebar-open .toast {
 }
 
 /* ------------------------------------------------------------------ */
-/* 7. Word-Native Agent 工具执行时间线、技能选择器与对象/格式变动块样式      */
+/* 7. Word-Native Agent 工作流时间线与技能选择器样式                      */
 /* ------------------------------------------------------------------ */
-.document .ai-diff-object {
-  background: rgba(79, 70, 229, 0.04);
-  outline: 1.5px dashed rgba(79, 70, 229, 0.42);
-  outline-offset: 4px;
-  box-shadow: -9px 0 0 -6px rgba(79, 70, 229, 0.72);
-  border-radius: 6px;
-}
-.document .ai-diff-format {
-  background: rgba(245, 158, 11, 0.055);
-  box-shadow: -9px 0 0 -6px rgba(217, 119, 6, 0.72);
-}
 .document .ai-stat-tag {
   display: inline-flex;
   align-items: center;
@@ -1783,6 +1817,54 @@ body.ai-sidebar-open .toast {
 }
 .ai-step-dot.is-ok { background: var(--ai-add-bg); color: var(--ai-add-ink); }
 .ai-step-dot.is-err { background: var(--ai-del-bg); color: var(--ai-del-ink); }
+.ai-step-dot.is-note {
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+  font-size: 7px;
+  margin-top: 2px;
+}
+.ai-tool-step.is-note {
+  align-items: flex-start;
+  background: var(--ai-surface-2);
+  padding: 6px 8px;
+  margin: 2px 0;
+}
+.ai-step-note-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ai-step-note-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.ai-step-note-text {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ai-ink-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ai-step-phase {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--ai-surface-2);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-3);
+}
+.ai-step-phase.is-note {
+  background: var(--ai-accent-soft);
+  border-color: transparent;
+  color: var(--ai-accent);
+}
 .ai-step-label {
   font-weight: 600;
   color: var(--ai-ink);

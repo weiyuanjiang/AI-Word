@@ -456,7 +456,7 @@ pub async fn test_ai_connection(state: &AppState, config: &Value) -> Result<Valu
                 ))
                 .json(&json!({
                     "contents": [{ "role": "user", "parts": [{ "text": "OK" }] }],
-                    "generationConfig": { "maxOutputTokens": 8 }
+                    "generationConfig": { "maxOutputTokens": 64 }
                 }))
         }
         _ => {
@@ -465,16 +465,21 @@ pub async fn test_ai_connection(state: &AppState, config: &Value) -> Result<Valu
             } else {
                 format!("{raw_url}/chat/completions")
             };
+            let mut body = json!({
+                "model": model,
+                "messages": [{ "role": "user", "content": "OK" }],
+                "stream": false
+            });
+            if model_uses_max_completion_tokens(model) {
+                body["max_completion_tokens"] = json!(64);
+            } else {
+                body["max_tokens"] = json!(16);
+            }
             state
                 .http_client
                 .post(endpoint)
                 .header("Authorization", format!("Bearer {api_key}"))
-                .json(&json!({
-                    "model": model,
-                    "messages": [{ "role": "user", "content": "OK" }],
-                    "max_tokens": 8,
-                    "stream": false
-                }))
+                .json(&body)
         }
     }
     .timeout(Duration::from_secs(15));
@@ -502,15 +507,183 @@ pub async fn test_ai_connection(state: &AppState, config: &Value) -> Result<Valu
 }
 
 fn sanitize_gemini_schema(schema: &Value) -> Value {
+    sanitize_gemini_schema_inner(schema, true)
+}
+
+/// 规范化 OpenAI / DeepSeek / Kimi / Anthropic / OpenRouter 通用 JSON Schema：
+/// 消除 `type: ["string", "object"]` 等联合数组与缺少 `properties` 的裸 `object`，防止严格网关语法编译器返回 HTTP 400。
+fn sanitize_standard_json_schema(schema: &Value) -> Value {
+    sanitize_standard_json_schema_inner(schema, true)
+}
+
+fn sanitize_standard_json_schema_inner(schema: &Value, is_root: bool) -> Value {
     match schema {
-        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_gemini_schema).collect()),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| sanitize_standard_json_schema_inner(v, false))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut out = Map::new();
+            let mut resolved_type: Option<String> = None;
+
+            if let Some(tval) = map.get("type") {
+                match tval {
+                    Value::Array(arr) => {
+                        let non_null: Vec<&str> = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|s| *s != "null")
+                            .collect();
+                        let chosen = if map.contains_key("properties") && non_null.contains(&"object") {
+                            "object"
+                        } else if map.contains_key("items") && non_null.contains(&"array") {
+                            "array"
+                        } else if non_null.contains(&"string") {
+                            "string"
+                        } else {
+                            non_null.first().copied().unwrap_or("string")
+                        };
+                        resolved_type = Some(chosen.to_string());
+                    }
+                    Value::String(s) => {
+                        resolved_type = Some(s.clone());
+                    }
+                    _ => {}
+                }
+            }
+
             for (k, v) in map {
-                if k == "additionalProperties" || k == "$schema" {
+                if k == "type" {
                     continue;
                 }
-                out.insert(k.clone(), sanitize_gemini_schema(v));
+                if resolved_type.as_deref() != Some("object")
+                    && (k == "properties" || k == "required")
+                {
+                    continue;
+                }
+                if resolved_type.as_deref() != Some("array") && k == "items" {
+                    continue;
+                }
+                let next_val = if k == "properties" {
+                    if let Value::Object(props) = v {
+                        let mut clean_props = Map::new();
+                        for (pk, pv) in props {
+                            clean_props
+                                .insert(pk.clone(), sanitize_standard_json_schema_inner(pv, false));
+                        }
+                        Value::Object(clean_props)
+                    } else {
+                        sanitize_standard_json_schema_inner(v, false)
+                    }
+                } else {
+                    sanitize_standard_json_schema_inner(v, false)
+                };
+                out.insert(k.clone(), next_val);
+            }
+
+            if let Some(rt) = resolved_type {
+                if !is_root && rt == "object" && !out.contains_key("properties") {
+                    out.insert("properties".to_string(), json!({}));
+                }
+                out.insert("type".to_string(), Value::String(rt));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn sanitize_gemini_schema_inner(schema: &Value, is_root: bool) -> Value {
+    match schema {
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(|v| sanitize_gemini_schema_inner(v, false)).collect())
+        }
+        Value::Object(map) => {
+            let mut out = Map::new();
+            let mut nullable = false;
+            let mut resolved_type: Option<String> = None;
+
+            if let Some(tval) = map.get("type") {
+                match tval {
+                    Value::Array(arr) => {
+                        let mut non_null = Vec::new();
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                if s == "null" {
+                                    nullable = true;
+                                } else {
+                                    non_null.push(s);
+                                }
+                            }
+                        }
+                        let chosen = if map.contains_key("properties")
+                            && non_null.contains(&"object")
+                        {
+                            "object"
+                        } else if map.contains_key("items") && non_null.contains(&"array") {
+                            "array"
+                        } else if non_null.contains(&"string") {
+                            "string"
+                        } else {
+                            non_null.first().copied().unwrap_or("string")
+                        };
+                        resolved_type = Some(chosen.to_string());
+                    }
+                    Value::String(s) => {
+                        resolved_type = Some(s.clone());
+                    }
+                    _ => {}
+                }
+            }
+
+            for (k, v) in map {
+                if k == "additionalProperties" || k == "$schema" || k == "type" {
+                    continue;
+                }
+                if resolved_type.as_deref() != Some("object")
+                    && (k == "properties" || k == "required")
+                {
+                    continue;
+                }
+                if resolved_type.as_deref() != Some("array") && k == "items" {
+                    continue;
+                }
+                let next_val = if k == "properties" {
+                    if let Value::Object(props) = v {
+                        let mut clean_props = Map::new();
+                        for (pk, pv) in props {
+                            clean_props.insert(pk.clone(), sanitize_gemini_schema_inner(pv, false));
+                        }
+                        Value::Object(clean_props)
+                    } else {
+                        sanitize_gemini_schema_inner(v, false)
+                    }
+                } else {
+                    sanitize_gemini_schema_inner(v, false)
+                };
+                out.insert(k.clone(), next_val);
+            }
+
+            if let Some(rt) = resolved_type {
+                // Gemini 要求非根层级的 OBJECT 类型必须包含非空 properties；若为空对象Schema则补一个通用字段描述避免 400
+                if !is_root && rt == "object" {
+                    let empty_props = out
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .map(|m| m.is_empty())
+                        .unwrap_or(true);
+                    if empty_props {
+                        out.insert(
+                            "properties".to_string(),
+                            json!({ "text": { "type": "string" } }),
+                        );
+                    }
+                }
+                out.insert("type".to_string(), Value::String(rt));
+            }
+            if nullable {
+                out.insert("nullable".to_string(), Value::Bool(true));
             }
             Value::Object(out)
         }
@@ -537,6 +710,8 @@ struct ToolSlot {
     id: String,
     name: String,
     raw_arguments: String,
+    extra_content: Option<Value>,
+    thought_signature: Option<String>,
 }
 
 fn finalize_tool_slots(slots: &BTreeMap<usize, ToolSlot>) -> Vec<Value> {
@@ -555,12 +730,21 @@ fn finalize_tool_slots(slots: &BTreeMap<usize, ToolSlot>) -> Vec<Value> {
                 slot.raw_arguments.clone()
             };
             let parsed: Value = serde_json::from_str(&raw_args).unwrap_or_else(|_| json!({}));
-            json!({
+            let mut obj = json!({
                 "id": id,
                 "name": slot.name,
                 "arguments": parsed,
                 "rawArguments": raw_args,
-            })
+            });
+            if let Some(ec) = &slot.extra_content {
+                obj["extra_content"] = ec.clone();
+            }
+            if let Some(sig) = &slot.thought_signature {
+                if !sig.is_empty() {
+                    obj["thoughtSignature"] = Value::String(sig.clone());
+                }
+            }
+            obj
         })
         .collect()
 }
@@ -626,6 +810,10 @@ pub fn start_ai_stream(
         .get("toolChoice")
         .cloned()
         .unwrap_or_else(|| Value::String("auto".to_string()));
+    let fast_mode = payload
+        .get("fastMode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     if api_key.is_empty() {
         return Err("请先配置有效的 API Key".to_string());
@@ -654,6 +842,7 @@ pub fn start_ai_stream(
             &api_key,
             &model,
             temperature,
+            fast_mode,
             &messages,
             &tools,
             &tool_choice,
@@ -724,6 +913,26 @@ pub fn abort_window_ai_streams(state: &AppState, window_id: u32) {
             }
         }
     }
+}
+
+/// 判断 OpenAI 兼容协议下的模型是否要求使用 `max_completion_tokens` 替代旧版 `max_tokens`。
+fn model_uses_max_completion_tokens(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    let bare = m.rsplit('/').next().unwrap_or(m.as_str());
+    bare == "o1"
+        || bare.starts_with("o1-")
+        || bare.starts_with("o1.")
+        || bare == "o3"
+        || bare.starts_with("o3-")
+        || bare.starts_with("o3.")
+        || bare == "o4"
+        || bare.starts_with("o4-")
+        || bare.starts_with("o4.")
+        || bare == "o5"
+        || bare.starts_with("o5-")
+        || bare.starts_with("o5.")
+        || bare.starts_with("gpt-5")
+        || bare.starts_with("gpt-6")
 }
 
 /// 判断模型是否原生弃用或禁止传入自定义 `temperature`（如新一代 Claude 4.7+/5.x/Fable 推理模型、OpenAI o1/o3/o4/gpt-5、DeepSeek Reasoner）。
@@ -800,6 +1009,7 @@ async fn send_ai_protocol_request(
     api_key: &str,
     model: &str,
     temperature: Option<f64>,
+    fast_mode: bool,
     messages: &[Value],
     tools: &[Value],
     tool_choice: &Value,
@@ -953,10 +1163,14 @@ async fn send_ai_protocol_request(
                 tools
                     .iter()
                     .map(|t| {
+                        let raw_schema = t
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(|| json!({"type":"object","properties":{}}));
                         json!({
                             "name": t.get("name").and_then(Value::as_str).unwrap_or(""),
                             "description": t.get("description").and_then(Value::as_str).unwrap_or(""),
-                            "input_schema": t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type":"object","properties":{}})),
+                            "input_schema": sanitize_standard_json_schema(&raw_schema),
                         })
                     })
                     .collect(),
@@ -1038,12 +1252,21 @@ async fn send_ai_protocol_request(
                     }
                 }
                 for tc in m.get("tool_calls").and_then(Value::as_array).unwrap() {
-                    parts.push(json!({
+                    let mut fc_part = json!({
                         "functionCall": {
                             "name": tc.get("name").and_then(Value::as_str).unwrap_or(""),
                             "args": safe_json_parse(tc.get("arguments"), json!({})),
                         }
-                    }));
+                    });
+                    if let Some(sig) = tc
+                        .get("thoughtSignature")
+                        .or_else(|| tc.get("thought_signature"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        fc_part["thoughtSignature"] = Value::String(sig.to_string());
+                    }
+                    parts.push(fc_part);
                 }
                 contents.push(json!({ "role": "model", "parts": parts }));
             } else {
@@ -1061,8 +1284,18 @@ async fn send_ai_protocol_request(
         let mut body = json!({
             "contents": contents,
         });
+        let mut gen_cfg = Map::new();
         if let Some(temp) = temperature {
-            body["generationConfig"] = json!({ "temperature": temp });
+            gen_cfg.insert("temperature".to_string(), json!(temp));
+        }
+        if fast_mode && model.to_ascii_lowercase().contains("flash") {
+            gen_cfg.insert(
+                "thinkingConfig".to_string(),
+                json!({ "thinkingBudget": 0 }),
+            );
+        }
+        if !gen_cfg.is_empty() {
+            body["generationConfig"] = Value::Object(gen_cfg);
         }
         if !system_text.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system_text }] });
@@ -1143,14 +1376,28 @@ async fn send_ai_protocol_request(
                                     .unwrap_or_else(|_| "{}".to_string()),
                                 None => "{}".to_string(),
                             };
-                            json!({
+                            let mut tc_obj = json!({
                                 "id": id,
                                 "type": "function",
                                 "function": {
                                     "name": tc.get("name").and_then(Value::as_str).unwrap_or(""),
                                     "arguments": args_str,
                                 }
-                            })
+                            });
+                            if let Some(ec) = tc.get("extra_content") {
+                                if ec.is_object() {
+                                    tc_obj["extra_content"] = ec.clone();
+                                }
+                            } else if let Some(sig) = tc
+                                .get("thoughtSignature")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                tc_obj["extra_content"] = json!({
+                                    "google": { "thought_signature": sig }
+                                });
+                            }
+                            tc_obj
                         })
                         .collect();
                     let content_val = m
@@ -1191,16 +1438,30 @@ async fn send_ai_protocol_request(
             body["temperature"] = json!(temp);
         }
         if !tools.is_empty() {
+            let lower_url = raw_url.to_ascii_lowercase();
+            let lower_model = model.to_ascii_lowercase();
+            let is_gemini_openai = lower_url.contains("generativelanguage.googleapis.com")
+                || lower_model.contains("gemini")
+                || lower_model.contains("learnlm");
             body["tools"] = Value::Array(
                 tools
                     .iter()
                     .map(|t| {
+                        let raw_schema = t
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+                        let params = if is_gemini_openai {
+                            sanitize_gemini_schema(&raw_schema)
+                        } else {
+                            sanitize_standard_json_schema(&raw_schema)
+                        };
                         json!({
                             "type": "function",
                             "function": {
                                 "name": t.get("name").and_then(Value::as_str).unwrap_or(""),
                                 "description": t.get("description").and_then(Value::as_str).unwrap_or(""),
-                                "parameters": t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type":"object","properties":{}})),
+                                "parameters": params,
                             }
                         })
                     })
@@ -1232,6 +1493,7 @@ async fn run_ai_stream_task(
     api_key: &str,
     model: &str,
     temperature: f64,
+    fast_mode: bool,
     messages: &[Value],
     tools: &[Value],
     tool_choice: &Value,
@@ -1249,6 +1511,7 @@ async fn run_ai_stream_task(
         api_key,
         model,
         initial_temp,
+        fast_mode,
         messages,
         tools,
         tool_choice,
@@ -1258,16 +1521,27 @@ async fn run_ai_stream_task(
     let res = if !first_res.status().is_success() {
         let status = first_res.status().as_u16();
         let err_text = first_res.text().await.unwrap_or_default();
+        let thinking_cfg_rejected = fast_mode
+            && (status == 400 || status == 422)
+            && err_text.to_ascii_lowercase().contains("thinking");
 
-        // 若中转站或新模型因不支持/已弃用 `temperature` 返回 400/422，自动剔除 `temperature` 透明重试一次！
-        if initial_temp.is_some() && is_temperature_rejected_error(status, &err_text) {
+        // 若中转站或新模型因不支持/已弃用 `temperature` 或 `thinkingConfig` 返回 400/422，自动剔除可选配置透明重试一次！
+        if (initial_temp.is_some() && is_temperature_rejected_error(status, &err_text))
+            || thinking_cfg_rejected
+        {
+            let retry_temp = if is_temperature_rejected_error(status, &err_text) {
+                None
+            } else {
+                initial_temp
+            };
             let retry_res = send_ai_protocol_request(
                 state,
                 proto,
                 raw_url,
                 api_key,
                 model,
-                None,
+                retry_temp,
+                false,
                 messages,
                 tools,
                 tool_choice,
@@ -1393,6 +1667,20 @@ async fn run_ai_stream_task(
                 } else {
                     finalize_tool_slots(&tool_slots)
                 };
+                let thinking_blocks: Vec<Value> = thinking_slots
+                    .values()
+                    .map(|ts| {
+                        if ts.block_type == "redacted_thinking" {
+                            json!({ "type": "redacted_thinking", "data": ts.data })
+                        } else {
+                            json!({
+                                "type": "thinking",
+                                "thinking": ts.thinking,
+                                "signature": ts.signature,
+                            })
+                        }
+                    })
+                    .collect();
                 state.emit_to_window(
                     window_id,
                     "ai:stream-event",
@@ -1401,6 +1689,7 @@ async fn run_ai_stream_task(
                         "type": "done",
                         "content": full_text,
                         "reasoning": full_reasoning,
+                        "thinkingBlocks": thinking_blocks,
                         "toolCalls": final_calls,
                         "finishReason": finish_reason,
                     }),
@@ -1443,6 +1732,8 @@ async fn run_ai_stream_task(
                                     id,
                                     name,
                                     raw_arguments: String::new(),
+                                    extra_content: None,
+                                    thought_signature: None,
                                 },
                             );
                         } else if cb_type == "thinking" || cb_type == "redacted_thinking" {
@@ -1628,12 +1919,25 @@ async fn run_ai_stream_task(
                         .and_then(|c| c.get("parts"))
                         .and_then(Value::as_array)
                     {
+                        let mut pending_thought_sig: Option<String> = None;
                         for part in parts {
+                            let part_sig = part
+                                .get("thoughtSignature")
+                                .or_else(|| part.get("thought_signature"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
                             let is_thought =
                                 part.get("thought").and_then(Value::as_bool) == Some(true);
+                            if is_thought {
+                                if let Some(sig) = &part_sig {
+                                    pending_thought_sig = Some(sig.clone());
+                                }
+                            }
                             if let Some(text) = part.get("text").and_then(Value::as_str) {
                                 if !text.is_empty() {
                                     if is_thought {
+                                        full_reasoning.push_str(text);
                                         state.emit_to_window(
                                             window_id,
                                             "ai:stream-event",
@@ -1668,12 +1972,16 @@ async fn run_ai_stream_task(
                                             format!("call_{}", &Uuid::new_v4().to_string()[..8]);
                                         let idx = gemini_calls.len();
                                         emit_tool_progress(idx, &id, name, &raw_args, true);
-                                        gemini_calls.push(json!({
+                                        let mut call_obj = json!({
                                             "id": id,
                                             "name": name,
                                             "arguments": args_val,
                                             "rawArguments": raw_args,
-                                        }));
+                                        });
+                                        if let Some(sig) = part_sig.or_else(|| pending_thought_sig.take()) {
+                                            call_obj["thoughtSignature"] = Value::String(sig);
+                                        }
+                                        gemini_calls.push(call_obj);
                                     }
                                 }
                             }
@@ -1732,11 +2040,26 @@ async fn run_ai_stream_task(
                                 id: String::new(),
                                 name: String::new(),
                                 raw_arguments: String::new(),
+                                extra_content: None,
+                                thought_signature: None,
                             });
                             if let Some(id) = tc.get("id").and_then(Value::as_str) {
                                 if !id.is_empty() {
                                     slot.id = id.to_string();
                                 }
+                            }
+                            if let Some(ec) = tc.get("extra_content") {
+                                if ec.is_object() {
+                                    slot.extra_content = Some(ec.clone());
+                                }
+                            }
+                            if let Some(sig) = tc
+                                .get("thought_signature")
+                                .or_else(|| tc.get("thoughtSignature"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                slot.thought_signature = Some(sig.to_string());
                             }
                             if let Some(func) = tc.get("function") {
                                 if let Some(n) = func.get("name").and_then(Value::as_str) {
@@ -1838,5 +2161,87 @@ mod tests {
         assert!(model_matches_provider("kimi", "kimi-k2-0711-preview"));
         assert!(model_matches_provider("custom", "grok-4.7"));
         assert!(!model_matches_provider("custom", "gpt-image-1.5"));
+    }
+
+    #[test]
+    fn test_sanitize_gemini_schema_union_and_empty_objects() {
+        let raw = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "borderBottom": {
+                    "type": ["boolean", "string"],
+                    "description": "border bottom"
+                },
+                "headers": {
+                    "type": "array",
+                    "items": {
+                        "type": ["string", "object", "null"],
+                        "properties": {
+                            "text": { "type": "string" },
+                            "colspan": { "type": "integer" }
+                        }
+                    }
+                },
+                "freeObj": {
+                    "type": "object"
+                }
+            }
+        });
+        let clean = sanitize_gemini_schema(&raw);
+        assert!(clean.get("$schema").is_none());
+        assert!(clean.get("additionalProperties").is_none());
+        assert_eq!(clean["properties"]["borderBottom"]["type"], "string");
+        assert_eq!(clean["properties"]["headers"]["items"]["type"], "object");
+        assert_eq!(clean["properties"]["headers"]["items"]["nullable"], true);
+        assert!(clean["properties"]["freeObj"]["properties"].is_object());
+    }
+
+    #[test]
+    fn test_max_completion_tokens_detection_and_tool_slot_signatures() {
+        assert!(model_uses_max_completion_tokens("o3-mini"));
+        assert!(model_uses_max_completion_tokens("openai/gpt-5.2"));
+        assert!(!model_uses_max_completion_tokens("gpt-4o"));
+        assert!(!model_uses_max_completion_tokens("deepseek-chat"));
+
+        let mut slots = BTreeMap::new();
+        slots.insert(
+            0,
+            ToolSlot {
+                id: "call_1".to_string(),
+                name: "word_read_blocks".to_string(),
+                raw_arguments: r#"{"startIndex":0}"#.to_string(),
+                extra_content: Some(json!({"google": {"thought_signature": "sig_abc"}})),
+                thought_signature: Some("sig_abc".to_string()),
+            },
+        );
+        let finalized = finalize_tool_slots(&slots);
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(
+            finalized[0]["extra_content"]["google"]["thought_signature"],
+            "sig_abc"
+        );
+        assert_eq!(finalized[0]["thoughtSignature"], "sig_abc");
+    }
+
+    #[test]
+    fn test_sanitize_standard_json_schema_eliminates_unions_and_bare_objects() {
+        let raw = json!({
+            "type": "object",
+            "properties": {
+                "borderBottom": { "type": ["string", "object"], "description": "border" },
+                "itemEntry": {
+                    "type": ["string", "object"],
+                    "properties": { "text": { "type": "string" } }
+                },
+                "bareObj": { "type": "object" }
+            }
+        });
+        let clean = sanitize_standard_json_schema(&raw);
+        assert_eq!(clean["properties"]["borderBottom"]["type"], "string");
+        assert_eq!(clean["properties"]["itemEntry"]["type"], "object");
+        assert!(clean["properties"]["itemEntry"]["properties"]["text"].is_object());
+        assert!(clean["properties"]["bareObj"]["properties"].is_object());
     }
 }

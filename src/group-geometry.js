@@ -1,6 +1,7 @@
 const radians = Math.PI / 180;
 const finite = (value, fallback) => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 const dimension = (value, fallback) => Math.max(1, finite(value, fallback));
+const isLineShape = attrs => ['line', 'straightConnector1'].includes(attrs?.shapeType);
 export const groupChildTypes = new Set(['image', 'wordTextBox', 'wordGroup', 'wordSmartArt']);
 
 export function groupMeasurements(attrs) {
@@ -15,11 +16,13 @@ export function groupChildRect(group, child) {
   const native = child.groupPosition || {};
   const scaleX = outer.width / dimension(extent.width,outer.width);
   const scaleY = outer.height / dimension(extent.height,outer.height);
+  const rawW = isLineShape(child) ? Math.max(0, finite(child.width, 0)) : dimension(child.width, 240);
+  const rawH = isLineShape(child) ? Math.max(0, finite(child.height, 0)) : dimension(child.height, 180);
   return {
     left:(finite(native.x,0)-finite(offset.x,0))*scaleX,
     top:(finite(native.y,0)-finite(offset.y,0))*scaleY,
-    width:dimension(child.width,240)*scaleX,
-    height:dimension(child.height,180)*scaleY,
+    width:rawW*scaleX,
+    height:rawH*scaleY,
   };
 }
 

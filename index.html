@@ -76,7 +76,21 @@
                 <button class="page-footer" id="page-footer" data-action="footer" title="编辑页脚" hidden></button>
                 <div id="story-edit" class="story-edit" hidden>
                   <div class="story-boundary"><span id="story-label"></span><span id="story-linked" hidden>与上一节相同</span></div>
-                  <textarea id="story-text" rows="2" aria-label="编辑页眉或页脚" spellcheck="false"></textarea>
+                  <div class="story-edit-body">
+                    <div id="story-logo-box" class="story-logo-box" hidden>
+                      <img id="story-logo-img" alt="Logo" />
+                      <div class="story-logo-tools">
+                        <button type="button" data-action="storyLogoAlign" data-arg="left" title="Logo 居左">左</button>
+                        <button type="button" data-action="storyLogoAlign" data-arg="center" title="Logo 居中">中</button>
+                        <button type="button" data-action="storyLogoAlign" data-arg="right" title="Logo 居右">右</button>
+                        <button type="button" data-action="storyLogoSize" data-arg="-4" title="缩小 Logo">−</button>
+                        <button type="button" data-action="storyLogoSize" data-arg="4" title="放大 Logo">+</button>
+                        <button type="button" id="story-divider-btn" data-action="storyDividerToggle" title="切换分隔横线">横线</button>
+                        <button type="button" data-action="storyLogoRemove" title="移除图片">×</button>
+                      </div>
+                    </div>
+                    <textarea id="story-text" rows="2" aria-label="编辑页眉或页脚" placeholder="输入文字，或点击上方「图片」插入 / 直接粘贴 Logo 图片…" spellcheck="false"></textarea>
+                  </div>
                   <span id="story-page-number" class="story-page-number" hidden>1</span>
                 </div>
               </section>

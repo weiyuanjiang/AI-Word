@@ -185,6 +185,16 @@ export const TableFormatting = Extension.create({
               tableLookOptions.map(([key])=>[key,element.dataset.wordTableLook.split(' ').includes(key)]))):null,
           },
           wordBorders: { default:null, rendered:false },
+          pageBreakBefore: {
+            default: null,
+            parseHTML: element => element.hasAttribute('data-page-break-before') ? element.getAttribute('data-page-break-before') === 'true' : null,
+            renderHTML: attrs => attrs.pageBreakBefore == null ? {} : { 'data-page-break-before': String(attrs.pageBreakBefore), style: attrs.pageBreakBefore ? 'break-before:page' : '' },
+          },
+          pageBreakAfter: {
+            default: null,
+            parseHTML: element => element.hasAttribute('data-page-break-after') ? element.getAttribute('data-page-break-after') === 'true' : null,
+            renderHTML: attrs => attrs.pageBreakAfter == null ? {} : { 'data-page-break-after': String(attrs.pageBreakAfter), style: attrs.pageBreakAfter ? 'break-after:page' : '' },
+          },
           altTitle: {
             default: '', parseHTML: element => element.dataset.wordAltTitle || '',
             renderHTML: attrs => attrs.altTitle ? { 'data-word-alt-title': attrs.altTitle, 'aria-label': attrs.altTitle } : {},

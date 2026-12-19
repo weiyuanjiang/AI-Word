@@ -27,8 +27,12 @@ import { $, $$, button, close, icon, menuItems, paintIcons } from './ui.js';
 import { wordMenuChoices, wordMenuNext } from './word-menu-navigation.js';
 import { readDocx, writeDocx } from './word-format.js';
 import { fieldName } from './word-fields.js';
+import { formatWordOrdinal } from './word-numbering.js';
 import { decodeText } from './merge.js';
 import { createActions, renderSidePane } from './actions.js';
+import { decodeImage } from './graphics.js';
+import { renderSvgToPngDataUrl } from './ai-diagram.js';
+import { buildRichHeaderFooterPatch, extractStoryRichConfig } from './header-footer-story.js';
 import { applyWordReferenceVersions,wordReferenceChanges,wordReviewStoryLayout } from './word-reference-comparison.js';
 import { wordComparisonSources } from './word-comparison-dialog.js';
 import { flushSmartArt, smartArtMenu, smartArtRibbonState, syncSmartArtPane } from './smart-art-design.js';
@@ -60,6 +64,7 @@ import { wordManagedStyleRules, wordStyleChoices, wordUsedStyles } from './word-
 import { bibliographyStyle, normalizeBibliographySource } from './word-bibliography.js';
 import { wordReviewAppearance, wordReviewRules } from './word-review-options.js';
 import { createAiWorkspace } from './ai-ui.js';
+import { bindWordCanvasInteractions, createWordKeyboardController } from './word-interaction.js';
 
 const desktop = window.desktop;
 const { renderBackstage, renderRecent } = fileScreens;
@@ -183,7 +188,15 @@ const aiWorkspace = createAiWorkspace({
   desktop,
   getEditor: () => editor,
   getDocument: () => state.document,
+  getPageAtPos: pos => app.pageAt(pos),
+  getPageCount: () => state.pages || 1,
   setLayout,
+  refreshNotes: () => {
+    editorActions?.updateNoteLabels?.(state.document.layout?.noteSettings);
+    markDirty();
+    updatePane();
+    syncRibbon();
+  },
   isEditable: () => state.open && isEditable(),
   isOpen: () => state.open && !state.backstage,
   notify,
@@ -561,8 +574,14 @@ function syncPage() {
   $('#watermark').textContent = layout.watermark;
   for (const [key,id] of [['header','page-header'],['footer','page-footer']]) {
     const story = $(`#${id}`);
-    const content = layout[key] + (layout.pageNumber===key ? `${layout[key]?'\n':''}1` : '');
-    story.hidden = !content;
+    const targetVariant = layout.differentFirstPage ? 'first' : 'default';
+    const rich = extractStoryRichConfig(layout, key, targetVariant);
+    const firstVariant = layout.differentFirstPage ? (layout[`${key}Variants`]?.first || { text: '', pageNumber: false }) : null;
+    const textVal = firstVariant ? (firstVariant.text || '') : (layout[key] || '');
+    const showNum = firstVariant ? Boolean(firstVariant.pageNumber) : (layout.pageNumber===key);
+    const startOrd = formatWordOrdinal(layout.pageNumberStart != null ? Math.max(1, Number(layout.pageNumberStart) || 1) : 1, layout.pageNumberFormat || 'decimal');
+    const content = textVal + (showNum ? `${textVal?'\n':''}${startOrd}` : '');
+    story.hidden = !content && !rich.hasRichStory;
     story.textContent = content;
   }
   renderStory();
@@ -702,6 +721,7 @@ function schedulePagination() {
       }
     }
     syncStatus();
+    window.dispatchEvent(new CustomEvent('word-pagination-updated'));
   });
 }
 
@@ -984,6 +1004,7 @@ function contentWithLayout(content,layout) {
 
 function onEditorUpdate({ editor: instance, transaction, appendedTransactions=[] }) {
   if (!transaction.docChanged || (instance !== primaryEditor && instance !== lowerEditor)) return;
+  wordKeyboard?.recordEditPosition(instance.state.selection.from);
   /// 页面与主题命令提交到正文历史，撤消时仅恢复该事务改动的属性。
   const oldLayout=transaction.before.attrs.wordSectionLayout;
   const newLayout=instance.state.doc.attrs.wordSectionLayout;
@@ -1083,6 +1104,20 @@ function mountEditor(content,mount,region) {
     /// 编辑器在每次输入和超链接操作时读取当前设置。
     editPreferences:()=>state.prefs,
     restrictStyles:()=>Boolean(styleProtection()?.stylesOnly),
+    insertImageFiles:async(files, targetView, dropPos = null)=>{
+      if (!isEditable() || !files?.length) return;
+      const nodes = [];
+      for (const f of files) {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const ext = (f.type && f.type.split('/')[1]?.replace('+xml', '')) || 'png';
+        const decoded = await decodeImage({ name: f.name || `粘贴图片.${ext}`, bytes }, state.prefs);
+        nodes.push({ type: 'image', attrs: decoded });
+      }
+      if (!nodes.length) return;
+      const inst = targetView === lowerEditor?.view ? lowerEditor : primaryEditor || editor;
+      if (Number.isInteger(dropPos)) inst.chain().focus().insertContentAt(dropPos, nodes).run();
+      else inst.chain().focus().insertContent(nodes).run();
+    },
   });
   try { instance.state.doc.check(); } catch (error) { instance.destroy(); throw error; }
   mount.replaceChildren(instance.options.element);
@@ -1459,6 +1494,7 @@ function setLayout(patch) {
   macroTools.captureLayout({...changes,applyTo:applyTo==='document'?'document':'section'});
   updateSectionLayouts(changes,applyTo==='document'?null:sectionIndex);
   syncPage();
+  if (state.headerStory) renderStory();
   if (state.backstage === 'print') renderShell();
 }
 
@@ -1475,6 +1511,15 @@ function activeSection() {
   const position=editor?.state.selection.from || 0;
   const index=Math.max(0,list.findIndex(section=>section.pos>=position));
   return { ...list[index],index,count:list.length };
+}
+
+function currentLayout() {
+  if (state.headerStory) {
+    const list = sections();
+    const sec = list[clamp(state.headerStory.section, 0, list.length - 1)];
+    if (sec?.layout) return sec.layout;
+  }
+  return activeSection().layout;
 }
 
 /**
@@ -1533,11 +1578,48 @@ function renderStory() {
   const name = kind==='header' ? '页眉' : '页脚';
   $('#story-label').textContent = `${variant==='first'?'首页':variant==='even'?'偶数页':''}${name} - 第 ${section+1} 节 -`;
   const value = storyValue(layout,kind,variant);
+  const rich = extractStoryRichConfig(layout, kind, variant);
+  const logoBox = $('#story-logo-box');
+  const logoImg = $('#story-logo-img');
+  const editBody = panel.querySelector('.story-edit-body');
+  if (logoBox && logoImg) {
+    logoBox.hidden = !rich.hasLogo;
+    if (rich.hasLogo) {
+      logoImg.src = rich.logoSrc;
+      logoImg.style.height = `${rich.logoHeight || 24}px`;
+      logoImg.style.width = rich.logoWidth ? `${rich.logoWidth}px` : 'auto';
+    } else {
+      logoImg.removeAttribute('src');
+    }
+    for (const btn of panel.querySelectorAll('[data-action="storyLogoAlign"]')) {
+      btn.classList.toggle('is-active', btn.dataset.arg === rich.logoPosition);
+    }
+    $('#story-divider-btn')?.classList.toggle('is-active', Boolean(rich.divider));
+  }
+  if (editBody) {
+    editBody.classList.toggle('is-logo-right', rich.hasLogo && rich.logoPosition === 'right');
+    editBody.classList.toggle('is-logo-center', rich.hasLogo && rich.logoPosition === 'center');
+  }
   const input = $('#story-text');
-  if (input.value!==value.text) input.value = value.text;
+  const editableText = rich.hasRichStory ? ([rich.text, rich.rightText].filter(Boolean).join('  ')) : value.text;
+  if (input.value!==editableText) input.value = editableText;
   input.setAttribute('aria-label',`编辑${name}`);
   input.maxLength = 400;
-  $('#story-page-number').hidden = !value.pageNumber;
+  const pageNumEl = $('#story-page-number');
+  if (pageNumEl) {
+    pageNumEl.hidden = !value.pageNumber;
+    if (value.pageNumber) {
+      const startNum = layout.pageNumberStart != null ? Math.max(1, Number(layout.pageNumberStart) || 1) : 1;
+      const fmt = layout.pageNumberFormat || 'decimal';
+      const sampleOrd = formatWordOrdinal(startNum, fmt);
+      const totalPages = Math.max(1, Number(state.pages) || 1);
+      pageNumEl.textContent = rich.pageNumberStyle === 'page_x_of_y'
+        ? `第 ${sampleOrd} 页 共 ${totalPages} 页`
+        : rich.pageNumberStyle === 'page_x'
+          ? `第 ${sampleOrd} 页`
+          : sampleOrd;
+    }
+  }
   $('#story-linked').hidden = true;
 }
 
@@ -1573,6 +1655,11 @@ function endStory() {
 function setStoryValue(value) {
   const { kind,variant,section } = state.headerStory;
   const { layout } = sections()[section];
+  const rich = extractStoryRichConfig(layout, kind, variant);
+  if (rich.hasRichStory || rich.hasLogo) {
+    patchStoryLayout(buildRichHeaderFooterPatch(layout, { kind, variant, text: value, rightText: '' }));
+    return;
+  }
   if (variant==='default') patchStoryLayout({ [kind]:value });
   else {
     const key = `${kind}Variants`;
@@ -1581,15 +1668,104 @@ function setStoryValue(value) {
 }
 
 function setStoryNumber(position) {
-  if (!state.headerStory) { setLayout({ pageNumber:position==='none'?'':position }); return; }
+  if (position === 'footer_x_of_y') {
+    if (state.headerStory) {
+      if (state.headerStory.kind !== 'footer') beginStory('footer');
+      const { variant, section } = state.headerStory;
+      const { layout } = sections()[section];
+      patchStoryLayout(buildRichHeaderFooterPatch(layout, { kind: 'footer', variant, pageNumber: true, pageNumberStyle: 'page_x_of_y' }));
+    } else {
+      setLayout(buildRichHeaderFooterPatch(currentLayout(), { kind: 'footer', variant: 'default', pageNumber: true, pageNumberStyle: 'page_x_of_y' }));
+    }
+    return;
+  }
+  if (position === 'story_x_of_y') {
+    if (!state.headerStory) beginStory('footer');
+    if (!state.headerStory) return;
+    const { kind, variant, section } = state.headerStory;
+    const { layout } = sections()[section];
+    patchStoryLayout(buildRichHeaderFooterPatch(layout, { kind, variant, pageNumber: true, pageNumberStyle: 'page_x_of_y' }));
+    return;
+  }
+  if (!state.headerStory) {
+    if (position === 'none') {
+      const clearedHeader = buildRichHeaderFooterPatch(currentLayout(), { kind: 'header', variant: 'default', pageNumber: false, pageNumberStyle: 'plain' });
+      const merged = { ...currentLayout(), ...clearedHeader };
+      const clearedFooter = buildRichHeaderFooterPatch(merged, { kind: 'footer', variant: 'default', pageNumber: false, pageNumberStyle: 'plain' });
+      setLayout({ ...clearedHeader, ...clearedFooter, pageNumber: '' });
+    } else {
+      setLayout({ pageNumber: position });
+    }
+    return;
+  }
   if (position!=='none' && position!==state.headerStory.kind) beginStory(position);
   const { kind,variant,section } = state.headerStory;
   const { layout } = sections()[section];
+  const rich = extractStoryRichConfig(layout, kind, variant);
+  if (rich.hasRichStory || rich.hasLogo) {
+    patchStoryLayout(buildRichHeaderFooterPatch(layout, { kind, variant, pageNumber: position !== 'none', ...(position === 'none' ? { pageNumberStyle: 'plain' } : {}) }));
+    return;
+  }
   if (variant==='default') patchStoryLayout({ pageNumber:position==='none'?'':kind });
   else {
     const key = `${kind}Variants`;
     patchStoryLayout({ [key]:{ ...layout[key],[variant]:{ ...storyValue(layout,kind,variant),pageNumber:position!=='none' } } });
   }
+}
+
+async function insertStoryPicture(providedFile = null) {
+  if (!state.headerStory) beginStory('header');
+  if (!state.headerStory) return;
+  const file = providedFile || await desktop.image();
+  if (!file) return;
+  const { kind, variant, section } = state.headerStory;
+  const { layout } = sections()[section];
+  const targetH = 26;
+  let logoSrc = '';
+  let logoWidth = targetH;
+  let logoHeight = targetH;
+  const fileName = String(file.name || 'Logo');
+  if (/\.svg$/i.test(fileName)) {
+    const svgText = new TextDecoder().decode(file.bytes);
+    const rendered = await renderSvgToPngDataUrl(svgText, { height: targetH, transparent: true });
+    logoSrc = rendered.dataUrl;
+    logoWidth = rendered.width;
+    logoHeight = rendered.height;
+  } else {
+    const decoded = await decodeImage(file, state.prefs);
+    logoSrc = decoded.src;
+    const ratio = decoded.width > 0 && decoded.height > 0 ? decoded.width / decoded.height : 1;
+    logoHeight = targetH;
+    logoWidth = Math.max(14, Math.round(targetH * ratio));
+  }
+  patchStoryLayout(buildRichHeaderFooterPatch(layout, {
+    kind,
+    variant,
+    logoSrc,
+    logoWidth,
+    logoHeight,
+    logoAlt: fileName.replace(/\.[^.]+$/, '') || 'Logo',
+  }));
+}
+
+function adjustStoryLogo(patchSpec) {
+  if (!state.headerStory) return;
+  const { kind, variant, section } = state.headerStory;
+  const { layout } = sections()[section];
+  const rich = extractStoryRichConfig(layout, kind, variant);
+  const next = { kind, variant, ...patchSpec };
+  if (typeof patchSpec.sizeDelta === 'number' && rich.hasLogo) {
+    const nextH = clamp((rich.logoHeight || 24) + patchSpec.sizeDelta, 14, 56);
+    const ratio = rich.logoWidth > 0 && rich.logoHeight > 0 ? rich.logoWidth / rich.logoHeight : 1;
+    next.logoHeight = nextH;
+    next.logoWidth = Math.max(14, Math.round(nextH * ratio));
+    delete next.sizeDelta;
+  }
+  if (patchSpec.toggleDivider) {
+    next.divider = !rich.divider;
+    delete next.toggleDivider;
+  }
+  patchStoryLayout(buildRichHeaderFooterPatch(layout, next));
 }
 
 function goStorySection(direction) {
@@ -1821,8 +1997,9 @@ function hideMiniToolbar() {
  * @param {PointerEvent} event 正文中的鼠标释放事件。
  */
 function showMiniToolbar(event) {
-  /// 避免节点、空选区及只读文档唤起字符格式工具。
-  if (state.prefs.showMiniToolbar===false || !isEditable() || !editor?.view.dom.contains(event.target) || event.button!==0) return;
+  /// 避免节点、空选区及只读文档唤起字符格式工具；支持跨页边缘滚屏释放与右键选区唤起。
+  if (state.prefs.showMiniToolbar===false || !isEditable() || (!event.forceForContext && (!editor?.view.dom.contains(event.target) || event.button!==0))) return;
+  if (editorActions.isFormatPainterActive?.()) return;
   const {selection}=editor.state;
   if (!(selection instanceof TextSelection) || selection.empty || !editor.state.doc.textBetween(selection.from,selection.to,'').trim()) return;
   miniToolbar.innerHTML=miniFormatRibbon(context());
@@ -2155,9 +2332,9 @@ function handleWordMenuKey(event) {
 
 const app = {
   state, get editor() { return editor; }, desktop, notify, report, isEditable, markDirty, syncRibbon, renderShell, updatePane, openPane,
-  setPreference,setLayout,currentLayout:()=>activeSection().layout,sectionCount:()=>activeSection().count,setMode,setZoom,persistPreferences,returnEditor,goBackstage,findPane,jump,fileTask,saveDocument,
+  setPreference,setLayout,currentLayout,sectionCount:()=>activeSection().count,setMode,setZoom,persistPreferences,returnEditor,goBackstage,findPane,jump,fileTask,saveDocument,
   discardOrSave, updateDocument, openNewDocument, openRecord, previewDialog,selectRibbonTab,
-  decodeRecord,
+  decodeRecord, insertStoryPicture,
   pageAt: position=>{
     const block=editor.view.nodeDOM(position);
     const sheet=$('#sheet-wrap');
@@ -2626,6 +2803,29 @@ const commands = {
   },
   header: () => beginStory('header'), footer: () => beginStory('footer'),
   endStory, storySection:goStorySection, storyVariant:key=>beginStory(state.headerStory.kind,key), storyOption:toggleStoryVariant, pageNumber:setStoryNumber,
+  storyImage:()=>insertStoryPicture(),
+  storyLogoAlign:pos=>adjustStoryLogo({ logoPosition: String(pos || 'left') }),
+  storyLogoSize:delta=>adjustStoryLogo({ sizeDelta: Number(delta) || 0 }),
+  storyDividerToggle:()=>adjustStoryLogo({ toggleDivider: true }),
+  storyLogoRemove:()=>adjustStoryLogo({ clearLogo: true }),
+  storyChapter:()=>{
+    if (!state.headerStory) beginStory('header');
+    if (!state.headerStory) return;
+    const { kind, variant, section } = state.headerStory;
+    const { layout } = sections()[section];
+    const rich = extractStoryRichConfig(layout, kind, variant);
+    patchStoryLayout(buildRichHeaderFooterPatch(layout, { kind, variant, includeChapter: !rich.includeChapter }));
+  },
+  storyInsertTitle:()=>{
+    if (!state.headerStory) beginStory('header');
+    if (!state.headerStory) return;
+    const input = $('#story-text');
+    const titleStr = state.document.title || '';
+    if (!titleStr) return;
+    input.setRangeText(titleStr, input.selectionStart, input.selectionEnd, 'end');
+    setStoryValue(input.value);
+    input.focus();
+  },
   storyDate:()=>{ const input=$('#story-text'); input.setRangeText(new Date().toLocaleDateString('zh-CN'),input.selectionStart,input.selectionEnd,'end'); setStoryValue(input.value); input.focus(); },
   sectionBreak:insertSection,
   wordCount: wordStats, closePane: () => openPane(''), dismissDialog,
@@ -2802,6 +3002,57 @@ document.addEventListener('pointerout',event=>{
 });
 
 let skipAltKeyTip = false;
+const wordInteractionBridge = {
+  canvases: [canvas, lowerCanvas],
+  getState: () => state,
+  getEditor: () => editor,
+  getActiveCanvas: () => activeCanvas,
+  setActiveEditorForCanvas: region => {
+    if (region === lowerCanvas && lowerEditor) {
+      editor = lowerEditor;
+      activeCanvas = lowerCanvas;
+    } else if (primaryEditor) {
+      editor = primaryEditor;
+      activeCanvas = canvas;
+    }
+  },
+  isOpen: () => state.open && !state.backstage,
+  isEditable: () => state.open && isEditable(),
+  dispatch: (action, arg) => dispatch(action, arg),
+  openPrintBackstage: () => goBackstage('print'),
+  showMiniToolbar: ev => showMiniToolbar(ev),
+  showContextPopup: (anchor, html, clientX, clientY) => {
+    lastPopup = null;
+    showPopup(anchor, 'doc-context', html, { left: clientX, right: clientX, top: clientY, bottom: clientY, width: 0, height: 0 });
+  },
+  jumpAdjacentPage: dir => {
+    const current = state.mode === 'native'
+      ? (nativeLayoutView?.currentPage() || 1)
+      : Math.floor(activeCanvas.scrollTop / Math.max(1, getPageHeight())) + 1;
+    const target = clamp(current + dir, 1, Math.max(1, state.pages || 1));
+    commands.scrollPage(target);
+    requestAnimationFrame(() => {
+      if (!editor?.view || editor.view.isDestroyed) return;
+      const rect = activeCanvas.getBoundingClientRect();
+      const docRect = editor.view.dom.getBoundingClientRect();
+      const hit = editor.view.posAtCoords({
+        left: clamp(docRect.left + 12, rect.left + 8, rect.right - 8),
+        top: rect.top + 36,
+      });
+      if (hit && Number.isInteger(hit.pos)) {
+        editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.near(editor.view.state.doc.resolve(hit.pos))));
+      }
+      editor.view.focus({ preventScroll: true });
+    });
+  },
+  isFormatPainterActive: () => Boolean(editorActions.isFormatPainterActive?.()),
+  applyFormatPainterOnMouseUp: () => editorActions.applyFormatPainterOnMouseUp?.(),
+  cancelFormatPainter: () => editorActions.cancelFormatPainter?.(),
+  isExtendSelectionActive: () => wordKeyboard.isExtendActive(),
+};
+const wordKeyboard = createWordKeyboardController(wordInteractionBridge);
+const wordCanvasMouse = bindWordCanvasInteractions(wordInteractionBridge);
+
 document.addEventListener('keyup',event => {
   if (skipAltKeyTip && event.key === 'Alt') { skipAltKeyTip = false; keyTips.clear(); return; }
   keyTips.keyup(event);
@@ -2810,6 +3061,11 @@ document.addEventListener('keydown',event => {
   /// 信任中心和 AI 设置弹窗独立管理键盘操作，后台编辑快捷键在其打开时保持停用。
   if ($('#dialog').open || $('.trust-dialog[open]') || aiWorkspace.isSettingsOpen() || event.isComposing) return;
   const stop = () => { event.preventDefault(); event.stopPropagation(); };
+  if (event.key === 'Escape' && wordCanvasMouse.isPanActive()) {
+    wordCanvasMouse.stopAll();
+    stop();
+    return;
+  }
   if (aiWorkspace.handleShortcut(event)) {
     if (event.altKey) { skipAltKeyTip = true; keyTips.clear(); }
     stop();
@@ -2827,8 +3083,9 @@ document.addEventListener('keydown',event => {
     void dispatch(action,arg);
     return;
   }
-  /// 菜单处理完本次按键后，剩余按键由功能区快捷键处理。
+  /// 菜单处理完本次按键后，剩余按键由功能区快捷键及 Word 标准快捷键控制器处理。
   if (keyTips.keydown(event)) { stop(); return; }
+  if (wordKeyboard.handleKeydown(event)) { stop(); return; }
   if (event.key==='Escape') {
     if (!popup.hidden) hidePopup();
     else if (!miniToolbar.hidden) hideMiniToolbar();
@@ -2926,7 +3183,7 @@ for (const region of [canvas,lowerCanvas]) {
     },22);
   },{passive:true});
   region.addEventListener('wheel',event => {
-    if (event.ctrlKey) { event.preventDefault(); setZoom(state.prefs.zoom+(event.deltaY<0?5:-5)); }
+    if (event.ctrlKey) { event.preventDefault(); setZoom(state.prefs.zoom+(event.deltaY<0?10:-10)); }
     else if (state.mode==='side'&&Math.abs(event.deltaY)>Math.abs(event.deltaX)&&!event.target.closest('input,select')) {
       /// 鼠标滚轮在横页中按横向距离翻动文档。
       event.preventDefault();
@@ -2951,6 +3208,17 @@ splitter.addEventListener('keydown',event => {
   if (event.key==='ArrowUp'||event.key==='ArrowDown') { event.preventDefault(); resizeSplit(state.splitRatio+(event.key==='ArrowUp'?-.05:.05)); }
 });
 splitter.addEventListener('dblclick',() => setSplit(false));
+$('#story-text')?.addEventListener('paste', event => {
+  if (!state.headerStory) return;
+  const imgItem = [...(event.clipboardData?.items || [])].find(it => it.type.startsWith('image/'));
+  const blob = imgItem?.getAsFile();
+  if (!blob) return;
+  event.preventDefault();
+  blob.arrayBuffer().then(buf => insertStoryPicture({
+    name: blob.name || `logo.${blob.type.split('/')[1] || 'png'}`,
+    bytes: new Uint8Array(buf),
+  })).catch(report);
+});
 page.addEventListener('dblclick',event => {
   if (!state.open || event.target.closest('.tiptap,#story-edit')) return;
   if (state.headerStory) { endStory(); return; }

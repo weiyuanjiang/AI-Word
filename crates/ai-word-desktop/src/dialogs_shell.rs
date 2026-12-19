@@ -460,7 +460,7 @@ pub fn read_rich_clipboard() -> RichClipboardPayload {
         } else {
             None
         };
-        let image_png_base64 = if text.is_empty() && html.is_none() {
+        let image_png_base64 = if text.is_empty() {
             read_clipboard_dib_png_base64()
         } else {
             None

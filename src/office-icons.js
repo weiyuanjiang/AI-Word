@@ -116,7 +116,7 @@ export const wordCommandImages = {
   'customColor:fontColor':'FontColorMoreColorsDialog', 'customColor:pictureBorder':'ObjectBorderOutlineColorMoreColorsDialog',
   editTextBox:'EditText', textBoxFormat:'FormatShape', header:'HeaderFooterGoToHeader', footer:'HeaderFooterGoToFooter',
   'storySection:-1':'HeaderFooterPreviousSection', 'storySection:1':'HeaderFooterNextSection',
-  endStory:'HeaderFooterClose', insertNamedField:'FieldInsert', wordFieldDialog:'FieldInsert',
+  endStory:'HeaderFooterClose', storyImage:'PictureInsertFromFile', insertNamedField:'FieldInsert', wordFieldDialog:'FieldInsert',
 };
 
 export const wordLabelImages = {

@@ -561,3 +561,34 @@ body.dark .recent-tabs button:not(.current), body.dark .recent-search { backgrou
   .tab { min-width: 37px; padding: 0 5px; }
   .status-note { display: none !important; }
 }
+
+/* Word 左侧页边距选定栏右上斜箭头光标、格式刷光标与中键平滑滚屏锚点 */
+.page.word-margin-select-hover {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Cpath d='M17 3L6 8.5l4.2 1.8L5 16.5l1.9 1.6 5.2-6.2 1.9 4.1L17 3z' fill='%23ffffff' stroke='%23181818' stroke-width='1.35' stroke-linejoin='round'/%3E%3C/svg%3E") 16 3, alias;
+}
+body.format-painter-active .document,
+body.format-painter-active .document * {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Cpath d='M3 3h8v4H3z' fill='%23f59e0b' stroke='%231f2937' stroke-width='1.2'/%3E%3Cpath d='M11 5h2.5v4.5H8.5V12h-2' fill='none' stroke='%231f2937' stroke-width='1.3'/%3E%3Crect x='5.2' y='12' width='2.6' height='6' rx='1' fill='%23374151'/%3E%3Cpath d='M16 4v14M14 4h4M14 18h4' stroke='%23111827' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E") 16 11, copy !important;
+}
+body.word-pan-scrolling,
+body.word-pan-scrolling * {
+  cursor: all-scroll !important;
+}
+.word-pan-anchor {
+  position: fixed;
+  z-index: 9999;
+  width: 26px;
+  height: 26px;
+  margin-left: -13px;
+  margin-top: -13px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #6b7280;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  display: grid;
+  place-items: center;
+  color: #1f2937;
+  font-size: 13px;
+  pointer-events: none;
+  user-select: none;
+}

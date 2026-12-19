@@ -92,7 +92,7 @@ const mockServer = createServer((req, res) => {
         return;
       }
 
-      assert.ok(parsed.tools.length >= 13, `应携带 13 个内置 Word MCP 工具（含 word_format_table），实际为 ${parsed.tools.length}`);
+      assert.ok(parsed.tools.length >= 16, `应携带 16 个内置 Word MCP 工具（含 word_edit_table / word_insert_diagram / word_resize_diagram），实际为 ${parsed.tools.length}`);
 
       const userMsg = [...msgs].reverse().find(m => m.role === 'user')?.content || '';
       const toolResults = msgs.filter(m => m.role === 'tool');
@@ -124,6 +124,146 @@ const mockServer = createServer((req, res) => {
           return;
         }
         sendSseText(res, '已补充第 2–6 章完整多页内容。');
+        return;
+      }
+
+      if (userMsg.includes('生成原生流程图与图片框架图')) {
+        if (toolResults.length === 0) {
+          void sendSseToolCalls(res, [
+            {
+              id: 'call_diag_1',
+              name: 'word_insert_diagram',
+              arguments: {
+                diagramType: 'flowchart',
+                renderMode: 'native',
+                title: 'WSL 自动化部署流程',
+                caption: '图 1：WSL 自动化部署原生流程图',
+                nodes: [
+                  { id: 'start', label: '开始部署', kind: 'start' },
+                  { id: 'check', label: '支持虚拟化？', kind: 'decision' },
+                  { id: 'install', label: '执行 wsl --install', kind: 'process' },
+                  { id: 'done', label: '部署完成', kind: 'end' },
+                ],
+                edges: [
+                  { from: 'start', to: 'check' },
+                  { from: 'check', to: 'install', label: '是' },
+                  { from: 'check', to: 'done', label: '否' },
+                  { from: 'install', to: 'done' },
+                ],
+              },
+            },
+            {
+              id: 'call_diag_2',
+              name: 'word_insert_diagram',
+              arguments: {
+                diagramType: 'architecture',
+                renderMode: 'image',
+                title: 'WSL 混合开发分层框架图',
+                caption: '图 2：WSL 混合开发高清图片框架图',
+                layers: [
+                  { name: '开发交互层', modules: [{ title: 'VS Code Remote' }, { title: 'Windows Terminal' }] },
+                  { name: '内核运行层', modules: [{ title: 'WSL 2 Linux 内核', highlight: true }, { title: 'Docker Engine' }] },
+                ],
+              },
+            },
+            {
+              id: 'call_diag_3',
+              name: 'word_insert_diagram',
+              arguments: {
+                diagramType: 'custom',
+                renderMode: 'native',
+                title: '自由画布双端闭环框图',
+                elements: [
+                  { id: 'win', kind: 'shape', shapeType: 'roundRect', x: 10, y: 10, width: 130, height: 34, text: 'Windows 宿主机', fill: '#eff6ff', borderColor: '#2563eb' },
+                  { id: 'wsl', kind: 'shape', shapeType: 'roundRect', x: 210, y: 10, width: 130, height: 34, text: 'WSL 2 容器子系统', fill: '#f0fdf4', borderColor: '#16a34a' },
+                  { kind: 'connector', from: 'win', to: 'wsl', fromPort: 'right', toPort: 'left', bidirectional: true, label: '9P / localhost' },
+                ],
+              },
+            },
+            {
+              id: 'call_diag_4',
+              name: 'word_insert_diagram',
+              arguments: {
+                title: '自定义 SVG 架构徽标示意图',
+                width: 320,
+                svg: '<svg viewBox="0 0 320 72" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="312" height="64" rx="8" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/><text x="160" y="42" text-anchor="middle" font-size="14" fill="#0f172a">SVG Custom Vector Diagram</text></svg>',
+              },
+            },
+          ], { reasoning: '正在按 Word 原生可编辑形状组合、自由 2D 画布与 SVG 矢量转 3× 高清图片绘制流程图与框架图…', chunkDelayMs: 4 });
+          return;
+        }
+        sendSseText(res, '已为您生成 Word 原生可编辑部署流程图与高清图片分层框架图。');
+        return;
+      }
+
+      if (userMsg.includes('把刚才的原生流程图改小变得紧凑一些')) {
+        if (toolResults.length === 0) {
+          const mDiag = userMsg.match(/\[(\d+)\]\[NativeDiagram\].*WSL 自动化部署流程/);
+          assert.ok(mDiag, `长文档快照也必须完整列出 NativeDiagram 索引与尺寸，实际:\n${userMsg}`);
+          void sendSseToolCalls(res, [
+            {
+              id: 'call_diag_resize_1',
+              name: 'word_resize_diagram',
+              arguments: {
+                blockIndex: Number(mDiag[1]),
+                compactGaps: true,
+                targetGap: 10,
+                scale: 0.72,
+                summary: '收紧连接线间距并将部署流程图缩小至 72%',
+              },
+            },
+          ], { reasoning: '已锁定部署流程图块索引，直接调用 word_resize_diagram 原地压缩连接线间距并等比例缩小至 72%…', chunkDelayMs: 3 });
+          return;
+        }
+        sendSseText(res, '已原地收紧流程图间距并缩小为紧凑尺寸，可点击「⇄ 对比原样」查看前后对比。');
+        return;
+      }
+
+      if (userMsg.includes('给表格新增一列并补充公式与分页符')) {
+        if (toolResults.length === 0) {
+          void sendSseToolCalls(res, [
+            {
+              id: 'call_tbl_edit_1',
+              name: 'word_edit_table',
+              arguments: {
+                insertColumns: [{ header: '推荐指数', values: ['★★★★★', '★★★★☆', '★★★★☆', '★★★★☆', '★★★★★'], align: 'center' }],
+                appendRows: [['Fedora WSL', '紧跟上游内核特性', '云原生开发', '★★★★☆']],
+                setCells: [{ row: 1, col: 0, text: 'Ubuntu LTS', bold: true }],
+                summary: '新增推荐指数列并追加 Fedora 行',
+              },
+            },
+            {
+              id: 'call_sec_eq_1',
+              name: 'word_insert_section',
+              arguments: {
+                sectionTitle: '性能模型公式与参考文献',
+                blocks: [
+                  { type: 'pageBreak', kind: 'page' },
+                  {
+                    type: 'paragraph',
+                    lineSpacingPoints: 28,
+                    lineSpacingRule: 'exact',
+                    runs: [
+                      { text: '吞吐率计算遵循阿姆达尔定律（加速比 S' },
+                      { text: 'max', subscript: true },
+                      { text: ' 见参考文献' },
+                      { text: '[1]', superscript: true },
+                      { text: '）：' },
+                    ],
+                  },
+                  { type: 'equation', expression: 'S=1/((1-p)+p/N)', number: '(1)' },
+                ],
+              },
+            },
+          ], { chunkDelayMs: 3 });
+          return;
+        }
+        sendSseText(res, '已完成表格原地增列与原生数学公式写入。');
+        return;
+      }
+
+      if (userMsg.includes('仅在对话中给出四条审阅建议')) {
+        sendSseText(res, '当前文档整体结构清晰，建议如下：\n1. 第一章可补充硬件内存基线要求。\n2. 表格列宽比例已较为均衡。\n3. 流程图与公式编号连贯。\n4. 附录可按需增加排障速查。');
         return;
       }
 
@@ -782,6 +922,120 @@ try {
       );
     }
   }
+
+  /// 8.5 关键验证：AI 双模式绘制流程图与分层框架图（Word 原生 <wpg:wgp> 可编辑形状组件 + 3× 高清图片模式）
+  await page.locator('#ai-composer-input').fill('请帮我生成原生流程图与图片框架图');
+  await page.locator('#ai-composer-input').press('Enter');
+  await page.waitForFunction(() => (
+    document.querySelectorAll('.document [data-ai-accept-hunk]').length >= 1
+    && !document.querySelector('#ai-send-btn.is-stop')
+  ), null, { timeout: 20000 });
+  const diagramCheck = await page.evaluate(() => {
+    const groups = [...document.querySelectorAll('.document [data-word-object="wordGroup"]')];
+    const flowDiag = groups.at(-2);
+    const customDiag = groups.at(-1);
+    const connectors = flowDiag ? flowDiag.querySelectorAll('svg.word-connector-svg').length : 0;
+    const polygons = flowDiag ? flowDiag.querySelectorAll('svg.word-shape-svg-bg').length : 0;
+    const imgs = [...document.querySelectorAll('.document [data-word-object="image"] img')];
+    const archImg = imgs.at(-2);
+    const svgImg = imgs.at(-1);
+    return {
+      hunkCount: document.querySelectorAll('.document [data-ai-accept-hunk]').length,
+      groupCount: groups.length,
+      hasCustomGroup: Boolean(customDiag && customDiag.getAttribute('data-object-name') === '自由画布双端闭环框图'),
+      connectors,
+      polygons,
+      hasPngImage: Boolean(archImg && archImg.getAttribute('src')?.startsWith('data:image/png;base64,')),
+      hasSvgImage: Boolean(svgImg && svgImg.getAttribute('src')?.startsWith('data:image/png;base64,') && svgImg.naturalWidth === 960),
+      imgNaturalWidth: archImg?.naturalWidth || 0,
+    };
+  });
+  assert.equal(diagramCheck.hunkCount, 1, '连续生成的原生流程图、自由画布与图片框架图应合并为 1 个整体变动块');
+  assert.ok(diagramCheck.groupCount >= 2, '应生成自动排版 + custom 自由画布两个 Word 原生组合形状');
+  assert.equal(diagramCheck.hasCustomGroup, true, '应成功渲染 custom 自由 2D 画布原生组合图形');
+  assert.ok(diagramCheck.connectors >= 4, `原生流程图应包含带箭头的连接线 SVG，实际: ${diagramCheck.connectors}`);
+  assert.ok(diagramCheck.polygons >= 1, `原生流程图应包含菱形判断框矢量多边形 SVG，实际: ${diagramCheck.polygons}`);
+  assert.equal(diagramCheck.hasPngImage, true, '图片模式框架图应生成高清 PNG [data-word-object="image"]');
+  assert.equal(diagramCheck.hasSvgImage, true, '自定义 SVG 源码应按 3× Retina (960px) 高清光栅化为 PNG 图片');
+  assert.ok(diagramCheck.imgNaturalWidth >= 1500, `3× 高清图片框架图分辨率宽度应 >= 1500px，实际: ${diagramCheck.imgNaturalWidth}`);
+  await page.locator('#ai-canvas-review-bar [data-ai-cmd="acceptAll"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('.document [data-ai-accept-hunk]').length === 0);
+
+  /// 8.6 关键回归验证：用户要求把已有流程图「改小变得紧凑一些」时，原地立即缩小并收紧间距（绝不残留旧大图堆叠），且支持「对比原样」
+  const diagBeforeResize = await page.evaluate(() => {
+    const g = [...document.querySelectorAll('.document [data-word-object="wordGroup"]')].find(el => el.getAttribute('data-object-name') === 'WSL 自动化部署流程');
+    return {
+      count: document.querySelectorAll('.document [data-word-object="wordGroup"]').length,
+      w: Number(g?.getAttribute('data-object-width')) || 0,
+      h: Number(g?.getAttribute('data-object-height')) || 0,
+    };
+  });
+  await page.locator('#ai-composer-input').fill('请把刚才的原生流程图改小变得紧凑一些');
+  await page.locator('#ai-composer-input').press('Enter');
+  await page.waitForFunction(() => (
+    document.querySelectorAll('.document [data-ai-accept-hunk]').length >= 1
+    && !document.querySelector('#ai-send-btn.is-stop')
+  ), null, { timeout: 20000 });
+  const diagAfterResize = await page.evaluate(() => {
+    const g = [...document.querySelectorAll('.document [data-word-object="wordGroup"]')].find(el => el.getAttribute('data-object-name') === 'WSL 自动化部署流程');
+    return {
+      count: document.querySelectorAll('.document [data-word-object="wordGroup"]').length,
+      w: Number(g?.getAttribute('data-object-width')) || 0,
+      h: Number(g?.getAttribute('data-object-height')) || 0,
+      hasCompareBtn: Boolean(document.querySelector('.document [data-ai-compare-hunk]')),
+    };
+  });
+  assert.equal(diagAfterResize.count, diagBeforeResize.count, '原地缩小流程图绝不可在文档中多出一份旧图堆叠');
+  assert.ok(diagAfterResize.h < diagBeforeResize.h * 0.78, `缩小紧凑化后高度应显著降低 (${diagBeforeResize.h} -> ${diagAfterResize.h})`);
+  assert.equal(diagAfterResize.hasCompareBtn, true, '原地缩小流程图应支持画布「⇄ 对比原样」按钮');
+  await page.locator('#ai-canvas-review-bar [data-ai-cmd="acceptAll"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('.document [data-ai-accept-hunk]').length === 0);
+
+  /// 8.7 关键验证：word_edit_table 原地增列/追加行/改单元格 + 原生可编辑公式 wordEquation + 上下标 + 28pt 固定行距 + 分页符 + 纯对话答复绝不误落盘
+  await page.locator('#ai-composer-input').fill('请给表格新增一列并补充公式与分页符');
+  await page.locator('#ai-composer-input').press('Enter');
+  await page.waitForFunction(() => (
+    document.querySelectorAll('.document [data-ai-accept-hunk]').length >= 1
+    && !document.querySelector('#ai-send-btn.is-stop')
+  ), null, { timeout: 20000 });
+  await page.locator('#ai-canvas-review-bar [data-ai-cmd="acceptAll"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('.document [data-ai-accept-hunk]').length === 0);
+
+  const richPrimitivesCheck = await page.evaluate(() => {
+    const tbl = document.querySelector('.document table');
+    return {
+      tblHasNewCol: tbl?.textContent?.includes('推荐指数') || false,
+      tblHasNewRow: tbl?.textContent?.includes('Fedora WSL') || false,
+      tblHasEditedCell: tbl?.textContent?.includes('Ubuntu LTS') || false,
+      hasEquation: document.querySelectorAll('.document .word-equation').length >= 1,
+      hasSup: document.querySelectorAll('.document sup').length >= 1,
+      hasSub: document.querySelectorAll('.document sub').length >= 1,
+      hasExact28: Boolean(document.querySelector('.document p[data-word-line-spacing="28"][data-word-line-rule="exact"]')),
+      hasPageBreak: document.querySelectorAll('.document .page-break').length >= 1,
+    };
+  });
+  assert.equal(richPrimitivesCheck.tblHasNewCol, true, 'word_edit_table 应原地为表格新增「推荐指数」列');
+  assert.equal(richPrimitivesCheck.tblHasNewRow, true, 'word_edit_table 应原地追加「Fedora WSL」行');
+  assert.equal(richPrimitivesCheck.tblHasEditedCell, true, 'word_edit_table 应原地修改单元格为「Ubuntu LTS」');
+  assert.equal(richPrimitivesCheck.hasEquation, true, '应生成原生可编辑 Office Math 公式节点 .word-equation');
+  assert.equal(richPrimitivesCheck.hasSup, true, '应支持上标 superscript');
+  assert.equal(richPrimitivesCheck.hasSub, true, '应支持下标 subscript');
+  assert.equal(richPrimitivesCheck.hasExact28, true, '应支持 28pt 固定磅值行距');
+  assert.equal(richPrimitivesCheck.hasPageBreak, true, '应支持原生分页符 pageBreak');
+
+  const docLenBeforeChat = await page.evaluate(() => document.querySelector('.document')?.textContent?.length || 0);
+  await page.locator('#ai-composer-input').fill('请不要改文档，仅在对话中给出四条审阅建议');
+  await page.locator('#ai-composer-input').press('Enter');
+  await page.waitForFunction(() => (
+    document.querySelector('#ai-thread')?.textContent?.includes('附录可按需增加排障速查')
+    && !document.querySelector('#ai-send-btn.is-stop')
+  ), null, { timeout: 20000 });
+  const chatOnlyCheck = await page.evaluate(() => ({
+    docLenAfter: document.querySelector('.document')?.textContent?.length || 0,
+    pendingHunks: document.querySelectorAll('.document [data-ai-accept-hunk]').length,
+  }));
+  assert.equal(chatOnlyCheck.pendingHunks, 0, 'AI 正常分点对话答复绝不可被误判为文档写入');
+  assert.equal(chatOnlyCheck.docLenAfter, docLenBeforeChat, '纯对话答复前后文档内容长度必须完全不变');
 
   /// 9. 关键回归验证：切换到弃用 temperature 的 Claude API 中转（包括未知未来新模型名 claude-future-x），网关自动透明剔除 temperature 重试并完整跑通原生工具 + thinking signature！
   await page.locator('#ai-sidebar [data-ai-cmd="openSettings"]').first().click();

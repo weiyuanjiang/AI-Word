@@ -60,8 +60,10 @@ export function wrappingMode(attrs) {
 }
 
 export function screenObjectSize(attrs, type = 'image') {
-  const width=clamp(number(attrs.width,type==='image'?240:230),12,3200);
-  const height=clamp(number(attrs.height,type==='image'?180:96),12,3200);
+  const isLine = type === 'wordTextBox' && ['line', 'straightConnector1'].includes(attrs?.shapeType);
+  const minSize = isLine ? 0 : (type === 'wordTextBox' ? 2 : 12);
+  const width=clamp(number(attrs.width,type==='image'?240:(isLine?0:230)),minSize,3200);
+  const height=clamp(number(attrs.height,type==='image'?180:(isLine?0:96)),minSize,3200);
   const angle=number(attrs.rotation,0)*Math.PI/180;
   const cosine=Math.abs(Math.cos(angle)), sine=Math.abs(Math.sin(angle));
   return {width,height,boxWidth:Math.round(width*cosine+height*sine),boxHeight:Math.round(width*sine+height*cosine)};
@@ -170,6 +172,116 @@ function textBoxBody(attrs) {
   });
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function makeSvgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v != null && v !== '') el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function buildConnectorSvg(w, h, stroke, strokeWidth, borderStyle, headEnd, tailEnd) {
+  const sw = Math.max(1, strokeWidth || 1.25);
+  const color = colorIsValid(stroke) ? stroke : '#475569';
+  const svg = makeSvgEl('svg', {
+    class: 'word-connector-svg',
+    width: Math.max(1, w),
+    height: Math.max(1, h),
+  });
+  const len = Math.hypot(w, h);
+  if (len < 0.5) return svg;
+  const ux = w / len;
+  const uy = h / len;
+  const px = -uy;
+  const py = ux;
+  const arrowLen = Math.min(8.5, Math.max(5.5, sw * 4.8), len * 0.48);
+  const arrowHalf = arrowLen * 0.52;
+  const trimStart = headEnd === 'triangle' ? arrowLen * 0.78 : 0;
+  const trimEnd = tailEnd === 'triangle' ? arrowLen * 0.78 : 0;
+  const dash = borderStyle === 'dashed' ? '5,3.5' : borderStyle === 'dotted' ? '2,2.5' : '';
+  svg.append(makeSvgEl('line', {
+    x1: (ux * trimStart).toFixed(2),
+    y1: (uy * trimStart).toFixed(2),
+    x2: (w - ux * trimEnd).toFixed(2),
+    y2: (h - uy * trimEnd).toFixed(2),
+    stroke: color,
+    'stroke-width': sw,
+    'stroke-linecap': 'round',
+    ...(dash ? { 'stroke-dasharray': dash } : {}),
+  }));
+  if (tailEnd === 'triangle') {
+    const bx = w - ux * arrowLen;
+    const by = h - uy * arrowLen;
+    const pts = `${w.toFixed(2)},${h.toFixed(2)} ${(bx + px * arrowHalf).toFixed(2)},${(by + py * arrowHalf).toFixed(2)} ${(bx - px * arrowHalf).toFixed(2)},${(by - py * arrowHalf).toFixed(2)}`;
+    svg.append(makeSvgEl('polygon', { points: pts, fill: color }));
+  } else if (tailEnd === 'oval') {
+    svg.append(makeSvgEl('circle', { cx: w.toFixed(2), cy: h.toFixed(2), r: (sw * 2).toFixed(2), fill: color }));
+  }
+  if (headEnd === 'triangle') {
+    const bx = ux * arrowLen;
+    const by = uy * arrowLen;
+    const pts = `0,0 ${(bx + px * arrowHalf).toFixed(2)},${(by + py * arrowHalf).toFixed(2)} ${(bx - px * arrowHalf).toFixed(2)},${(by - py * arrowHalf).toFixed(2)}`;
+    svg.append(makeSvgEl('polygon', { points: pts, fill: color }));
+  }
+  return svg;
+}
+
+function buildPolygonShapeSvg(shapeType, w, h, fill, stroke, strokeWidth, borderStyle) {
+  const sw = Math.max(0, strokeWidth ?? 1);
+  const half = sw / 2;
+  const fillVal = colorIsValid(fill) ? fill : 'none';
+  const strokeVal = sw > 0 && colorIsValid(stroke) ? stroke : 'none';
+  const dash = borderStyle === 'dashed' ? '5,3.5' : borderStyle === 'dotted' ? '2,2.5' : '';
+  const svg = makeSvgEl('svg', {
+    class: 'word-shape-svg-bg',
+    viewBox: `0 0 ${Math.max(4, w)} ${Math.max(4, h)}`,
+    preserveAspectRatio: 'none',
+  });
+  const common = {
+    fill: fillVal,
+    stroke: strokeVal,
+    'stroke-width': sw,
+    'stroke-linejoin': 'round',
+    ...(dash ? { 'stroke-dasharray': dash } : {}),
+  };
+  if (shapeType === 'diamond' || shapeType === 'flowChartDecision') {
+    const pts = `${(w / 2).toFixed(1)},${half.toFixed(1)} ${(w - half).toFixed(1)},${(h / 2).toFixed(1)} ${(w / 2).toFixed(1)},${(h - half).toFixed(1)} ${half.toFixed(1)},${(h / 2).toFixed(1)}`;
+    svg.append(makeSvgEl('polygon', { ...common, points: pts }));
+  } else if (shapeType === 'parallelogram' || shapeType === 'flowChartInputOutput') {
+    const skew = Math.min(w * 0.16, 18);
+    const pts = `${(half + skew).toFixed(1)},${half.toFixed(1)} ${(w - half).toFixed(1)},${half.toFixed(1)} ${(w - half - skew).toFixed(1)},${(h - half).toFixed(1)} ${half.toFixed(1)},${(h - half).toFixed(1)}`;
+    svg.append(makeSvgEl('polygon', { ...common, points: pts }));
+  } else if (shapeType === 'chevron' || shapeType === 'homePlate') {
+    const tip = Math.min(w * 0.18, 18);
+    const notch = shapeType === 'chevron' ? tip * 0.75 : 0;
+    const pts = `${half.toFixed(1)},${half.toFixed(1)} ${(w - tip - half).toFixed(1)},${half.toFixed(1)} ${(w - half).toFixed(1)},${(h / 2).toFixed(1)} ${(w - tip - half).toFixed(1)},${(h - half).toFixed(1)} ${half.toFixed(1)},${(h - half).toFixed(1)} ${(half + notch).toFixed(1)},${(h / 2).toFixed(1)}`;
+    svg.append(makeSvgEl('polygon', { ...common, points: pts }));
+  } else if (shapeType === 'can' || shapeType === 'flowChartMagneticDisk') {
+    const ry = Math.min(10, Math.max(5, h * 0.14));
+    const d = `M ${half} ${ry + half} A ${(w - sw) / 2} ${ry} 0 0 1 ${w - half} ${ry + half} L ${w - half} ${h - ry - half} A ${(w - sw) / 2} ${ry} 0 0 1 ${half} ${h - ry - half} Z`;
+    svg.append(makeSvgEl('path', { ...common, d }));
+    svg.append(makeSvgEl('path', {
+      fill: 'none',
+      stroke: strokeVal,
+      'stroke-width': sw,
+      d: `M ${half} ${ry + half} A ${(w - sw) / 2} ${ry} 0 0 0 ${w - half} ${ry + half}`,
+    }));
+  } else if (shapeType === 'flowChartPredefinedProcess') {
+    const inset = Math.min(12, Math.max(6, w * 0.08));
+    svg.append(makeSvgEl('rect', { ...common, x: half, y: half, width: Math.max(1, w - sw), height: Math.max(1, h - sw), rx: 3 }));
+    svg.append(makeSvgEl('line', { x1: inset, y1: half, x2: inset, y2: h - half, stroke: strokeVal, 'stroke-width': sw }));
+    svg.append(makeSvgEl('line', { x1: w - inset, y1: half, x2: w - inset, y2: h - half, stroke: strokeVal, 'stroke-width': sw }));
+  }
+  return svg;
+}
+
+const SVG_POLYGON_SHAPES = new Set([
+  'diamond', 'flowChartDecision', 'parallelogram', 'flowChartInputOutput',
+  'chevron', 'homePlate', 'can', 'flowChartMagneticDisk', 'flowChartPredefinedProcess',
+]);
+
 export const WordTextBox = Node.create({
   name:'wordTextBox',group:'inline',inline:true,atom:true,selectable:true,draggable:true,
   addAttributes() {
@@ -178,6 +290,11 @@ export const WordTextBox = Node.create({
       text:{default:'',rendered:false,parseHTML:element=>element.getAttribute('data-object-text')||''},
       width:{default:230,rendered:false,parseHTML:element=>number(element.getAttribute('data-object-width'),230)},
       height:{default:96,rendered:false,parseHTML:element=>number(element.getAttribute('data-object-height'),96)},
+      shapeType:{default:'rect',rendered:false,parseHTML:element=>element.getAttribute('data-object-shape')||'rect'},
+      borderStyle:{default:'solid',rendered:false,parseHTML:element=>element.getAttribute('data-object-border-style')||'solid'},
+      headEnd:{default:'none',rendered:false,parseHTML:element=>element.getAttribute('data-object-head-end')||'none'},
+      tailEnd:{default:'none',rendered:false,parseHTML:element=>element.getAttribute('data-object-tail-end')||'none'},
+      noTextBox:{default:false,rendered:false,parseHTML:element=>element.getAttribute('data-object-no-txbx')==='true'},
       fill:{default:'#ffffff',rendered:false,parseHTML:element=>element.getAttribute('data-object-fill')},
       borderColor:{default:'#000000',rendered:false,parseHTML:element=>element.getAttribute('data-object-line')},
       borderWidth:{default:1,rendered:false,parseHTML:element=>number(element.getAttribute('data-object-line-width'),1)},
@@ -191,15 +308,46 @@ export const WordTextBox = Node.create({
   parseHTML:()=>[{tag:'span[data-word-object="wordTextBox"]'}],
   renderHTML({node}) {
     const a=node.attrs;
+    const shapeType = a.shapeType || 'rect';
+    const isLine = shapeType === 'line' || shapeType === 'straightConnector1';
     const sizes=screenObjectSize(a,'wordTextBox');
     const pad=objectBox(a.padding,{top:5,right:9.6,bottom:5,left:9.6});
     const border=clamp(number(a.borderWidth,1),0,32);
-    const blockAlign={top:'flex-start',center:'center',bottom:'flex-end'}[a.verticalAlign]||'flex-start';
-    const style=[`padding:${objectSides.map(side=>`${pad[side]}px`).join(' ')}`,`background:${colorIsValid(a.fill)?a.fill:'transparent'}`,
-      `border:${border}px solid ${colorIsValid(a.borderColor)?a.borderColor:'transparent'}`,`justify-content:${blockAlign}`];
-    const spec=renderObject('wordTextBox',a,['span',{class:'word-text-box',style:style.join(';')},...textBoxBody(a)]);
+    const borderStyle = ['dashed', 'dotted'].includes(a.borderStyle) ? a.borderStyle : 'solid';
+    let innerSpec;
+    if (isLine) {
+      const svg = buildConnectorSvg(sizes.width, sizes.height, a.borderColor, border, borderStyle, a.headEnd, a.tailEnd);
+      innerSpec = ['span', { class: 'word-connector-box' }, svg];
+    } else if (SVG_POLYGON_SHAPES.has(shapeType)) {
+      const blockAlign={top:'flex-start',center:'center',bottom:'flex-end'}[a.verticalAlign]||'flex-start';
+      const svg = buildPolygonShapeSvg(shapeType, sizes.width, sizes.height, a.fill, a.borderColor, border, borderStyle);
+      const style=[`padding:${objectSides.map(side=>`${pad[side]}px`).join(' ')}`,'background:transparent','border:0',`justify-content:${blockAlign}`,'position:relative'];
+      innerSpec = ['span', { class: 'word-text-box word-shape-custom', 'data-shape-type': shapeType, style: style.join(';') }, svg, ...(a.noTextBox && !a.text ? [] : textBoxBody(a))];
+    } else {
+      const blockAlign={top:'flex-start',center:'center',bottom:'flex-end'}[a.verticalAlign]||'flex-start';
+      const radius = shapeType === 'flowChartTerminator'
+        ? '999px'
+        : shapeType === 'ellipse'
+          ? '50%'
+          : (shapeType === 'roundRect' || shapeType === 'flowChartAlternateProcess')
+            ? '8px'
+            : '0px';
+      const style=[
+        `padding:${objectSides.map(side=>`${pad[side]}px`).join(' ')}`,
+        `background:${colorIsValid(a.fill)?a.fill:'transparent'}`,
+        `border:${border}px ${borderStyle} ${border>0&&colorIsValid(a.borderColor)?a.borderColor:'transparent'}`,
+        `border-radius:${radius}`,
+        `justify-content:${blockAlign}`,
+      ];
+      innerSpec = ['span',{class:'word-text-box','data-shape-type':shapeType,style:style.join(';')},...(a.noTextBox && !a.text ? [] : textBoxBody(a))];
+    }
+    const spec=renderObject('wordTextBox',a,innerSpec);
     Object.assign(spec[1],{
       'aria-label':a.alt||a.objectName||'文本框','data-object-text':a.text||'','data-object-width':sizes.width,'data-object-height':sizes.height,
+      'data-object-shape':shapeType,'data-object-border-style':borderStyle,
+      ...(a.headEnd && a.headEnd !== 'none' ? {'data-object-head-end':a.headEnd} : {}),
+      ...(a.tailEnd && a.tailEnd !== 'none' ? {'data-object-tail-end':a.tailEnd} : {}),
+      ...(a.noTextBox ? {'data-object-no-txbx':'true'} : {}),
       'data-object-fill':a.fill||'','data-object-line':a.borderColor||'','data-object-line-width':border,'data-object-v-align':a.verticalAlign,
       'data-object-padding':JSON.stringify(pad),...(Array.isArray(a.wordContent)?{'data-object-box-content':JSON.stringify(a.wordContent)}:{}),
       ...(a.wordBaselineText!==null?{'data-object-baseline':a.wordBaselineText}:{}),
@@ -427,7 +575,8 @@ function blockFloatOutlines(view) {
       const glyphRect = range.getBoundingClientRect();
       if (glyphRect.width > 0 && glyphRect.height > 0) {
         const lines = Math.max(1, Number(node.attrs.wordDropCap.lines) || 3);
-        const nextEl = dom.nextElementSibling;
+        let nextEl = dom.nextElementSibling;
+        while (nextEl && nextEl.classList?.contains('ai-block-bar')) nextEl = nextEl.nextElementSibling;
         const nextLh = nextEl ? parseFloat(getComputedStyle(nextEl).lineHeight) : NaN;
         const linePx = (Number.isFinite(nextLh) && nextLh > 6 ? nextLh : 20.5) * sc;
         const targetH = Math.max(18 * sc, (lines - 0.15) * linePx);

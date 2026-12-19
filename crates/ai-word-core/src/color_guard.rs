@@ -4,12 +4,12 @@ use serde_json::Value;
 
 /// 注意：严禁把「黑」「白」放入彩色关键词，否则「黑体」「微软雅黑」「黑色标题」「留白」会误触发彩色放行而允许模型输出默认蓝色！
 const COLOR_KEYWORDS_CN: &[&str] = &[
-    "蓝", "红", "绿", "橙", "紫", "黄", "粉", "金", "青", "褐", "彩",
-    "配色", "主题色", "色系", "标红", "标蓝", "标绿", "颜色",
+    "蓝", "红", "绿", "橙", "紫", "黄", "粉", "金", "青", "褐", "棕", "彩",
+    "配色", "主题色", "色系", "标红", "标蓝", "标绿", "颜色", "高亮", "醒目", "着色",
 ];
 
 const COLOR_KEYWORDS_EN: &[&str] = &[
-    "color", "blue", "red", "green", "orange", "purple", "yellow", "pink", "cyan", "accent",
+    "color", "blue", "red", "green", "orange", "purple", "yellow", "pink", "cyan", "accent", "highlight", "theme",
 ];
 
 /// 判断用户提示词是否明确要求了彩色/特定颜色/主题配色。
@@ -47,7 +47,8 @@ pub fn is_neutral_hex(hex: &str) -> bool {
     };
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
-    (max - min <= 18) || (max <= 45 && max - min <= 24)
+    // 允许所有低饱和中性灰/石板灰（如 #374151 / #4b5563 / #6b7280），仅拦截高饱和彩色（如 Office 蓝 #2F5496 差值 103）
+    max - min <= 34
 }
 
 /// 对单个颜色属性进行净化。
@@ -102,14 +103,6 @@ pub fn sanitize_blocks_colors_value(mut blocks: Value, user_prompt: &str) -> Val
                     obj.insert("color".to_string(), Value::String(clean));
                 }
             }
-            let is_callout = obj.get("type").and_then(Value::as_str) == Some("callout");
-            if is_callout {
-                if let Some(tone) = obj.get("tone").and_then(Value::as_str) {
-                    if !tone.is_empty() && tone != "note" {
-                        obj.insert("tone".to_string(), Value::String("note".to_string()));
-                    }
-                }
-            }
             if let Some(runs) = obj.get_mut("runs") {
                 sanitize_runs_in_place(runs, user_prompt);
             }
@@ -155,13 +148,17 @@ mod tests {
             sanitize_word_color("#2F5496", "生成一份标准的 WSL 安装教程", "#111827"),
             "#111827"
         );
-        // 纯正中性深灰允许保留，偏蓝灰则归一化为深黑
+        // 中性深灰与现代石板灰（#333333 / #374151）均允许保留，Office 默认蓝（#2F5496 / #1F4E79）归一化为深黑
         assert_eq!(
             sanitize_word_color("#333333", "生成一份标准的 WSL 安装教程", "#111827"),
             "#333333"
         );
         assert_eq!(
             sanitize_word_color("#374151", "生成一份标准的 WSL 安装教程", "#111827"),
+            "#374151"
+        );
+        assert_eq!(
+            sanitize_word_color("#1F4E79", "生成一份标准的 WSL 安装教程", "#111827"),
             "#111827"
         );
     }

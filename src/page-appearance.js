@@ -159,11 +159,22 @@ export function numberedLines(editor, root, sections, metrics) {
   return positions;
 }
 
+function sectionHasHeaderOrFooter(secLayout) {
+  if (!secLayout) return false;
+  if (secLayout.nativeSection?.stories?.length) return true;
+  if (secLayout.header || secLayout.footer || secLayout.pageNumber) return true;
+  for (const key of ['headerVariants', 'footerVariants']) {
+    const v = secLayout[key];
+    if (v && Object.values(v).some(it => it?.text || it?.pageNumber)) return true;
+  }
+  return false;
+}
+
 export function renderPageAppearance(editor, sheet, sections, layout, metrics, count) {
   const classes='.word-page-appearance';
   let overlay=sheet.querySelector(`:scope > ${classes}`);
   const display=Boolean(metrics && count);
-  const hasStory=sections.some(section=>section.layout.nativeSection?.stories?.length);
+  const hasStory=sections.some(section=>sectionHasHeaderOrFooter(section.layout));
   sheet.classList.toggle('word-native-stories',display && hasStory);
   if (!display) {
     overlay?.remove();
@@ -199,7 +210,29 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
     };
     sectionPageCounts.set(sectionIdx, (sectionPageCounts.get(sectionIdx) || 0) + 1);
   }
-  /// 同步文档正文（如封面表格「共 X 页」）中的 NUMPAGES / PAGE / SECTIONPAGES 域显示值，不触发脏标记。
+  /// 预采集文档各级标题所在页，用于原样解析页眉/正文中的 STYLEREF 章节标题域。
+  const headingPageEntries = [];
+  for (const hEl of editor.view.dom.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+    const txt = (hEl.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!txt) continue;
+    const lvl = Number(hEl.tagName.slice(1)) || 1;
+    const r = hEl.getBoundingClientRect();
+    const p = r.height > 0
+      ? 1 + Math.max(0, Math.min(count - 1, Math.floor((r.top - origin) / metrics.zoom / step)))
+      : 1;
+    headingPageEntries.push({ level: lvl, page: p, text: txt });
+  }
+  const resolveStyleRefForPage = (instr, pageIndex) => {
+    const m = String(instr || '').match(/(?:Heading|标题|\bH?)\s*([1-6])/i);
+    const level = m ? Number(m[1]) : 1;
+    const candidates = headingPageEntries.filter(e => e.level === level);
+    if (!candidates.length) return '';
+    const onPage = candidates.find(e => e.page === pageIndex);
+    if (onPage) return onPage.text;
+    const prior = candidates.filter(e => e.page < pageIndex).at(-1);
+    return prior ? prior.text : candidates[0].text;
+  };
+  /// 同步文档正文（如封面表格「共 X 页」）中的 NUMPAGES / PAGE / SECTIONPAGES / STYLEREF 域显示值，不触发脏标记。
   const fieldUpdates = [];
   editor.state.doc.descendants((node, pos) => {
     if (node.type.name !== 'wordField') return;
@@ -207,7 +240,7 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
     let nextVal = null;
     if (name === 'NUMPAGES') {
       nextVal = String(count);
-    } else if (name === 'PAGE' || name === 'SECTIONPAGES') {
+    } else if (name === 'PAGE' || name === 'SECTIONPAGES' || name === 'STYLEREF') {
       const dom = editor.view.nodeDOM(pos);
       const p = dom?.getBoundingClientRect
         ? 1 + Math.max(0, Math.min(count - 1, Math.floor((dom.getBoundingClientRect().top - origin) / metrics.zoom / step)))
@@ -215,9 +248,11 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
       const pInfo = pageNumbers[p];
       nextVal = name === 'PAGE'
         ? (pInfo?.text ?? String(p))
-        : String(sectionPageCounts.get(pInfo?.sectionIdx) || count);
+        : name === 'SECTIONPAGES'
+          ? String(sectionPageCounts.get(pInfo?.sectionIdx) || count)
+          : resolveStyleRefForPage(node.attrs.instruction, p);
     }
-    if (nextVal !== null && node.attrs.value !== nextVal) {
+    if (nextVal !== null && nextVal !== '' && node.attrs.value !== nextVal) {
       fieldUpdates.push({ pos, attrs: { ...node.attrs, value: nextVal } });
     }
   });
@@ -287,8 +322,11 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
     const variant=index===section.page && section.layout.differentFirstPage ? 'first' :
       section.layout.evenAndOdd && index%2===0 ? 'even' : 'default';
     if (hasStory) for (const kind of ['header','footer']) {
-      const source=starts.filter(start=>start.page<=section.page).findLast(start=>start.layout.nativeSection?.stories?.some(story=>story.kind===kind && story.variant===variant));
-      const story=source?.layout.nativeSection.stories.find(story=>story.kind===kind && story.variant===variant);
+      const source=section.layout.nativeSection===null ? null :
+        (section.layout.nativeSection?.stories?.some(s=>s.kind===kind && s.variant===variant)
+          ? section
+          : starts.filter(start=>start.page<=section.page).findLast(start=>start.layout.nativeSection?.stories?.some(story=>story.kind===kind && story.variant===variant)));
+      const story=source?.layout.nativeSection?.stories?.find(story=>story.kind===kind && story.variant===variant);
       const visible=variant==='default' ? {text:section.layout[kind],pageNumber:section.layout.pageNumber===kind} :
         section.layout[`${kind}Variants`]?.[variant];
       const unchanged=story?.content?.length && visible?.text===story.text && visible?.pageNumber===story.pageNumber;
@@ -299,13 +337,37 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
       label.style.left=`${margin.left}mm`;
       label.style.right=`${margin.right}mm`;
       label.style.top=`${(index-1)*step+(kind==='header'?(section.layout.headerDistance??12.7)*mmToPx:metrics.pageHeight-(section.layout.footerDistance??12.7)*mmToPx)}px`;
-      if (unchanged) label.append(storyTemplate(story).cloneNode(true));
-      else label.textContent=[visible.text,visible.pageNumber?formattedPage:''].filter(Boolean).join('\n');
+      if (unchanged) {
+        label.append(storyTemplate(story).cloneNode(true));
+      } else if (!visible.text && visible.pageNumber) {
+        const p=owner.createElement('p');
+        p.style.cssText='text-align:center;margin:0;color:#606060;font-size:10pt;';
+        p.textContent=formattedPage;
+        label.append(p);
+      } else if (visible.text && visible.pageNumber) {
+        const p=owner.createElement('p');
+        p.style.cssText=`display:flex;justify-content:space-between;align-items:baseline;margin:0;color:#606060;font-size:10pt;${kind==='header'?'border-bottom:0.5pt solid #cbd5e1;padding-bottom:3px;':''}`;
+        const lSpan=owner.createElement('span');
+        lSpan.textContent=visible.text;
+        const rSpan=owner.createElement('span');
+        rSpan.textContent=formattedPage;
+        p.append(lSpan,rSpan);
+        label.append(p);
+      } else {
+        const p=owner.createElement('p');
+        p.style.cssText=`margin:0;color:#606060;font-size:10pt;${kind==='header'?'border-bottom:0.5pt solid #cbd5e1;padding-bottom:3px;':''}`;
+        p.textContent=visible.text||'';
+        label.append(p);
+      }
       for (const token of label.querySelectorAll('[data-word-field]')) {
         const name=fieldName(token.dataset.wordField);
         if (name==='PAGE') token.textContent=formattedPage;
-        if (name==='SECTIONPAGES') token.textContent=sectionTotal;
-        if (name==='NUMPAGES') token.textContent=String(count);
+        else if (name==='SECTIONPAGES') token.textContent=sectionTotal;
+        else if (name==='NUMPAGES') token.textContent=String(count);
+        else if (name==='STYLEREF') token.textContent=resolveStyleRefForPage(token.dataset.wordField,index);
+        else if (name==='DATE') token.textContent=new Date().toLocaleDateString('zh-CN');
+        else if (name==='TIME') token.textContent=new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+        else if (name==='TITLE' && metrics?.title) token.textContent=String(metrics.title);
       }
       content.append(label);
     }

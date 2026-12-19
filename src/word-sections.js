@@ -287,6 +287,14 @@ function renderProperties(layout) {
   if (layout.lineNumbers !== baseline?.lineNumbers || JSON.stringify(layout.lineNumbering)!==JSON.stringify(baseline?.lineNumbering)) {
     set('lnNumType', layout.lineNumbers ? writeLineNumbers(layout) : null);
   }
+  if (layout.pageNumberFormat !== baseline?.pageNumberFormat || layout.pageNumberStart !== baseline?.pageNumberStart) {
+    const pgNumAttrs = {};
+    if (layout.pageNumberFormat && layout.pageNumberFormat !== 'decimal') pgNumAttrs.fmt = layout.pageNumberFormat;
+    if (layout.pageNumberStart != null && Number.isFinite(Number(layout.pageNumberStart))) {
+      pgNumAttrs.start = Math.max(0, Math.trunc(Number(layout.pageNumberStart)));
+    }
+    set('pgNumType', Object.keys(pgNumAttrs).length ? makeProperty('pgNumType', pgNumAttrs) : null);
+  }
   if (!entries.has('cols') || layout.columns!==baseline?.columns ||
       JSON.stringify(layout.columnFormat)!==JSON.stringify(baseline?.columnFormat)) {
     const columns=columnDefinition(layout);
@@ -341,7 +349,10 @@ export function writeSection(source, createStory, { breakBefore } = {}) {
       const changed = baseline ? (text !== (baseline.text || '') || hasPage !== Boolean(baseline.pageNumber)) : Boolean(text || hasPage);
       const story = explicit.get(key);
       if (!changed && !story) continue;
-      const id = createStory(kind, changed ? { text, pageNumber: hasPage } : { content: story.content });
+      const useRichStory = Boolean(
+        story?.content?.length && (!changed || (String(story.text || '') === text && Boolean(story.pageNumber) === hasPage))
+      );
+      const id = createStory(kind, useRichStory ? { content: story.content } : { text, pageNumber: hasPage });
       references.push(`<w:${kind}Reference w:type="${variant}" r:id="${esc(id)}"/>`);
     }
   }
