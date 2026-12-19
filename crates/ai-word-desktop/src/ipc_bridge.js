@@ -373,6 +373,7 @@
       return true;
     },
     readText: () => invokeJson('app:read-clipboard-text'),
+    readRichClipboard: () => invokeJson('app:read-rich-clipboard'),
     renderSmartArt: model => invokeJson('document:smart-art-render', { model }),
     copyText: text => invokeJson('app:copy-text', { text: String(text ?? '') }),
     aiGetConfig: () => invokeJson('ai:get-config'),
@@ -381,6 +382,7 @@
     aiTestConnection: config => invokeJson('ai:test-connection', { config }),
     aiStreamStart: payload => invokeJson('ai:stream-start', { payload }),
     aiStreamAbort: requestId => invokeJson('ai:stream-abort', { requestId }),
+    aiGenerateImage: payload => invokeJson('ai:generate-image', { payload }),
     onAiStreamEvent: handler => addListener('ai:stream-event', handler),
     listSystemTemplates: () => invokeJson('template:list'),
     saveSystemTemplate: template => invokeJson('template:save', { template }),

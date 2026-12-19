@@ -2194,7 +2194,7 @@ export function createActions(app) {
       const note=state.document.notes.find(item=>item.id===id);
       if(!note||!app.isEditable())return;
       const value=await prompt('编辑备注','内容',note.text,{type:'textarea',required:true});
-      if(value?.trim()){note.text=value; app.markDirty(); app.updatePane();}
+      if(value?.trim()){note.text=value; app.markDirty(); app.updatePane(); app.schedulePagination?.();}
     },
     resolveNote:id=>{const note=state.document.notes.find(item=>item.id===id);if(note&&app.isEditable()){note.resolved=!note.resolved;app.markDirty();app.updatePane();}},
     citation:addCitation,citationPlaceholder,sources:manageSources,citeSource,bibliography,

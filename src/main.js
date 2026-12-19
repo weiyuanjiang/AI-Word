@@ -780,6 +780,7 @@ function schedulePagination() {
         }
       }
     }
+    syncStoryOverlayVisibility();
     syncStatus();
     window.dispatchEvent(new CustomEvent('word-pagination-updated'));
   });
@@ -1623,20 +1624,75 @@ function storyValue(layout,kind,variant) {
   return layout[`${kind}Variants`]?.[variant] || { text:'',pageNumber:false };
 }
 
+function positionStoryEditorOnPage(panel, story, layout) {
+  if (!panel || !story || !layout) return;
+  const totalPages = Math.max(1, canvasPageCounts.get(canvas) || Number(state.pages) || 1);
+  const targetPage = clamp(Number(story.page) || 1, 1, totalPages);
+  story.page = targetPage;
+  const mmToPx = v => v * 96 / 25.4;
+  const margins = effectiveMargins(layout);
+  const compact = state.mode === 'print' && state.prefs.pageWhiteSpace === false;
+  const pageHeightPx = mmToPx(dimensions(layout)[1] - (compact ? margins.top + margins.bottom - 3 : 0));
+  const gapPx = totalPages > 1 ? (compact ? 2 : canvasPageGap) : 0;
+  const pageTopPx = (targetPage - 1) * (pageHeightPx + gapPx);
+  if (story.kind === 'header') {
+    const hdrDistPx = mmToPx(compact ? 1.5 : (layout.headerDistance ?? 9));
+    panel.style.setProperty('--story-edit-top', `${(pageTopPx + hdrDistPx).toFixed(1)}px`);
+    panel.style.setProperty('--story-edit-bottom', 'auto');
+  } else {
+    const naturalSheetH = totalPages * pageHeightPx + Math.max(0, totalPages - 1) * gapPx;
+    const sheetHeightPx = Math.max(page.offsetHeight || 0, naturalSheetH);
+    const fromSheetBottomPx = Math.max(0, sheetHeightPx - (pageTopPx + pageHeightPx));
+    const ftrDistPx = mmToPx(compact ? 1.5 : (layout.footerDistance ?? 9));
+    panel.style.setProperty('--story-edit-top', 'auto');
+    panel.style.setProperty('--story-edit-bottom', `${(fromSheetBottomPx + ftrDistPx).toFixed(1)}px`);
+  }
+}
+
+function syncStoryOverlayVisibility() {
+  const story = state.headerStory;
+  for (const sheet of [page, lowerPage]) {
+    if (!sheet) continue;
+    for (const el of sheet.querySelectorAll('.word-native-page-story')) {
+      const hide = Boolean(
+        story &&
+        sheet === page &&
+        el.dataset.storyKind === story.kind &&
+        Number(el.dataset.storyPage) === Number(story.page || 1)
+      );
+      el.classList.toggle('is-editing-hidden', hide);
+    }
+  }
+  if (story) {
+    const panel = $('#story-edit');
+    const list = sections();
+    const sec = list[clamp(story.section, 0, list.length - 1)];
+    if (panel && sec?.layout) positionStoryEditorOnPage(panel, story, sec.layout);
+  }
+}
+
 function renderStory() {
   const panel = $('#story-edit');
   const story = state.headerStory;
   document.body.classList.toggle('story-editing',Boolean(story));
   panel.hidden = !story;
-  if (!story) return;
+  if (!story) {
+    panel.style.removeProperty('--story-edit-top');
+    panel.style.removeProperty('--story-edit-bottom');
+    syncStoryOverlayVisibility();
+    return;
+  }
   const documentSections = sections();
   story.section = clamp(story.section,0,documentSections.length-1);
   const { layout } = documentSections[story.section];
   const { kind,variant,section } = story;
   panel.dataset.kind = kind;
   $(`#page-${kind}`).hidden = true;
+  positionStoryEditorOnPage(panel, story, layout);
+  syncStoryOverlayVisibility();
   const name = kind==='header' ? '页眉' : '页脚';
-  $('#story-label').textContent = `${variant==='first'?'首页':variant==='even'?'偶数页':''}${name} - 第 ${section+1} 节 -`;
+  const pageSuffix = (Number(state.pages) || 1) > 1 ? ` (第 ${story.page || 1} 页)` : '';
+  $('#story-label').textContent = `${variant==='first'?'首页':variant==='even'?'偶数页':''}${name} - 第 ${section+1} 节${pageSuffix} -`;
   const value = storyValue(layout,kind,variant);
   const rich = extractStoryRichConfig(layout, kind, variant);
   const logoBox = $('#story-logo-box');
@@ -1661,22 +1717,31 @@ function renderStory() {
     editBody.classList.toggle('is-logo-center', rich.hasLogo && rich.logoPosition === 'center');
   }
   const input = $('#story-text');
-  const editableText = rich.hasRichStory ? ([rich.text, rich.rightText].filter(Boolean).join('  ')) : value.text;
-  if (input.value!==editableText) input.value = editableText;
+  const leftText = rich.hasRichStory ? rich.text : value.text;
+  if (input.value!==leftText) input.value = leftText;
   input.setAttribute('aria-label',`编辑${name}`);
   input.maxLength = 400;
+  const rightInput = $('#story-right-text');
+  if (rightInput) {
+    const rightText = rich.hasRichStory ? (rich.rightText || '') : '';
+    if (rightInput.value !== rightText) rightInput.value = rightText;
+    rightInput.setAttribute('aria-label', `编辑${name}右侧文字`);
+    rightInput.maxLength = 240;
+  }
   const pageNumEl = $('#story-page-number');
   if (pageNumEl) {
-    pageNumEl.hidden = !value.pageNumber;
-    if (value.pageNumber) {
-      const startNum = layout.pageNumberStart != null ? Math.max(1, Number(layout.pageNumberStart) || 1) : 1;
+    const showPageNum = Boolean(value.pageNumber || (rich.hasRichStory && rich.pageNumber));
+    pageNumEl.hidden = !showPageNum;
+    if (showPageNum) {
+      const startNum = layout.pageNumberStart != null ? Math.max(1, Number(layout.pageNumberStart) || 1) : null;
+      const displayNum = startNum != null ? startNum + Math.max(0, (Number(story.page) || 1) - 1) : Math.max(1, Number(story.page) || 1);
       const fmt = layout.pageNumberFormat || 'decimal';
-      const sampleOrd = formatWordOrdinal(startNum, fmt);
+      const sampleOrd = formatWordOrdinal(displayNum, fmt);
       const totalPages = Math.max(1, Number(state.pages) || 1);
       pageNumEl.textContent = rich.pageNumberStyle === 'page_x_of_y'
-        ? `第 ${sampleOrd} 页 共 ${totalPages} 页`
+        ? `第\u00A0${sampleOrd}\u00A0页\u00A0共\u00A0${totalPages}\u00A0页`
         : rich.pageNumberStyle === 'page_x'
-          ? `第 ${sampleOrd} 页`
+          ? `第\u00A0${sampleOrd}\u00A0页`
           : sampleOrd;
     }
   }
@@ -1690,17 +1755,49 @@ function patchStoryLayout(patch) {
   renderStory();
 }
 
-function beginStory(kind,variant) {
+function resolveCurrentVisiblePage() {
+  const total = Math.max(1, canvasPageCounts.get(activeCanvas) || Number(state.pages) || 1);
+  if (total <= 1) return 1;
+  const step = Math.max(1, getPageHeight());
+  return clamp(Math.floor((activeCanvas.scrollTop + 40) / step) + 1, 1, total);
+}
+
+function beginStory(kind, variant, options = {}) {
   if (state.restricted || state.protectedView || state.mode==='read' || state.merge.preview) return;
   const before = state.headerStory;
-  const index = before?.section ?? Math.max(0,sections().findIndex(section=>section.pos>=editor.state.selection.from));
-  state.headerStory = { kind,variant:variant||before?.variant||'default',section:index,tab:before?.tab||state.tab };
+  const list = sections();
+  const explicitSection = Number.isInteger(options.section) ? clamp(options.section, 0, list.length - 1) : null;
+  const index = explicitSection ?? before?.section ?? Math.max(0, list.findIndex(section => section.pos >= editor.state.selection.from));
+  const targetPage = Number.isInteger(options.page) && options.page >= 1
+    ? options.page
+    : (before?.page || resolveCurrentVisiblePage());
+  const secLayout = list[clamp(index, 0, list.length - 1)]?.layout || state.document.layout;
+  const inferredVariant = variant || (
+    Number.isInteger(options.page)
+      ? (secLayout.differentFirstPage && targetPage === 1 ? 'first' : ((secLayout.differentOddAndEven || secLayout.evenAndOdd) && targetPage % 2 === 0 ? 'even' : 'default'))
+      : (before?.variant || 'default')
+  );
+  state.headerStory = {
+    kind,
+    variant: inferredVariant,
+    section: index,
+    page: targetPage,
+    tab: before?.tab || state.tab,
+  };
   state.tab = 'headerFooter';
   state.collapsed = false;
   for (const view of [primaryEditor,lowerEditor]) view?.setEditable(false);
   returnEditor(false);
-  if (kind==='footer' && $('#story-edit').offsetTop>canvas.scrollTop+canvas.clientHeight) $('#story-edit').scrollIntoView({block:'nearest'});
-  $('#story-text').focus();
+  const panel = $('#story-edit');
+  if (panel) {
+    const cRect = canvas.getBoundingClientRect();
+    const pRect = panel.getBoundingClientRect();
+    if (pRect.bottom > cRect.bottom || pRect.top < cRect.top) {
+      panel.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  const focusTarget = options.focusRight ? ($('#story-right-text') || $('#story-text')) : $('#story-text');
+  focusTarget?.focus();
 }
 
 function endStory() {
@@ -1708,22 +1805,26 @@ function endStory() {
   state.tab = state.headerStory.tab;
   state.headerStory = null;
   for (const view of [primaryEditor,lowerEditor]) view?.setEditable(isEditable());
+  syncStoryOverlayVisibility();
   renderShell();
   editor.commands.focus();
 }
 
-function setStoryValue(value) {
+function setStoryValue(value, rightValue) {
+  if (!state.headerStory) return;
   const { kind,variant,section } = state.headerStory;
   const { layout } = sections()[section];
   const rich = extractStoryRichConfig(layout, kind, variant);
-  if (rich.hasRichStory || rich.hasLogo) {
-    patchStoryLayout(buildRichHeaderFooterPatch(layout, { kind, variant, text: value, rightText: '' }));
+  const nextLeft = value !== undefined ? value : ($('#story-text')?.value ?? '');
+  const nextRight = rightValue !== undefined ? rightValue : ($('#story-right-text')?.value ?? '');
+  if (rich.hasRichStory || rich.hasLogo || Boolean(String(nextRight).trim())) {
+    patchStoryLayout(buildRichHeaderFooterPatch(layout, { kind, variant, text: nextLeft, rightText: nextRight }));
     return;
   }
-  if (variant==='default') patchStoryLayout({ [kind]:value });
+  if (variant==='default') patchStoryLayout({ [kind]:nextLeft });
   else {
     const key = `${kind}Variants`;
-    patchStoryLayout({ [key]:{ ...layout[key],[variant]:{ ...storyValue(layout,kind,variant),text:value } } });
+    patchStoryLayout({ [key]:{ ...layout[key],[variant]:{ ...storyValue(layout,kind,variant),text:nextLeft } } });
   }
 }
 
@@ -2394,7 +2495,8 @@ const app = {
   state, get editor() { return editor; }, desktop, notify, report, isEditable, markDirty, syncRibbon, renderShell, updatePane, openPane,
   setPreference,setLayout,currentLayout,sectionCount:()=>activeSection().count,setMode,setZoom,persistPreferences,returnEditor,goBackstage,findPane,jump,fileTask,saveDocument,
   discardOrSave, updateDocument, openNewDocument, openRecord, previewDialog,selectRibbonTab,
-  decodeRecord, insertStoryPicture,
+  decodeRecord, insertStoryPicture, schedulePagination,
+  dispatch: (action, arg, target) => dispatch(action, arg, target),
   pageAt: position=>{
     const block=editor.view.nodeDOM(position);
     const sheet=$('#sheet-wrap');
@@ -2968,10 +3070,31 @@ function stepLayoutNumber(button) {
 }
 
 document.addEventListener('click',event => {
+  const storyOverlay = event.target.closest('.word-native-page-story');
+  if (storyOverlay && state.open && !event.target.closest('#story-edit')) {
+    const kind = storyOverlay.dataset.storyKind === 'footer' ? 'footer' : 'header';
+    const variant = storyOverlay.dataset.storyVariant || 'default';
+    const section = Number.parseInt(storyOverlay.dataset.storySection || '0', 10);
+    const pageNum = Number.parseInt(storyOverlay.dataset.storyPage || '1', 10);
+    const clickedTd = event.target.closest('td');
+    const tr = clickedTd?.parentElement;
+    const focusRight = Boolean(tr && tr.cells?.length > 1 && clickedTd === tr.cells[tr.cells.length - 1]);
+    beginStory(kind, variant, {
+      section: Number.isFinite(section) ? section : 0,
+      page: Number.isFinite(pageNum) && pageNum >= 1 ? pageNum : 1,
+      focusRight,
+    });
+    return;
+  }
   const target = event.target.closest('button,[data-action]');
-  if (event.target.closest('[data-footnote]') && !target) {
-    state.comment = event.target.closest('[data-footnote]').dataset.footnote;
+  const footnoteEl = event.target.closest('[data-footnote]');
+  if (footnoteEl && !target) {
+    const noteId = footnoteEl.dataset.footnote;
+    state.comment = noteId;
     openPane('notes');
+    if (footnoteEl.classList.contains('word-page-note-item') && event.detail >= 2 && isEditable()) {
+      void dispatch('editNote', noteId);
+    }
   }
   if (!target || target.disabled) { if (!event.target.closest('.popup,.title-search')) hidePopup(); return; }
   /// 上下步进沿用数字输入的换算规则和撤消事务。
@@ -3026,7 +3149,8 @@ document.addEventListener('input',event => {
   else if (target.id==='file-filter') renderRecent(state,backstage);
   else if (target.id==='zoom') setZoom(target.value);
   else if (target.id==='print-copies') state.printing.copies=target.value;
-  else if (target.id==='story-text' && state.headerStory) setStoryValue(target.value);
+  else if (target.id==='story-text' && state.headerStory) setStoryValue(target.value, undefined);
+  else if (target.id==='story-right-text' && state.headerStory) setStoryValue(undefined, target.value);
   else if (target.id==='command-search') {
     const query=target.value.trim().toLocaleLowerCase();
     if (!query || !editor) { hidePopup(); return; }
@@ -3307,26 +3431,87 @@ splitter.addEventListener('keydown',event => {
   if (event.key==='ArrowUp'||event.key==='ArrowDown') { event.preventDefault(); resizeSplit(state.splitRatio+(event.key==='ArrowUp'?-.05:.05)); }
 });
 splitter.addEventListener('dblclick',() => setSplit(false));
-$('#story-text')?.addEventListener('paste', event => {
-  if (!state.headerStory) return;
-  const imgItem = [...(event.clipboardData?.items || [])].find(it => it.type.startsWith('image/'));
-  const blob = imgItem?.getAsFile();
-  if (!blob) return;
-  event.preventDefault();
-  blob.arrayBuffer().then(buf => insertStoryPicture({
-    name: blob.name || `logo.${blob.type.split('/')[1] || 'png'}`,
-    bytes: new Uint8Array(buf),
-  })).catch(report);
-});
-page.addEventListener('dblclick',event => {
-  if (!state.open || event.target.closest('.tiptap,#story-edit')) return;
-  if (state.headerStory) { endStory(); return; }
-  const bounds = page.getBoundingClientRect();
-  const scale = 96/25.4*state.prefs.zoom/100;
-  const {top,bottom} = state.document.layout.margins;
-  if (event.clientY-bounds.top < top*scale) beginStory('header');
-  else if (bounds.bottom-event.clientY < bottom*scale) beginStory('footer');
-});
+for (const storyInputSelector of ['#story-text', '#story-right-text']) {
+  $(storyInputSelector)?.addEventListener('paste', event => {
+    if (!state.headerStory) return;
+    const imgItem = [...(event.clipboardData?.items || [])].find(it => it.type.startsWith('image/'));
+    const blob = imgItem?.getAsFile();
+    if (!blob) return;
+    event.preventDefault();
+    blob.arrayBuffer().then(buf => insertStoryPicture({
+      name: blob.name || `logo.${blob.type.split('/')[1] || 'png'}`,
+      bytes: new Uint8Array(buf),
+    })).catch(report);
+  });
+}
+
+function resolvePageMarginStoryHit(sheetEl, regionEl, clientY) {
+  const bounds = sheetEl.getBoundingClientRect();
+  if (bounds.height < 20) return null;
+  const zoom = state.prefs.zoom / 100;
+  const layout = activeSection().layout;
+  const margins = effectiveMargins(layout);
+  const compact = state.mode === 'print' && state.prefs.pageWhiteSpace === false;
+  if (compact) return null;
+  const mmToScreen = v => v * (96 / 25.4) * zoom;
+  const pageH = mmToScreen(dimensions(layout)[1]);
+  const totalPages = Math.max(1, canvasPageCounts.get(regionEl) || Number(state.pages) || 1);
+  const gapScreen = totalPages > 1 ? canvasPageGap * zoom : 0;
+  const stepScreen = pageH + gapScreen;
+  const relY = clientY - bounds.top;
+  if (relY < 0 || relY > bounds.height) return null;
+  const pageIndex = clamp(Math.floor(relY / Math.max(1, stepScreen)), 0, totalPages - 1);
+  const localY = relY - pageIndex * stepScreen;
+  if (localY > pageH) return null; // 页面间隙区域
+  const topBand = Math.max(mmToScreen(margins.top), 34 * zoom);
+  const bottomBand = Math.max(mmToScreen(margins.bottom), 34 * zoom);
+  const pageNum = pageIndex + 1;
+  // 反查该页所属的文档节索引
+  const storyNode = sheetEl.querySelector(`.word-native-page-story[data-story-page="${pageNum}"]`);
+  const sectionIdx = storyNode ? Number.parseInt(storyNode.dataset.storySection || '0', 10) : activeSection().index;
+  if (localY <= topBand) return { kind: 'header', page: pageNum, section: Number.isFinite(sectionIdx) ? sectionIdx : 0 };
+  if (pageH - localY <= bottomBand) return { kind: 'footer', page: pageNum, section: Number.isFinite(sectionIdx) ? sectionIdx : 0 };
+  return { kind: 'body', page: pageNum };
+}
+
+for (const [sheetEl, regionEl] of [[page, canvas], [lowerPage, lowerCanvas]]) {
+  sheetEl?.addEventListener('dblclick', event => {
+    if (!state.open || event.target.closest('#story-edit')) return;
+    if (event.target.closest('.watermark, .word-page-watermark') && isEditable()) {
+      event.preventDefault();
+      void dispatch('watermark');
+      return;
+    }
+    const storyEl = event.target.closest('.word-native-page-story');
+    if (storyEl) {
+      const kind = storyEl.dataset.storyKind === 'footer' ? 'footer' : 'header';
+      const variant = storyEl.dataset.storyVariant || 'default';
+      const section = Number.parseInt(storyEl.dataset.storySection || '0', 10);
+      const pageNum = Number.parseInt(storyEl.dataset.storyPage || '1', 10);
+      beginStory(kind, variant, {
+        section: Number.isFinite(section) ? section : 0,
+        page: Number.isFinite(pageNum) && pageNum >= 1 ? pageNum : 1,
+      });
+      return;
+    }
+    const hit = resolvePageMarginStoryHit(sheetEl, regionEl, event.clientY);
+    if (state.headerStory) {
+      if (!hit || hit.kind === 'body') {
+        endStory();
+        return;
+      }
+      beginStory(hit.kind, undefined, { section: hit.section, page: hit.page });
+      return;
+    }
+    if (hit && (hit.kind === 'header' || hit.kind === 'footer')) {
+      // 仅当双击落点不在正文交互控件（图片/表格/形状/公式）上时进入页眉页脚
+      if (!event.target.closest('table, img, .word-object-frame, .word-equation, .word-toc, .word-document-control')) {
+        event.preventDefault();
+        beginStory(hit.kind, undefined, { section: hit.section, page: hit.page });
+      }
+    }
+  });
+}
 /** @brief 窗口失去激活或改变尺寸时撤销临时菜单及其预览。 */
 window.addEventListener('blur',()=>{ if (!popup.hidden) hidePopup(); });
 window.addEventListener('resize',()=>{

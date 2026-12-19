@@ -2352,3 +2352,205 @@ body.ai-sidebar-open .toast {
 .ai-tpl-empty-state h4 { margin: 4px 0 0; font-size: 15px; }
 .ai-tpl-empty-state p { margin: 0; max-width: 440px; font-size: 12.5px; line-height: 1.55; color: var(--ai-ink-3); }
 .ai-tpl-empty-actions { display: flex; gap: 10px; margin-top: 8px; }
+
+/* ---------------- 多模态发图粘贴、缩略图条与 AI 生图图文案例 ---------------- */
+.ai-composer-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ai-attach-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-surface-2);
+  color: var(--ai-ink-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.ai-attach-btn:hover {
+  background: var(--ai-surface-hover);
+  border-color: var(--ai-border-strong);
+  color: var(--ai-accent);
+}
+.ai-attach-btn.has-items {
+  background: var(--ai-accent-soft);
+  border-color: var(--ai-accent);
+  color: var(--ai-accent);
+}
+.ai-attach-btn .icon { width: 14px; height: 14px; }
+
+.ai-composer-box.is-dragover {
+  border-color: var(--ai-accent);
+  box-shadow: 0 0 0 2px var(--ai-accent-soft);
+}
+
+.ai-composer-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px 2px;
+}
+.ai-composer-attachments[hidden] { display: none; }
+.ai-attach-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ai-attach-thumb {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  border-radius: 8px;
+  border: 1px solid var(--ai-border-strong);
+  background: var(--ai-surface-2);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.ai-attach-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ai-attach-index {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.68);
+  color: #ffffff;
+  font-size: 9.5px;
+  line-height: 14px;
+  font-weight: 600;
+}
+.ai-attach-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 12px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.ai-attach-remove:hover { background: #dc2626; }
+
+.ai-attach-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ai-attach-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-surface-2);
+  color: var(--ai-ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.ai-attach-chip:hover {
+  border-color: var(--ai-accent);
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+}
+
+.ai-msg-user-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.ai-msg-user-images img {
+  max-width: 168px;
+  max-height: 116px;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  object-fit: cover;
+  background: #ffffff;
+  display: block;
+}
+
+.ai-showcase-section {
+  width: 100%;
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+.ai-showcase-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ai-ink-2);
+  padding: 0 2px;
+}
+.ai-showcase-head .icon { width: 13px; height: 13px; color: var(--ai-accent); }
+.ai-showcase-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-showcase-card {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-surface);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+.ai-showcase-card:hover {
+  border-color: var(--ai-accent);
+  background: var(--ai-surface-hover);
+}
+.ai-showcase-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ai-showcase-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--ai-accent-soft);
+  color: var(--ai-accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+.ai-showcase-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ai-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ai-showcase-desc {
+  font-size: 11px;
+  line-height: 1.42;
+  color: var(--ai-ink-3);
+}

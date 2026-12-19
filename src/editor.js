@@ -753,8 +753,23 @@ const TableOfContents = Node.create({
         if (previous === key) return;
         previous = key;
         dom.dataset.directoryFormat=settings.format;
-        const title=Object.assign(document.createElement('strong'),{className:'word-toc-heading',textContent:settings.title});
-        dom.replaceChildren(title);
+        const headerWrap=Object.assign(document.createElement('div'),{className:'word-toc-header'});
+        const title=Object.assign(document.createElement('strong'),{className:'word-toc-heading',textContent:settings.title,title:'双击打开目录设置'});
+        title.ondblclick=()=>{
+          const btn=document.createElement('button');
+          btn.dataset.action='customToc';
+          dom.append(btn);
+          btn.click();
+          btn.remove();
+        };
+        const tools=Object.assign(document.createElement('div'),{className:'word-toc-toolbar'});
+        const updBtn=Object.assign(document.createElement('button'),{type:'button',textContent:'更新目录'});
+        updBtn.dataset.action='updateToc';
+        const cfgBtn=Object.assign(document.createElement('button'),{type:'button',textContent:'自定义目录…'});
+        cfgBtn.dataset.action='customToc';
+        tools.append(updBtn,cfgBtn);
+        headerWrap.append(title,tools);
+        dom.replaceChildren(headerWrap);
         for (const [index,item] of headings.entries()) {
           /// 目录行展示标题、书籍点状前导符与右对齐页码，按标题层级呈现书籍目录版式。
           const row=document.createElement(settings.hyperlinks?'button':'div');
@@ -1750,21 +1765,46 @@ export function createEditor(element, content, callbacks) {
         event.preventDefault();
         return true;
       },
-      /** @brief 双击行内对象，打开对应的本地编辑器。 */
-      handleDoubleClickOn(view,_pos,node,nodePos,_event,direct) {
-        /// 只有对象本身可用时才从普通选择切换到专用编辑操作。
-        const edit = {wordTextBox:callbacks.editTextBox,wordEquation:callbacks.editEquation}[node.type.name];
-        if (!direct||!edit||!callbacks.editable()) return false;
+      handleDOMEvents: {
+        dblclick(view, event) {
+          const eqEl = event.target?.closest?.('.word-equation');
+          if (eqEl && callbacks.editEquation && callbacks.editable()) {
+            try {
+              const domPos = view.posAtDOM(eqEl, 0);
+              for (const candidate of [domPos, domPos - 1]) {
+                const n = candidate >= 0 ? view.state.doc.nodeAt(candidate) : null;
+                if (n?.type.name === 'wordEquation') {
+                  event.preventDefault();
+                  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, candidate)));
+                  callbacks.editEquation();
+                  return true;
+                }
+              }
+            } catch { /* fallback to handleDoubleClickOn */ }
+          }
+          return false;
+        },
+      },
+      handleDoubleClickOn(view,_pos,node,nodePos) {
+        const edit = {wordEquation:callbacks.editEquation}[node.type.name];
+        if (!edit||!callbacks.editable()) return false;
         view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc,nodePos)));
         edit();
         return true;
       },
       handleClick(_view, _pos, event) {
         const link = event.target.closest('a[href]');
-        if (link && (event.ctrlKey || event.metaKey || !callbacks.editable() || callbacks.editPreferences?.().linkCtrlClick===false)) {
-          const target = link.getAttribute('href');
-          if (target.startsWith('#')) document.getElementById(target.slice(1))?.scrollIntoView({ block: 'center' });
-          else callbacks.openLink(target);
+        if (!link) return false;
+        const target = link.getAttribute('href') || '';
+        const isInternal = target.startsWith('#');
+        if (isInternal || event.ctrlKey || event.metaKey || !callbacks.editable() || callbacks.editPreferences?.().linkCtrlClick===false) {
+          if (isInternal) {
+            const anchor = target.slice(1);
+            const dest = document.getElementById(anchor) || (anchor ? document.querySelector(`[data-bookmark="${CSS.escape(anchor)}"]`) : null);
+            dest?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          } else {
+            callbacks.openLink(target);
+          }
           return true;
         }
         return false;

@@ -35,14 +35,45 @@ import { runWordAgentTask } from './ai-agent.js';
 import { listTopLevelBlocks } from './ai-word-tools.js';
 
 const QUICK_ACTIONS = [
+  { icon: 'ImagePlus', label: '图文并茂案例', skillId: 'illustrated-doc', prompt: '请起草一份《智慧园区无人配送与 AI 调度方案》图文并茂 Word 文档：设置带矢量徽标 Logo 的页眉与“第 X 页 共 Y 页”页脚页码，撰写核心章节正文，并调用 AI 配图生成工具自动生成 2 张高清场景插图填充到文档中（第 1 张为开篇居中横幅主图并附“图 1”图题，第 2 张采用四周型环绕实现左文右图混排），再配一张三线对比表。' },
+  { icon: 'Palette', label: 'AI 生成配图', skillId: 'illustrated-doc', prompt: '请结合当前文档内容（若当前为空白文档则先撰写一段《新一代 AI 智能协同办公平台》核心导读与功能章节），调用 AI 配图生成工具生成一张贴合主题的高清场景插画填充到文档合适位置，并附上规范居中的“图 1”图题。' },
   { icon: 'FileBarChart', label: '商业报告', skillId: 'business-report', prompt: '请起草一份季度经营分析报告，设置页眉页码、自动目录、规范对比表格和营收趋势柱状图' },
   { icon: 'Landmark', label: '公文排版', skillId: 'gov-doc', prompt: '请按正式公文标准（GB/T 9704）起草或规范当前文档' },
   { icon: 'Sparkles', label: '纯排版美化', skillId: 'format-only', prompt: '请不改动原文文字，仅对当前文档进行专业 Word 排版美化（页面边距、页码、标题样式、正文首行缩进与行距）' },
-  { icon: 'WandSparkles', label: '润色全文', skillId: 'word-pro', prompt: '请先读取文档内容，对表达不够流畅专业的段落进行精准润色' },
   { icon: 'Table2', label: '插入表格', skillId: 'word-pro', prompt: '请根据当前主题插入一张素雅规范、列宽合理且垂直居中的 Word 结构化对比表格' },
   { icon: 'Workflow', label: '流程图/框架图', skillId: 'diagram-pro', prompt: '请使用 Word 原生可编辑组件为当前文档绘制一张结构清晰的流程图或分层系统架构框架图，并附上规范图题' },
   { icon: 'ChartColumn', label: '插入图表', skillId: 'word-pro', prompt: '请根据当前文档内容插入一张直观的原生 Word 数据柱形图' },
   { icon: 'LayoutTemplate', label: '模版训练', cmd: 'openTemplateTrainer' },
+];
+
+const IMAGE_SHOWCASE_CASES = [
+  {
+    badge: 'AI 生图填文档',
+    title: '生成图文并茂产品方案（双配图 + 左文右图环绕）',
+    desc: '自动起草章节正文、生成开篇横幅大图与段落四周环绕插图并填入 Word',
+    skillId: 'illustrated-doc',
+    prompt: '请起草一份《新一代企业级智能文档工作台产品白皮书》图文并茂 Word 文档：配置带品牌矢量 Logo 的页眉与“第 X 页 共 Y 页”页脚页码；在第一章后调用 AI 生图工具生成一张居中横幅架构场景插图（附“图 1”图题）；在第二章核心特性段落旁生成一张四周型环绕配图（wrapMode:"square", floatAlign:"right"，实现左文右图混排）；最后附一张功能指标三线表。',
+  },
+  {
+    badge: '章节智能配图',
+    title: '按现有正文自动生成插画并嵌入章节',
+    desc: '读取当前文档章节主题，AI 自动构图生成高清插图并填充至对应段落后',
+    skillId: 'illustrated-doc',
+    prompt: '请分析当前文档的章节结构与主题（若文档为空则先起草两节《智慧制造数字孪生工厂建设概览》正文），为重点章节调用 word_generate_and_insert_image 生成贴合上下文的高清场景配图并嵌入文档，自动添加规范的“图 X：…”居中图题。',
+  },
+  {
+    badge: '发图 / 粘贴截图',
+    title: '上传或 Ctrl+V 粘贴图片：插正文 / 设页眉 Logo / 识图还原',
+    desc: '点击上传或直接在输入框粘贴截图，支持无损插入、四周绕排或识图转 Word',
+    cmd: 'pickImageDemo',
+  },
+];
+
+const ATTACHED_IMAGE_ACTIONS = [
+  { label: '插入到文档', prompt: '请将我发送的图片插入到当前文档合适位置，保持原图清晰宽高比，并附上规范的居中图题。' },
+  { label: '四周环绕混排', prompt: '请将我发送的图片以四周型文字环绕（wrapMode:"square", 右侧停靠左文右图）方式插入到当前段落旁。' },
+  { label: '设为页眉 Logo', prompt: '请将我发送的图片直接嵌入文档页眉作为左侧 Logo 图标，并开启精致页眉分隔横线。' },
+  { label: '识图还原为 Word', prompt: '请仔细识别这张图片中的标题层级、正文段落与表格数据，1:1 还原为原生可编辑的 Word 文档结构。' },
 ];
 
 const INLINE_PRESETS = [
@@ -201,6 +232,7 @@ export function createAiWorkspace(host) {
     abortController: null,
     useSelection: true,
     capturedSelection: null,
+    pendingImages: [],
     activeHunkId: '',
     inline: {
       open: false,
@@ -476,15 +508,22 @@ export function createAiWorkspace(host) {
       <div class="ai-composer-wrap">
         <div id="ai-skill-popover" class="ai-skill-popover" hidden></div>
         <div id="ai-model-popover" class="ai-model-popover" hidden></div>
-        <div class="ai-composer-box">
+        <div class="ai-composer-box" id="ai-composer-box">
           <div id="ai-composer-context" class="ai-composer-context"></div>
-          <textarea id="ai-composer-input" class="ai-composer-input" rows="2" placeholder="输入指令，或输入 / 选择排版技能…" aria-label="输入 AI 指令"></textarea>
+          <div id="ai-composer-attachments" class="ai-composer-attachments" hidden></div>
+          <textarea id="ai-composer-input" class="ai-composer-input" rows="2" placeholder="输入指令、粘贴/拖入图片，或输入 / 选择排版技能…" aria-label="输入 AI 指令"></textarea>
+          <input id="ai-image-file-input" type="file" accept="image/*" multiple hidden>
           <div class="ai-composer-footer">
-            <button type="button" id="ai-model-trigger" class="ai-model-trigger is-empty" data-ai-cmd="toggleModelMenu" aria-haspopup="listbox" aria-expanded="false">
-              <span class="ai-model-dot"></span>
-              <span id="ai-model-label">配置模型</span>
-              ${icon('ChevronDown', 'chevron')}
-            </button>
+            <div class="ai-composer-footer-left">
+              <button type="button" id="ai-model-trigger" class="ai-model-trigger is-empty" data-ai-cmd="toggleModelMenu" aria-haspopup="listbox" aria-expanded="false">
+                <span class="ai-model-dot"></span>
+                <span id="ai-model-label">配置模型</span>
+                ${icon('ChevronDown', 'chevron')}
+              </button>
+              <button type="button" id="ai-attach-image-btn" class="ai-attach-btn" data-ai-cmd="pickImage" title="发送图片（也支持在输入框直接 Ctrl+V 粘贴截图或拖入图片）" aria-label="发送图片">
+                ${icon('ImagePlus')}
+              </button>
+            </div>
             <button type="button" id="ai-send-btn" class="ai-send-btn" data-ai-cmd="submit" title="发送 (Enter)" aria-label="发送">
               ${icon('ArrowUp')}
             </button>
@@ -494,8 +533,111 @@ export function createAiWorkspace(host) {
     `;
     paintIcons(sidebar);
     renderComposerContext();
+    renderComposerAttachments();
     renderComposerModel();
     renderThread(false);
+  }
+
+  /**
+   * @brief 将用户上传、粘贴或拖入的任意图片规范化为高清 PNG/JPEG 附件（兼容 Word <pic:pic> 与多模态视觉接口）。
+   */
+  async function normalizeImageFileToAttachment(fileOrBlob, fallbackName = '粘贴图片.png') {
+    const rawDataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取图片文件失败'));
+      reader.readAsDataURL(fileOrBlob);
+    });
+    return normalizeDataUrlToAttachment(rawDataUrl, fileOrBlob?.name || fallbackName);
+  }
+
+  async function normalizeDataUrlToAttachment(rawDataUrl, fileName = '粘贴图片.png') {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const natW = Math.max(1, img.naturalWidth || img.width || 320);
+        const natH = Math.max(1, img.naturalHeight || img.height || 240);
+        const maxEdge = 1920;
+        const scale = Math.max(natW, natH) > maxEdge ? (maxEdge / Math.max(natW, natH)) : 1;
+        const outW = Math.max(1, Math.round(natW * scale));
+        const outH = Math.max(1, Math.round(natH * scale));
+        const cvs = document.createElement('canvas');
+        cvs.width = outW;
+        cvs.height = outH;
+        const ctx2d = cvs.getContext('2d');
+        ctx2d.drawImage(img, 0, 0, outW, outH);
+        const preferJpeg = /^data:image\/jpe?g/i.test(rawDataUrl) && (outW * outH > 480000);
+        const outMime = preferJpeg ? 'image/jpeg' : 'image/png';
+        const dataUrl = preferJpeg ? cvs.toDataURL('image/jpeg', 0.92) : cvs.toDataURL('image/png');
+        const dataBase64 = dataUrl.split(';base64,')[1] || '';
+        resolve({
+          id: crypto.randomUUID(),
+          name: String(fileName || '图片.png').slice(0, 80),
+          mimeType: outMime,
+          dataUrl,
+          dataBase64,
+          width: outW,
+          height: outH,
+        });
+      };
+      img.onerror = () => reject(new Error('无法解码该图片格式'));
+      img.src = rawDataUrl;
+    });
+  }
+
+  async function appendPendingImageFiles(filesLike) {
+    const list = [...(filesLike || [])].filter(f => f && (/^image\//i.test(f.type) || /\.(?:png|jpe?g|gif|bmp|webp|svg)$/i.test(f.name || '')));
+    if (!list.length) return false;
+    let added = 0;
+    for (const file of list) {
+      if (uiState.pendingImages.length >= 6) {
+        notify('单次最多附带 6 张图片');
+        break;
+      }
+      try {
+        const item = await normalizeImageFileToAttachment(file);
+        uiState.pendingImages.push(item);
+        added++;
+      } catch (err) {
+        notify(err?.message || '图片读取失败');
+      }
+    }
+    if (added > 0) {
+      renderComposerAttachments();
+      $('#ai-composer-input', sidebar)?.focus();
+    }
+    return added > 0;
+  }
+
+  function renderComposerAttachments() {
+    const box = $('#ai-composer-attachments', sidebar);
+    const btn = $('#ai-attach-image-btn', sidebar);
+    if (btn) btn.classList.toggle('has-items', uiState.pendingImages.length > 0);
+    if (!box) return;
+    if (!uiState.pendingImages.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="ai-attach-thumbs">
+        ${uiState.pendingImages.map((img, idx) => `
+          <div class="ai-attach-thumb" title="${h(img.name)} (${img.width}×${img.height}px)">
+            <img src="${h(img.dataUrl)}" alt="${h(img.name)}">
+            <span class="ai-attach-index">#${idx + 1}</span>
+            <button type="button" class="ai-attach-remove" data-ai-remove-img="${h(img.id)}" title="移除图片" aria-label="移除图片">×</button>
+          </div>
+        `).join('')}
+      </div>
+      ${uiState.mode === 'agent' ? `
+        <div class="ai-attach-quick-chips">
+          ${ATTACHED_IMAGE_ACTIONS.map((act, idx) => `
+            <button type="button" class="ai-attach-chip" data-ai-img-act="${idx}">${h(act.label)}</button>
+          `).join('')}
+        </div>
+      ` : ''}
+    `;
   }
 
   function renderComposerModel() {
@@ -738,7 +880,8 @@ export function createAiWorkspace(host) {
     if (rec.kind === 'object') {
       if (rec.objectType === 'wordChart') return '图表';
       if (rec.objectType === 'tableOfContents') return '目录';
-      if (rec.objectType === 'wordGroup' || rec.objectType === 'image') return '流程图';
+      if (rec.objectType === 'image') return /流程图|架构图|框架图/.test(rec.summary || '') ? '流程图' : '配图';
+      if (rec.objectType === 'wordGroup') return '流程图';
       return '对象';
     }
     if (rec.kind === 'format') return '格式';
@@ -929,6 +1072,22 @@ export function createAiWorkspace(host) {
               </button>
             `).join('')}
           </div>
+          <div class="ai-showcase-section">
+            <div class="ai-showcase-head">
+              ${icon('Sparkles')}<span>图文发图与 AI 生图填文档案例</span>
+            </div>
+            <div class="ai-showcase-list">
+              ${IMAGE_SHOWCASE_CASES.map((c, idx) => `
+                <button type="button" class="ai-showcase-card" data-ai-showcase="${idx}">
+                  <div class="ai-showcase-card-top">
+                    <span class="ai-showcase-badge">${h(c.badge)}</span>
+                    <span class="ai-showcase-title">${h(c.title)}</span>
+                  </div>
+                  <div class="ai-showcase-desc">${h(c.desc)}</div>
+                </button>
+              `).join('')}
+            </div>
+          </div>
         </div>
       `;
       paintIcons(thread);
@@ -940,9 +1099,14 @@ export function createAiWorkspace(host) {
         const metaTags = [
           msg.skillLabel ? `<span class="ai-context-tag is-skill">${h(msg.skillLabel)}</span>` : '',
           msg.scopeLabel ? `<span class="ai-context-tag">${h(msg.scopeLabel)}</span>` : '',
+          msg.images?.length ? `<span class="ai-context-tag">${msg.images.length} 张图片</span>` : '',
         ].filter(Boolean).join('');
         const tag = metaTags ? `<div class="ai-msg-user-meta">${metaTags}</div>` : '';
-        return `<div class="ai-msg"><div class="ai-msg-user">${tag}<div class="ai-msg-user-text">${h(msg.text)}</div></div></div>`;
+        const imgsHtml = Array.isArray(msg.images) && msg.images.length
+          ? `<div class="ai-msg-user-images">${msg.images.map(img => `<img src="${h(img.dataUrl)}" alt="${h(img.name || '附图')}" title="${h(img.name || '附图')} (${img.width || ''}×${img.height || ''})">`).join('')}</div>`
+          : '';
+        const txtHtml = msg.text ? `<div class="ai-msg-user-text">${h(msg.text)}</div>` : '';
+        return `<div class="ai-msg"><div class="ai-msg-user">${tag}${imgsHtml}${txtHtml}</div></div>`;
       }
       const thoughtHtml = renderThoughtCard(msg);
       const stepsHtml = renderToolSteps(msg);
@@ -986,7 +1150,8 @@ export function createAiWorkspace(host) {
   /* ---------------------------------------------------------------- */
   async function runSidebarPrompt(promptText, overrideSkillId = null) {
     const rawPrompt = String(promptText || '').trim();
-    if (!rawPrompt || uiState.streaming) return;
+    const hasPendingImgs = uiState.pendingImages.length > 0;
+    if ((!rawPrompt && !hasPendingImgs) || uiState.streaming) return;
     const ed = getEditor();
     if (!ed) { notify('请先打开或新建文档'); return; }
 
@@ -997,7 +1162,15 @@ export function createAiWorkspace(host) {
       return;
     }
 
-    const { skill, cleanPrompt, switchedBySlash } = resolvePromptSkill(rawPrompt, overrideSkillId || uiState.activeSkillId, getSystemTemplates());
+    const attachedImages = uiState.pendingImages.splice(0, uiState.pendingImages.length);
+    renderComposerAttachments();
+
+    const defaultImgPrompt = uiState.mode === 'ask'
+      ? '请识别并详细解读这张图片的内容。'
+      : '请将我发送的图片合理排版插入到当前文档中，保持清晰宽高比。';
+    const effectiveRaw = rawPrompt || defaultImgPrompt;
+
+    const { skill, cleanPrompt, switchedBySlash } = resolvePromptSkill(effectiveRaw, overrideSkillId || uiState.activeSkillId, getSystemTemplates());
     if (switchedBySlash || overrideSkillId) {
       uiState.activeSkillId = skill.id;
       renderComposerContext();
@@ -1012,8 +1185,14 @@ export function createAiWorkspace(host) {
     const selection = uiState.useSelection && liveSel ? liveSel : null;
     const scopeLabel = selection ? `选区 ${selection.text.length}字` : '';
     const skillLabel = uiState.mode === 'agent' && skill.id !== 'word-pro' ? `${skill.slash} ${skill.name}` : '';
+    const bubbleImages = attachedImages.map(img => ({
+      name: img.name,
+      dataUrl: img.dataUrl,
+      width: img.width,
+      height: img.height,
+    }));
 
-    session.messages.push({ id: crypto.randomUUID(), role: 'user', text: cleanPrompt, scopeLabel, skillLabel, ts: Date.now() });
+    session.messages.push({ id: crypto.randomUUID(), role: 'user', text: cleanPrompt, images: bubbleImages, scopeLabel, skillLabel, ts: Date.now() });
     const assistantMsg = {
       id: crypto.randomUUID(),
       role: 'assistant',
@@ -1050,6 +1229,7 @@ export function createAiWorkspace(host) {
           host,
           stage,
           prompt: cleanPrompt,
+          images: attachedImages,
           selection,
           history: session.messages.slice(0, -2),
           readOnlyMode: true,
@@ -1103,6 +1283,7 @@ export function createAiWorkspace(host) {
           host,
           stage,
           prompt: cleanPrompt,
+          images: attachedImages,
           skillId: skill.id,
           selection,
           history: session.messages.slice(0, -2),
@@ -1395,6 +1576,8 @@ export function createAiWorkspace(host) {
       }
       const tempEl = $('#ai-cfg-temp', settingsDialog);
       if (tempEl) draft.temperature = Number(tempEl.value ?? 0.4);
+      const imgModelEl = $('#ai-cfg-image-model', settingsDialog);
+      if (imgModelEl) draft.imageModel = imgModelEl.value.trim();
       const sysEl = $('#ai-cfg-sys', settingsDialog);
       if (sysEl) draft.systemPrompt = sysEl.value || '';
     };
@@ -1500,8 +1683,12 @@ export function createAiWorkspace(host) {
               ${statusMsg ? `<div class="ai-status-msg ${statusMsg.ok ? 'is-ok' : 'is-err'}">${h(statusMsg.text)}</div>` : ''}
 
               <details class="ai-advanced-details">
-                <summary>${icon('SlidersHorizontal')}<span>高级参数（温度 / 写作偏好）</span></summary>
+                <summary>${icon('SlidersHorizontal')}<span>高级参数（生图模型 / 温度 / 写作偏好）</span></summary>
                 <div class="ai-advanced-grid">
+                  <div class="ai-field">
+                    <label for="ai-cfg-image-model">点阵生图模型 ID（可选，留空自动使用内置 3× 高清矢量插画引擎）</label>
+                    <input id="ai-cfg-image-model" type="text" value="${h(draft.imageModel || '')}" placeholder="如 dall-e-3 / gpt-image-1 / Kwai-Kolors/Kolors / imagen-3.0-generate-002">
+                  </div>
                   <div class="ai-field">
                     <label for="ai-cfg-temp">温度 (0 – 2)</label>
                     <input id="ai-cfg-temp" type="number" min="0" max="2" step="0.1" value="${h(String(draft.temperature ?? 0.4))}">
@@ -1736,7 +1923,48 @@ export function createAiWorkspace(host) {
           tab.setAttribute('aria-selected', String(active));
         }
         const input = $('#ai-composer-input', sidebar);
-        if (input) input.placeholder = uiState.mode === 'agent' ? '输入指令，或输入 / 选择排版技能…' : '向文档提问…';
+        if (input) input.placeholder = uiState.mode === 'agent' ? '输入指令、粘贴/拖入图片，或输入 / 选择排版技能…' : '向文档或附图提问…';
+        renderComposerAttachments();
+        return;
+      }
+
+      const removeImgBtn = event.target.closest('[data-ai-remove-img]');
+      if (removeImgBtn) {
+        const id = removeImgBtn.dataset.aiRemoveImg;
+        uiState.pendingImages = uiState.pendingImages.filter(img => img.id !== id);
+        renderComposerAttachments();
+        return;
+      }
+
+      const imgActBtn = event.target.closest('[data-ai-img-act]');
+      if (imgActBtn) {
+        const act = ATTACHED_IMAGE_ACTIONS[Number(imgActBtn.dataset.aiImgAct)];
+        if (act && !uiState.streaming) {
+          const input = $('#ai-composer-input', sidebar);
+          const custom = input?.value?.trim();
+          if (input) { input.value = ''; input.style.height = 'auto'; }
+          void runSidebarPrompt(custom || act.prompt);
+        }
+        return;
+      }
+
+      const showcaseBtn = event.target.closest('[data-ai-showcase]');
+      if (showcaseBtn) {
+        const item = IMAGE_SHOWCASE_CASES[Number(showcaseBtn.dataset.aiShowcase)];
+        if (item) {
+          if (item.cmd === 'pickImageDemo') {
+            $('#ai-image-file-input', sidebar)?.click();
+            notify('可选择本地图片上传，或直接在输入框按 Ctrl+V 粘贴任意截图');
+            return;
+          }
+          uiState.mode = 'agent';
+          for (const tab of sidebar.querySelectorAll('[data-ai-mode]')) {
+            const active = tab.dataset.aiMode === 'agent';
+            tab.classList.toggle('is-active', active);
+            tab.setAttribute('aria-selected', String(active));
+          }
+          void runSidebarPrompt(item.prompt, item.skillId || null);
+        }
         return;
       }
 
@@ -1838,7 +2066,12 @@ export function createAiWorkspace(host) {
       if (cmd === 'submit') {
         const input = $('#ai-composer-input', sidebar);
         const val = input?.value || '';
-        if (val.trim()) { input.value = ''; input.style.height = 'auto'; void runSidebarPrompt(val); }
+        if (val.trim() || uiState.pendingImages.length > 0) {
+          if (input) { input.value = ''; input.style.height = 'auto'; }
+          void runSidebarPrompt(val);
+        }
+      } else if (cmd === 'pickImage') {
+        $('#ai-image-file-input', sidebar)?.click();
       } else if (cmd === 'stop') {
         uiState.abortController?.abort();
       } else if (cmd === 'newChat') {
@@ -1960,12 +2193,71 @@ export function createAiWorkspace(host) {
       if (event.target.id === 'ai-composer-input' && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         const val = event.target.value;
-        if (val.trim() && !uiState.streaming) {
+        if ((val.trim() || uiState.pendingImages.length > 0) && !uiState.streaming) {
           event.target.value = '';
           event.target.style.height = 'auto';
           void runSidebarPrompt(val);
         }
       }
+    });
+
+    sidebar?.addEventListener('change', event => {
+      if (event.target.id === 'ai-image-file-input') {
+        const files = event.target.files;
+        if (files?.length) void appendPendingImageFiles(files);
+        event.target.value = '';
+      }
+    });
+
+    sidebar?.addEventListener('paste', event => {
+      if (event.target.id !== 'ai-composer-input') return;
+      const items = [...(event.clipboardData?.items || [])];
+      const imgFiles = items
+        .filter(it => it.kind === 'file' && it.type.startsWith('image/'))
+        .map(it => it.getAsFile())
+        .filter(Boolean);
+      if (imgFiles.length) {
+        event.preventDefault();
+        void appendPendingImageFiles(imgFiles);
+        return;
+      }
+      const plainText = event.clipboardData?.getData('text/plain') || '';
+      if (!plainText && desktop?.readRichClipboard) {
+        // 兼容 Windows 原生截图工具 (Win+Shift+S / CF_DIB 位图) 直接在输入框 Ctrl+V 粘贴
+        void desktop.readRichClipboard().then(clip => {
+          if (clip?.imagePngBase64) {
+            return normalizeDataUrlToAttachment(`data:image/png;base64,${clip.imagePngBase64}`, '截图粘贴.png')
+              .then(att => {
+                if (uiState.pendingImages.length < 6) {
+                  uiState.pendingImages.push(att);
+                  renderComposerAttachments();
+                }
+              });
+          }
+        }).catch(() => {});
+      }
+    });
+
+    sidebar?.addEventListener('dragover', event => {
+      const hasFiles = [...(event.dataTransfer?.items || [])].some(it => it.kind === 'file');
+      if (!hasFiles) return;
+      event.preventDefault();
+      $('#ai-composer-box', sidebar)?.classList.add('is-dragover');
+    });
+
+    sidebar?.addEventListener('dragleave', event => {
+      if (!sidebar.contains(event.relatedTarget)) {
+        $('#ai-composer-box', sidebar)?.classList.remove('is-dragover');
+      }
+    });
+
+    sidebar?.addEventListener('drop', event => {
+      $('#ai-composer-box', sidebar)?.classList.remove('is-dragover');
+      const files = [...(event.dataTransfer?.files || [])].filter(f => /^image\//i.test(f.type) || /\.(?:png|jpe?g|gif|bmp|webp|svg)$/i.test(f.name || ''));
+      if (!files.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void appendPendingImageFiles(files);
     });
 
     document.addEventListener('pointerdown', event => {

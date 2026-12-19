@@ -1031,6 +1031,10 @@ export const WORD_MCP_TOOLS = [
           type: 'string',
           description: '可选：直接嵌入页眉的 PNG/JPEG data:image/... 图片地址（例如复用文档中已有的 Logo 图片）',
         },
+        headerLogoUploadedIndex: {
+          type: 'integer',
+          description: '可选：直接将用户在本次对话中发送/粘贴的第 N 张图片（0 为第 1 张）嵌入页眉作为 Logo，无需复述 base64',
+        },
         headerLogoPosition: {
           type: 'string',
           enum: ['left', 'center', 'right'],
@@ -1053,6 +1057,7 @@ export const WORD_MCP_TOOLS = [
         footerAlign: { type: 'string', enum: ['left', 'center', 'right'], description: '可选：页脚对齐方式' },
         footerLogoSvg: { type: 'string', description: '可选：嵌入页脚（w:ftr）的矢量 Logo <svg>...</svg> 源码' },
         footerLogoDataUrl: { type: 'string', description: '可选：嵌入页脚的 PNG/JPEG dataURL 图片' },
+        footerLogoUploadedIndex: { type: 'integer', description: '可选：直接将用户在本次对话中发送/粘贴的第 N 张图片（0 为第 1 张）嵌入页脚作为 Logo' },
         footerLogoHeight: { type: 'number', description: '页脚 Logo 高度 px，默认 20' },
         footerDivider: { type: 'boolean', description: '是否在页脚顶部显示分隔细线' },
         clearFooterLogo: { type: 'boolean', description: '可选：传 true 移除页脚 Logo 图片' },
@@ -1220,6 +1225,7 @@ export const WORD_MCP_TOOLS = [
       const effPageNumTarget = patch.pageNumber !== undefined ? patch.pageNumber : (beforeLayout.pageNumber || '');
       const hasRichHeaderArgs = args?.headerLogoSvg !== undefined
         || args?.headerLogoDataUrl !== undefined
+        || Number.isInteger(args?.headerLogoUploadedIndex)
         || args?.headerRightText !== undefined
         || args?.headerIncludeChapter !== undefined
         || args?.headerAlign !== undefined
@@ -1234,7 +1240,15 @@ export const WORD_MCP_TOOLS = [
         let hLogoSrc;
         let hLogoW;
         let hLogoH = Number(args?.headerLogoHeight) > 0 ? Math.min(56, Math.max(14, Math.round(Number(args.headerLogoHeight)))) : undefined;
-        if (typeof args?.headerLogoSvg === 'string' && args.headerLogoSvg.trim()) {
+        if (Number.isInteger(args?.headerLogoUploadedIndex) && ctx.uploadedImages?.[args.headerLogoUploadedIndex]?.dataUrl) {
+          const up = ctx.uploadedImages[args.headerLogoUploadedIndex];
+          const targetH = hLogoH || 24;
+          const ratio = (up.width > 0 && up.height > 0) ? (up.width / up.height) : 1;
+          hLogoSrc = up.dataUrl;
+          hLogoH = targetH;
+          hLogoW = Math.max(14, Math.round(targetH * ratio));
+          descParts.push('页眉用户上传Logo');
+        } else if (typeof args?.headerLogoSvg === 'string' && args.headerLogoSvg.trim()) {
           const targetH = hLogoH || 24;
           const rendered = await renderSvgToPngDataUrl(args.headerLogoSvg, { height: targetH, transparent: true });
           hLogoSrc = rendered.dataUrl;
@@ -1272,6 +1286,7 @@ export const WORD_MCP_TOOLS = [
 
       const hasRichFooterArgs = args?.footerLogoSvg !== undefined
         || args?.footerLogoDataUrl !== undefined
+        || Number.isInteger(args?.footerLogoUploadedIndex)
         || args?.footerRightText !== undefined
         || args?.footerAlign !== undefined
         || args?.footerDivider !== undefined
@@ -1284,7 +1299,15 @@ export const WORD_MCP_TOOLS = [
         let fLogoSrc;
         let fLogoW;
         let fLogoH = Number(args?.footerLogoHeight) > 0 ? Math.min(48, Math.max(12, Math.round(Number(args.footerLogoHeight)))) : undefined;
-        if (typeof args?.footerLogoSvg === 'string' && args.footerLogoSvg.trim()) {
+        if (Number.isInteger(args?.footerLogoUploadedIndex) && ctx.uploadedImages?.[args.footerLogoUploadedIndex]?.dataUrl) {
+          const up = ctx.uploadedImages[args.footerLogoUploadedIndex];
+          const targetH = fLogoH || 20;
+          const ratio = (up.width > 0 && up.height > 0) ? (up.width / up.height) : 1;
+          fLogoSrc = up.dataUrl;
+          fLogoH = targetH;
+          fLogoW = Math.max(12, Math.round(targetH * ratio));
+          descParts.push('页脚用户上传Logo');
+        } else if (typeof args?.footerLogoSvg === 'string' && args.footerLogoSvg.trim()) {
           const targetH = fLogoH || 20;
           const rendered = await renderSvgToPngDataUrl(args.footerLogoSvg, { height: targetH, transparent: true });
           fLogoSrc = rendered.dataUrl;
@@ -3389,6 +3412,10 @@ export const WORD_MCP_TOOLS = [
           type: 'string',
           description: '仅 image 使用：data:image/png;base64,... 或 jpeg/gif/bmp 图片数据地址',
         },
+        uploadedImageIndex: {
+          type: 'integer',
+          description: '仅 image 使用：直接将用户在本次对话中发送/粘贴的第 N 张图片（0 表示第 1 张附图）插入到文档，自动保持原图清晰度与宽高比，无需传输 base64',
+        },
         transparent: {
           type: 'boolean',
           description: '仅 image + svg 可选：是否保持透明背景（徽标/图标/印章默认 true）',
@@ -3430,7 +3457,8 @@ export const WORD_MCP_TOOLS = [
       const editor = ctx.host.getEditor();
       const schema = editor.schema;
       const blocks = listTopLevelBlocks(editor);
-      const kind = args?.objectKind || (Number.isInteger(args?.blockIndex) && !args?.svg && !args?.dataUrl && !args?.text ? 'update_existing' : (args?.svg || args?.dataUrl ? 'image' : 'textbox'));
+      const hasUploadedIdx = Number.isInteger(args?.uploadedImageIndex);
+      const kind = args?.objectKind || (Number.isInteger(args?.blockIndex) && !args?.svg && !args?.dataUrl && !hasUploadedIdx && !args?.text ? 'update_existing' : (args?.svg || args?.dataUrl || hasUploadedIdx ? 'image' : 'textbox'));
 
       // 1. 原地更新已有图片或文本框（尺寸 / 环绕方式 / 边框 / 文本框内容）
       if (kind === 'update_existing') {
@@ -3527,7 +3555,29 @@ export const WORD_MCP_TOOLS = [
       if (kind === 'image') {
         if (!schema.nodes.image) return { ok: false, error: '当前编辑器未启用图片节点' };
         let src = '';
-        if (typeof args?.svg === 'string' && args.svg.includes('<svg')) {
+        const uploadedCandidate = Number.isInteger(args?.uploadedImageIndex)
+          ? ctx.uploadedImages?.[args.uploadedImageIndex]
+          : (!args?.svg && !args?.dataUrl && ctx.uploadedImages?.length === 1 ? ctx.uploadedImages[0] : null);
+        if (uploadedCandidate?.dataUrl) {
+          src = uploadedCandidate.dataUrl;
+          const natW = Math.max(24, Number(uploadedCandidate.width) || 360);
+          const natH = Math.max(24, Number(uploadedCandidate.height) || 240);
+          const ratio = natH / natW;
+          if (Number(args?.width) > 0 && Number(args?.height) > 0) {
+            outW = Math.max(24, Math.min(560, Math.round(Number(args.width))));
+            outH = Math.max(24, Math.min(720, Math.round(Number(args.height))));
+          } else if (Number(args?.width) > 0) {
+            outW = Math.max(24, Math.min(560, Math.round(Number(args.width))));
+            outH = Math.max(24, Math.min(720, Math.round(outW * ratio)));
+          } else if (Number(args?.height) > 0) {
+            outH = Math.max(24, Math.min(720, Math.round(Number(args.height))));
+            outW = Math.max(24, Math.min(560, Math.round(outH / Math.max(0.1, ratio))));
+          } else {
+            const defaultMaxW = (args?.wrapMode && args.wrapMode !== 'inline') ? 220 : 460;
+            outW = Math.min(defaultMaxW, natW);
+            outH = Math.max(24, Math.min(720, Math.round(outW * ratio)));
+          }
+        } else if (typeof args?.svg === 'string' && args.svg.includes('<svg')) {
           const rendered = await renderSvgToPngDataUrl(args.svg, {
             width: args?.width,
             height: args?.height,
@@ -3542,7 +3592,7 @@ export const WORD_MCP_TOOLS = [
           outW = Math.max(24, Math.min(560, Math.round(Number(args?.width) || 240)));
           outH = Math.max(24, Math.min(700, Math.round(Number(args?.height) || 160)));
         } else {
-          return { ok: false, error: '插入图片需提供有效的 svg（<svg>...</svg>）或 dataUrl（data:image/png;base64,...）' };
+          return { ok: false, error: '插入图片需提供 uploadedImageIndex（用户附图索引 0..N-1）、有效的 svg（<svg>...</svg>）或 dataUrl' };
         }
         const floating = buildWordFloatingAttr(args);
         const imgNode = schema.nodes.image.create({
@@ -3674,6 +3724,264 @@ export const WORD_MCP_TOOLS = [
           unitId: unit.id,
           objectId,
           objectType,
+          width: outW,
+          height: outH,
+          wrapMode: args?.wrapMode || 'inline',
+        },
+      };
+    },
+  },
+
+  {
+    name: 'word_generate_and_insert_image',
+    label: '生成 AI 配图/插画并填充到文档',
+    readOnly: false,
+    description: '按文档主题自动生成高清配图/插画并直接嵌入 Word 文档指定位置（<pic:pic>），支持居中横幅插图、章节概念配图、左文右图/左图右文四周环绕混排（wrapMode:"square"）与标准图题（caption）。双引擎保障 100% 出图：① 若配置了生图模型或传 preferRasterApi=true，优先调用上游 AI 图像生成接口；② 同时支持传入精心构图的 svgIllustration 矢量插画源码（渐变背景、几何层次、图标场景与中文标签），由本地 3× 超采样光栅化为超清 PNG 嵌入 .docx，兼容任意大模型与离线导出！',
+    inputSchema: {
+      type: 'object',
+      required: ['title'],
+      properties: {
+        title: { type: 'string', description: '配图主题名称与无障碍描述，如「智能仓储 AGV 调度中心场景插图」' },
+        prompt: { type: 'string', description: '详细的视觉画面构图描述词（用于生图模型或自动构图参考）' },
+        svgIllustration: {
+          type: 'string',
+          description: '强烈推荐同时提供的完整高清矢量场景插画 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 420">...</svg> 源码（建议设计优雅渐变底色、层次丰富的卡片/建筑/设备/数据流几何插画元素与清晰中文视觉标注；当当前接口为纯对话模型如 Claude/DeepSeek/Kimi 时，系统自动以 3× 超高清光栅化为 PNG 图片填充进文档，100% 稳定美观）',
+        },
+        preferRasterApi: {
+          type: 'boolean',
+          description: '可选：是否优先请求上游点阵生图 API（当 AI 设置中填写了生图模型时默认自动开启；失败时无缝回退至 svgIllustration 渲染）',
+        },
+        caption: { type: 'string', description: '可选：图片下方居中的标准 Word 图题，如「图 1：多智能体协同作业场景示意图」' },
+        width: { type: 'number', description: '图片在 Word 页面中的显示宽度 px（80 ~ 540；独立横幅配图推荐 440~500，四周环绕插图推荐 190~240）' },
+        height: { type: 'number', description: '可选：图片显示高度 px（省略时按真实图片宽高比自动等比计算）' },
+        wrapMode: {
+          type: 'string',
+          enum: ['inline', 'square', 'tight', 'topAndBottom', 'behind', 'inFront'],
+          description: 'Word 原生文字环绕方式：inline（居中或行内嵌入，默认）/ square（四周型图文绕排，适合段落侧边配图）/ tight（紧密型）/ topAndBottom（上下型）',
+        },
+        floatAlign: {
+          type: 'string',
+          enum: ['left', 'center', 'right'],
+          description: '当 wrapMode="inline" 时为段落对齐（默认 center）；当 wrapMode 为浮动环绕时为水平停靠位置（默认 right，实现左文右图）',
+        },
+        borderWidth: { type: 'number', description: '可选：图片外边框粗细 px（0~6，默认 0）' },
+        borderColor: { type: 'string', description: '可选：图片外边框颜色 hex' },
+        afterBlockIndex: { type: 'integer', description: '可选：插入到指定块索引之后' },
+        beforeBlockIndex: { type: 'integer', description: '可选：插入到指定块索引之前' },
+        replaceBlockIndices: { type: 'array', items: { type: 'integer' }, description: '可选：原地替换的旧块索引数组' },
+        summary: { type: 'string', description: '简短中文操作摘要，如「生成并插入系统场景配图」' },
+      },
+    },
+    async execute(args, ctx) {
+      const editor = ctx.host.getEditor();
+      const schema = editor.schema;
+      if (!schema.nodes.image) return { ok: false, error: '当前编辑器未启用图片节点' };
+      const blocks = listTopLevelBlocks(editor);
+      const title = String(args?.title || 'AI 生成配图').trim();
+      const promptText = String(args?.prompt || title).trim();
+      const isFloatingWrap = Boolean(args?.wrapMode && args.wrapMode !== 'inline');
+      const targetW = Math.max(80, Math.min(540, Math.round(Number(args?.width) || (isFloatingWrap ? 215 : 460))));
+
+      let pngDataUrl = '';
+      let outW = targetW;
+      let outH = Number(args?.height) > 0 ? Math.max(60, Math.min(680, Math.round(Number(args.height)))) : 0;
+      let engineUsed = 'svg_illustration_3x';
+
+      // 1. 若配置了生图模型或显式请求点阵生图 API，则优先尝试上游生图端点
+      const shouldTryApi = Boolean(
+        ctx.desktop?.aiGenerateImage
+        && ctx.endpoint?.apiKey
+        && (Boolean(ctx.endpoint?.imageModel) || args?.preferRasterApi === true),
+      );
+      if (shouldTryApi) {
+        try {
+          const genRes = await ctx.desktop.aiGenerateImage({
+            protocol: ctx.endpoint.protocol,
+            baseUrl: ctx.endpoint.baseUrl,
+            apiKey: ctx.endpoint.apiKey,
+            imageModel: ctx.endpoint.imageModel || '',
+            prompt: promptText,
+            size: isFloatingWrap ? '1024x1024' : '1024x1024',
+          });
+          if (genRes?.ok && genRes.dataBase64) {
+            const rawUrl = `data:${genRes.mimeType || 'image/png'};base64,${genRes.dataBase64}`;
+            const normalized = await new Promise((resolve, reject) => {
+              const img = new Image();
+              img.onload = () => {
+                const nw = img.naturalWidth || 1024;
+                const nh = img.naturalHeight || 1024;
+                const canvas = document.createElement('canvas');
+                canvas.width = nw;
+                canvas.height = nh;
+                const c2d = canvas.getContext('2d');
+                c2d.drawImage(img, 0, 0);
+                resolve({ dataUrl: canvas.toDataURL('image/png'), width: nw, height: nh });
+              };
+              img.onerror = () => reject(new Error('生成图像解码失败'));
+              img.src = rawUrl;
+            });
+            pngDataUrl = normalized.dataUrl;
+            const ratio = normalized.height / Math.max(1, normalized.width);
+            outW = targetW;
+            outH = outH || Math.max(60, Math.min(680, Math.round(targetW * ratio)));
+            engineUsed = `raster_api:${genRes.model || 'image'}`;
+          }
+        } catch {
+          // 自动平滑回退至 3× 高清矢量插图光栅化引擎
+        }
+      }
+
+      // 2. 矢量插图 3× 高清光栅化引擎（支持模型自定义 SVG 插画或内置现代主题插画兜底）
+      if (!pngDataUrl) {
+        let svgCode = typeof args?.svgIllustration === 'string' && args.svgIllustration.includes('<svg')
+          ? args.svgIllustration.trim()
+          : '';
+        if (!svgCode) {
+          const escXml = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+          const safeTitle = escXml(title.slice(0, 26));
+          const safeSub = escXml(promptText.replace(/\s+/g, ' ').slice(0, 44));
+          svgCode = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400" width="800" height="400">
+            <defs>
+              <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#f8fafc"/>
+                <stop offset="55%" stop-color="#eef2ff"/>
+                <stop offset="100%" stop-color="#e0f2fe"/>
+              </linearGradient>
+              <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#2563eb"/>
+                <stop offset="100%" stop-color="#0ea5e9"/>
+              </linearGradient>
+            </defs>
+            <rect width="800" height="400" rx="18" fill="url(#bg)" stroke="#cbd5e1" stroke-width="2"/>
+            <circle cx="690" cy="95" r="110" fill="#bae6fd" opacity="0.35"/>
+            <circle cx="130" cy="320" r="95" fill="#c7d2fe" opacity="0.35"/>
+            <rect x="56" y="56" width="84" height="8" rx="4" fill="url(#accent)"/>
+            <text x="56" y="108" font-family="Microsoft YaHei, sans-serif" font-size="28" font-weight="700" fill="#0f172a">${safeTitle}</text>
+            <text x="56" y="144" font-family="Microsoft YaHei, sans-serif" font-size="15" fill="#475569">${safeSub}</text>
+            <g transform="translate(56, 182)">
+              <rect x="0" y="0" width="208" height="154" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+              <circle cx="38" cy="40" r="18" fill="#dbeafe"/>
+              <rect x="28" y="32" width="20" height="16" rx="4" fill="#2563eb"/>
+              <rect x="24" y="76" width="120" height="12" rx="6" fill="#1e293b" opacity="0.82"/>
+              <rect x="24" y="100" width="156" height="9" rx="4.5" fill="#94a3b8" opacity="0.55"/>
+              <rect x="24" y="118" width="132" height="9" rx="4.5" fill="#94a3b8" opacity="0.4"/>
+              <rect x="240" y="0" width="208" height="154" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+              <circle cx="278" cy="40" r="18" fill="#e0f2fe"/>
+              <polygon points="278,27 290,48 266,48" fill="#0284c7"/>
+              <rect x="264" y="76" width="128" height="12" rx="6" fill="#1e293b" opacity="0.82"/>
+              <rect x="264" y="100" width="156" height="9" rx="4.5" fill="#94a3b8" opacity="0.55"/>
+              <rect x="264" y="118" width="118" height="9" rx="4.5" fill="#94a3b8" opacity="0.4"/>
+              <rect x="480" y="0" width="208" height="154" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+              <circle cx="518" cy="40" r="18" fill="#dcfce7"/>
+              <circle cx="518" cy="40" r="8" fill="#16a34a"/>
+              <rect x="504" y="76" width="116" height="12" rx="6" fill="#1e293b" opacity="0.82"/>
+              <rect x="504" y="100" width="154" height="9" rx="4.5" fill="#94a3b8" opacity="0.55"/>
+              <rect x="504" y="118" width="136" height="9" rx="4.5" fill="#94a3b8" opacity="0.4"/>
+            </g>
+          </svg>`;
+        }
+        const rendered = await renderSvgToPngDataUrl(svgCode, {
+          width: targetW,
+          ...(outH > 0 ? { height: outH } : {}),
+          scale: 3,
+          transparent: false,
+        });
+        pngDataUrl = rendered.dataUrl;
+        outW = rendered.width;
+        outH = rendered.height;
+      }
+
+      const objectId = crypto.randomUUID();
+      const hunkId = crypto.randomUUID();
+      const floating = buildWordFloatingAttr(args);
+      const imgNode = schema.nodes.image.create({
+        objectId,
+        objectName: title,
+        alt: title,
+        src: pngDataUrl,
+        width: outW,
+        height: outH,
+        ...(Number(args?.borderWidth) > 0 ? {
+          borderWidth: Math.min(8, Number(args.borderWidth)),
+          borderColor: sanitizeWordColor(args?.borderColor || '#cbd5e1', ctx.userPrompt, '#cbd5e1'),
+        } : {}),
+        ...(floating ? { floating } : {}),
+      });
+      const pAlign = floating ? 'left' : (['left', 'center', 'right'].includes(args?.floatAlign) ? args.floatAlign : 'center');
+      const wrapperPara = schema.nodes.paragraph.create(
+        { textAlign: pAlign, spaceBefore: 6, spaceAfter: args?.caption ? 3 : 8, keepNext: Boolean(args?.caption) },
+        [imgNode],
+      );
+
+      const insertNodes = [wrapperPara];
+      const captionText = String(args?.caption || '').trim();
+      if (captionText && !floating) {
+        const marks = [];
+        if (schema.marks.bold) marks.push(schema.marks.bold.create());
+        if (schema.marks.textStyle) marks.push(schema.marks.textStyle.create({ fontSize: '10pt', color: '#111827' }));
+        if (schema.marks.aiChange) marks.push(schema.marks.aiChange.create({ id: hunkId, kind: 'insert', streaming: false, summary: title }));
+        insertNodes.push(
+          schema.nodes.paragraph.create(
+            { textAlign: 'center', spaceBefore: 2, spaceAfter: 8, lineHeight: 1.35 },
+            [schema.text(captionText, marks)],
+          ),
+        );
+      }
+
+      const summary = String(args?.summary || `AI配图 · ${title}`).slice(0, 24);
+      const replaceIndices = mapCtxIndices(ctx, args?.replaceBlockIndices).sort((a, b) => a - b);
+      if (replaceIndices.length) {
+        const targets = replaceIndices.map(i => blocks[i]).filter(Boolean);
+        if (targets.length) {
+          const cleanNodes = insertNodes.map(n => schema.nodeFromJSON(stripAiMarksFromNodeJSON(n.toJSON())));
+          const rep = replaceTargetBlocksInPlace(editor, ctx, {
+            targets,
+            newPmNodes: cleanNodes,
+            hunkId,
+            summary,
+            detail: `AI配图 · ${outW}×${outH}px`,
+          });
+          return {
+            ok: true,
+            summary,
+            unitId: rep.unitId,
+            data: { unitId: rep.unitId, objectId, engineUsed, width: outW, height: outH, wrapMode: args?.wrapMode || 'inline' },
+          };
+        }
+      }
+
+      const posInfo = resolveInsertPos(editor.state.doc, {
+        afterBlockIndex: args?.afterBlockIndex,
+        beforeBlockIndex: args?.beforeBlockIndex,
+      }, ctx);
+      const tr = editor.state.tr.setMeta('skipRevision', true);
+      let insertedFrom = 0;
+      if (typeof posInfo === 'object') {
+        insertedFrom = posInfo.replaceFrom;
+        tr.replaceWith(posInfo.replaceFrom, posInfo.replaceTo, insertNodes);
+      } else {
+        insertedFrom = posInfo;
+        tr.insert(posInfo, insertNodes);
+      }
+      editor.view.dispatch(tr);
+
+      const unit = ctx.stage.stageObjectUnit({
+        id: captionText && !floating ? crypto.randomUUID() : hunkId,
+        objectType: 'image',
+        objectId,
+        from: insertedFrom,
+        to: insertedFrom + wrapperPara.nodeSize,
+        summary,
+        detail: `AI配图 · ${outW}×${outH}px · ${args?.wrapMode || 'inline'}`,
+      });
+      return {
+        ok: true,
+        summary,
+        unitId: unit.id,
+        data: {
+          unitId: unit.id,
+          objectId,
+          engineUsed,
           width: outW,
           height: outH,
           wrapMode: args?.wrapMode || 'inline',

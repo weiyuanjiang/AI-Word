@@ -19,8 +19,9 @@ export function normalizeContentControl(value) {
   /// 原生下拉项目同时保存显示名称和实际值，应用原有同名项不重复添加。
   const seen=new Set();
   const items=(Array.isArray(value.items)?value.items:[]).slice(0,80).flatMap(item=>{
-    const label=String(item?.label||'').trim().slice(0,100);
-    const key=String(item?.value||label).trim().slice(0,100);
+    const isPrimitive=typeof item==='string'||typeof item==='number';
+    const label=String(isPrimitive?item:(item?.label??item?.value??'')).trim().slice(0,100);
+    const key=String(isPrimitive?label:(item?.value??label)).trim().slice(0,100);
     if(!label||seen.has(key)) return [];
     seen.add(key);
     return [{label,value:key}];

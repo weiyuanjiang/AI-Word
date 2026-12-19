@@ -89,9 +89,15 @@
                         <button type="button" data-action="storyLogoRemove" title="移除图片">×</button>
                       </div>
                     </div>
-                    <textarea id="story-text" rows="2" aria-label="编辑页眉或页脚" placeholder="输入文字，或点击上方「图片」插入 / 直接粘贴 Logo 图片…" spellcheck="false"></textarea>
+                    <div class="story-text-columns">
+                      <textarea id="story-text" rows="1" aria-label="编辑页眉或页脚主文本" placeholder="输入左侧/主文字，或粘贴 Logo 图片…" spellcheck="false"></textarea>
+                      <input id="story-right-text" class="story-right-text" type="text" aria-label="编辑页眉或页脚右侧文字" placeholder="右侧副文字（可选）" spellcheck="false" />
+                    </div>
                   </div>
-                  <span id="story-page-number" class="story-page-number" hidden>1</span>
+                  <div class="story-footer-meta">
+                    <button type="button" id="story-page-number" class="story-page-number" data-menu="pageNumbers" title="点击设置页码样式或格式" hidden>1</button>
+                    <button type="button" class="story-quick-close" data-action="endStory" title="完成并关闭页眉页脚编辑 (Esc / 双击正文)">完成编辑</button>
+                  </div>
                 </div>
               </section>
             </div>

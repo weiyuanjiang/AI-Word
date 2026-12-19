@@ -182,13 +182,14 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
   }
   const step=metrics.pageHeight+metrics.gap;
   const origin=sheet.getBoundingClientRect().top;
-  const starts=[{page:1,layout:sections[0].layout}];
+  const starts=[{page:1,layout:sections[0].layout,docSectionIdx:0}];
   for (const [index,section] of sections.slice(0,-1).entries()) {
     const marker=editor.view.nodeDOM(section.pos);
     if (!marker?.getBoundingClientRect) continue;
     const following=Math.floor((marker.getBoundingClientRect().bottom-origin)/metrics.zoom/step)+1;
     const page=Math.max(starts.at(-1).page,following);
-    if (page>starts.at(-1).page) starts.push({page,layout:sections[index+1].layout});
+    if (page>starts.at(-1).page) starts.push({page,layout:sections[index+1].layout,docSectionIdx:index+1});
+    else starts[starts.length-1]={page,layout:sections[index+1].layout,docSectionIdx:index+1};
   }
   /// 预计算每一页所属分节的逻辑页码（支持 pgNumType 罗马数字、字母与重新起始编号）及节内总页数。
   const pageNumbers = new Array(count + 1);
@@ -265,7 +266,8 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
   const footnoteMap = new Map(notes.filter(n => n.kind === 'footnote').map(n => [n.id, n]));
   const endnoteMap = new Map(notes.filter(n => n.kind === 'endnote').map(n => [n.id, n]));
   const hasNotes = footnoteMap.size > 0 || endnoteMap.size > 0;
-  if (!hasStory && !hasNotes && !sections.some(section=>section.layout.border||section.layout.lineNumbers)) {
+  const hasMultiPageWatermark = count > 1 && sections.some(section => Boolean(section.layout.watermark));
+  if (!hasStory && !hasNotes && !hasMultiPageWatermark && !sections.some(section=>section.layout.border||section.layout.lineNumbers)) {
     overlay?.remove();
     return;
   }
@@ -333,6 +335,11 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
       if (!unchanged && !visible?.text && !visible?.pageNumber) continue;
       const label=owner.createElement('div');
       label.className=`word-native-page-story word-native-${kind} document`;
+      label.dataset.storyKind=kind;
+      label.dataset.storyVariant=variant;
+      label.dataset.storySection=String(section.docSectionIdx??0);
+      label.dataset.storyPage=String(index);
+      label.title=`点击或双击编辑${kind==='header'?'页眉':'页脚'}`;
       const margin=effectiveMargins(section.layout,index);
       label.style.left=`${margin.left}mm`;
       label.style.right=`${margin.right}mm`;
@@ -370,6 +377,13 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
         else if (name==='TITLE' && metrics?.title) token.textContent=String(metrics.title);
       }
       content.append(label);
+    }
+    if (index > 1 && section.layout.watermark) {
+      const wm = owner.createElement('div');
+      wm.className = 'watermark word-page-watermark';
+      wm.style.top = `${(index - 1) * step + metrics.pageHeight * 0.5}px`;
+      wm.textContent = section.layout.watermark;
+      content.append(wm);
     }
     const style=borderForPage(section.layout,index-section.page+1,effectiveMargins(section.layout,index));
     if (!style) continue;
@@ -426,6 +440,8 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
       for (const fn of fnList) {
         const item = owner.createElement('div');
         item.className = 'word-page-note-item';
+        item.dataset.footnote = fn.id;
+        item.title = '点击编辑此脚注';
         const sup = owner.createElement('sup');
         sup.textContent = fn.label || '1';
         item.append(sup, ' ' + (fn.text || ''));
@@ -454,6 +470,8 @@ export function renderPageAppearance(editor, sheet, sections, layout, metrics, c
       for (const en of collectedEndnotes) {
         const item = owner.createElement('div');
         item.className = 'word-page-note-item';
+        item.dataset.footnote = en.id;
+        item.title = '点击编辑此尾注';
         const sup = owner.createElement('sup');
         sup.textContent = en.label || 'i';
         item.append(sup, ' ' + (en.text || ''));

@@ -5,10 +5,16 @@
 .split-bar::after { position: absolute; content: ''; width: 30px; height: 2px; background: #919191; border-radius: 1px; left: calc(50% - 15px); top: 1.5px; }
 .split-bar:hover { background: var(--hover); }
 
-.story-edit { position: absolute; z-index: 4; left: 0; right: 0; padding-inline: var(--margin-left) var(--margin-right); background: var(--page-color, #ffffff); }
-.story-edit[data-kind='header'] { top: var(--header-distance,9mm); min-height: 46px; border-bottom: 1px dashed #959595; padding-bottom: 4px; }
-.story-edit[data-kind='footer'] { bottom: var(--footer-distance,9mm); min-height: 46px; border-top: 1px dashed #959595; padding-top: 4px; }
+.story-edit { position: absolute; z-index: 8; left: 0; right: 0; padding-inline: var(--margin-left) var(--margin-right); background: var(--page-color, #ffffff); box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05); }
+.story-edit[data-kind='header'] { top: var(--story-edit-top, var(--header-distance,9mm)); bottom: auto; min-height: 46px; border-bottom: 1.5px dashed #2b579a; padding-bottom: 5px; }
+.story-edit[data-kind='footer'] { top: var(--story-edit-top, auto); bottom: var(--story-edit-bottom, var(--footer-distance,9mm)); min-height: 46px; border-top: 1.5px dashed #2b579a; padding-top: 5px; }
 .story-edit-body { display: flex; align-items: center; gap: 10px; width: 100%; }
+.story-text-columns { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.story-right-text { flex: 0 1 210px; min-width: 110px; height: 28px; padding: 0 6px; border: 1px dashed #cbd5e1; border-radius: 4px; background: rgba(248, 250, 252, 0.7); color: #334155; font: 9.5pt/1.2 DengXian, 'Microsoft YaHei', sans-serif; text-align: right; outline: none; }
+.story-right-text:focus { border-color: #2b579a; background: #ffffff; }
+.story-footer-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 3px; }
+.story-quick-close { margin-left: auto; height: 21px; padding: 0 8px; border-radius: 3px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font: 11px/19px 'Microsoft YaHei UI', sans-serif; cursor: pointer; }
+.story-quick-close:hover { background: #2b579a; border-color: #2b579a; color: #ffffff; }
 .story-edit-body.is-logo-right { flex-direction: row-reverse; }
 .story-edit-body.is-logo-center { flex-direction: column; align-items: center; gap: 4px; }
 .story-logo-box { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 2px 6px; border: 1px dashed #b5b5b5; border-radius: 4px; background: rgba(248, 250, 252, 0.9); }
@@ -32,6 +38,16 @@
 .document .word-hyphenate-manual { hyphens:manual; }
 .word-even-page { translate:var(--even-margin-offset,0) 0; }
 .word-page-appearance { position:absolute; inset:0; pointer-events:none; }
+.word-native-page-story { pointer-events:auto; cursor:pointer; border-radius:3px; transition:background 0.12s ease, outline-color 0.12s ease; }
+.word-native-page-story:hover { background:rgba(43, 87, 154, 0.045); outline:1px dashed rgba(43, 87, 154, 0.42); outline-offset:3px; }
+.word-native-page-story td:last-child p { white-space:nowrap; }
+.word-native-page-story.is-editing-hidden { visibility:hidden; pointer-events:none; }
+.word-page-note-item[data-footnote] { pointer-events:auto; cursor:pointer; border-radius:2px; transition:background 0.12s ease; }
+.word-page-note-item[data-footnote]:hover { background:rgba(43, 87, 154, 0.07); }
+.watermark { cursor:default; }
+.story-editing .watermark { pointer-events:auto; cursor:pointer; }
+.word-page-watermark { position:absolute; left:50%; transform:translate(-50%, -50%) rotate(-38deg); pointer-events:none; }
+.story-editing .word-page-watermark { pointer-events:auto; cursor:pointer; }
 .word-page-outline { position:absolute; box-sizing:border-box; z-index:2; }
 .word-page-outline[data-z-order=back] { z-index:-1; }
 .word-page-outline.shadow { filter:drop-shadow(2px 2px 1px #0006); }
@@ -42,7 +58,9 @@
 .story-boundary span { padding: 1px 6px; color: #202020; background: #eaeaea; border: 1px solid #aaa; }
 .story-edit textarea { display: block; min-height: 32px; width: 100%; min-width: 0; resize: none; color: #181818; font: 10.5pt/1.15 DengXian, 'Microsoft YaHei', sans-serif; padding: 0; margin: 0; background: transparent; border: 0; outline: none; }
 .story-edit textarea:focus-visible { outline: none; }
-.story-page-number { display: block; text-align: center; font: 9pt DengXian, sans-serif; }
+.story-page-number { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 3px; border: 1px dashed #94a3b8; background: #f8fafc; color: #334155; font: 9pt DengXian, 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.story-page-number:hover { border-color: #2b579a; color: #1e40af; background: #eff6ff; }
+.story-page-number[hidden] { display: none; }
 .story-editing #canvas .document { opacity: .56; }
 .story-editing .ribbon .r-tool.red > .icon:not(.chevron) { color: #b53334; }
 
@@ -110,3 +128,10 @@ body.keytips-file .backstage-nav [data-keytip]::before { left: auto; right: 12px
 .word-document-control[data-control-type="checkbox"] button { min-width:19px; padding:0 2px; }
 .word-control-design .word-document-control::before { content:attr(data-control-name); color:#235d93; font-size:11px;
   background:#e3edf9; border:1px solid #8fa7c1; padding-inline:3px; }
+.word-toc { position: relative; }
+.word-toc-header { position: relative; display: flex; align-items: center; justify-content: center; }
+.word-toc-toolbar { position: absolute; right: 0; top: -2px; display: inline-flex; gap: 4px; opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
+.word-toc:hover .word-toc-toolbar, .word-toc:focus-within .word-toc-toolbar { opacity: 1; pointer-events: auto; }
+.word-toc-toolbar button { height: 22px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff; color: #334155; font: 11px/20px 'Microsoft YaHei UI', sans-serif; cursor: pointer; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06); }
+.word-toc-toolbar button:hover { border-color: #2b579a; color: #1e40af; background: #eff6ff; }
+@media print { .word-toc-toolbar { display: none !important; } }

@@ -4,7 +4,8 @@
 //! 3. `/__ipc/<command>` 全量 73+ 项桌面 RPC 接口（支持 50MB 级二进制 `Uint8Array` 零膨胀直传）。
 
 use crate::ai_gateway::{
-    abort_ai_stream, list_ai_models, save_ai_config, start_ai_stream, test_ai_connection,
+    abort_ai_stream, generate_ai_image, list_ai_models, save_ai_config, start_ai_stream,
+    test_ai_connection,
 };
 use crate::app_state::{
     document_extension, file_key, valid_document_path, valid_filename_stem, AppState,
@@ -1847,6 +1848,12 @@ async fn dispatch_ipc_command(
                 let req_id = args.get("requestId").and_then(Value::as_str).unwrap_or("");
                 let ok = abort_ai_stream(state, req_id);
                 Ok(json_response(StatusCode::OK, &Value::Bool(ok)))
+            }
+
+            "ai:generate-image" => {
+                let payload = args.get("payload").cloned().unwrap_or(Value::Null);
+                let res = generate_ai_image(state, &payload).await?;
+                Ok(json_response(StatusCode::OK, &res))
             }
 
             // ==================== AI Word 模版训练与系统模版库 ====================

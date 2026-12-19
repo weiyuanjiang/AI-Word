@@ -124,16 +124,48 @@ export function selectObjectOnCanvas(app,event) {
     return;
   }
   if (!(event.ctrlKey||event.metaKey||event.shiftKey)) {
-    if (event.detail===2&&id&&event.target.closest('.word-text-box')) {
+    if (event.detail===2&&id) {
       const editor=app.editor;
-      const entry=getObjects(editor).find(item=>item.id===id&&item.node.type.name==='wordGroup');
-      const path=groupMemberPath(event.target,frame);
-      if (entry&&groupMember(entry.node.attrs,path)?.type==='wordTextBox') {
-        event.preventDefault();
-        event.stopPropagation();
-        selectInPane(app,id,false);
-        void editTextBoxContent(app,editor,entry,null,path).catch(app.report);
-        return;
+      const entry=getObjects(editor).find(item=>item.id===id);
+      if (entry) {
+        const nodeType=entry.node.type.name;
+        if (nodeType==='wordTextBox') {
+          if (!['line','straightConnector1','bentConnector3'].includes(entry.node.attrs?.shapeType)) {
+            event.preventDefault();
+            event.stopPropagation();
+            selectInPane(app,id,false);
+            void editTextBoxContent(app,editor,entry,null).catch(app.report);
+            return;
+          }
+        } else if (nodeType==='wordGroup') {
+          const path=groupMemberPath(event.target,frame);
+          const member=path.length?groupMember(entry.node.attrs,path):null;
+          if (member?.type==='wordTextBox'&&!['line','straightConnector1','bentConnector3'].includes(member.attrs?.shapeType)) {
+            event.preventDefault();
+            event.stopPropagation();
+            selectInPane(app,id,false);
+            void editTextBoxContent(app,editor,entry,null,path).catch(app.report);
+            return;
+          }
+        } else if (nodeType==='wordChart') {
+          event.preventDefault();
+          event.stopPropagation();
+          selectInPane(app,id,false);
+          app.selectRibbonTab?.('chartDesign');
+          void app.dispatch?.('selectChartData');
+          return;
+        } else if (nodeType==='wordSmartArt') {
+          event.preventDefault();
+          event.stopPropagation();
+          selectInPane(app,id,false);
+          app.selectRibbonTab?.('smartArtDesign');
+          void app.dispatch?.('smartArtPane');
+          return;
+        } else if (nodeType==='image') {
+          selectInPane(app,id,false);
+          app.selectRibbonTab?.('picture');
+          return;
+        }
       }
     }
     if (app.state.selectedObjectIds?.length>1) {
@@ -511,7 +543,7 @@ async function editTextBoxContent(app,editor,entry,template,path=[]) {
     const text=textEditor.getText({blockSeparator:'\n'});
     const wordContent=textEditor.getJSON().content;
     if (entry) {
-      const changes={text,wordContent,wordBaselineText:text};
+      const changes={text,wordContent,wordBaselineText:text,...(text.trim()?{noTextBox:false}:{})};
       applyChanges(app,editor,[{entry,attrs:path.length?updateGroupMember(entry.node.attrs,path,changes):changes}]);
     }
     else {

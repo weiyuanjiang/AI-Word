@@ -2,6 +2,7 @@
 //! （1:1 替换 `electron/main.cjs` L876–L1430）。
 
 use crate::app_state::AppState;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -190,11 +191,20 @@ pub async fn save_ai_config(state: &AppState, config: &Value) -> Result<Value, S
         .chars()
         .take(4000)
         .collect();
+    let image_model: String = obj
+        .get("imageModel")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(160)
+        .collect();
 
     let saved = json!({
         "version": 2,
         "activeProvider": active_provider,
         "activeModel": active_model,
+        "imageModel": image_model,
         "temperature": temperature,
         "systemPrompt": system_prompt,
         "providers": providers,
@@ -504,6 +514,349 @@ pub async fn test_ai_connection(state: &AppState, config: &Value) -> Result<Valu
     }
 
     Ok(json!({ "ok": true, "model": model }))
+}
+
+/// 从单条消息中提取规范化的 `(mime_type, base64_data)` 多模态图片附件列表。
+fn extract_message_images(msg: &Value) -> Vec<(String, String)> {
+    let Some(arr) = msg.get("images").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(8) {
+        let mut mime = item
+            .get("mimeType")
+            .or_else(|| item.get("mime_type"))
+            .and_then(Value::as_str)
+            .unwrap_or("image/png")
+            .trim()
+            .to_ascii_lowercase();
+        let mut b64 = item
+            .get("dataBase64")
+            .or_else(|| item.get("data_base64"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if b64.is_empty() {
+            if let Some(data_url) = item
+                .get("dataUrl")
+                .or_else(|| item.get("src"))
+                .and_then(Value::as_str)
+            {
+                if let Some((head, payload)) = data_url.trim().split_once(";base64,") {
+                    if let Some(m) = head.strip_prefix("data:") {
+                        if !m.trim().is_empty() {
+                            mime = m.trim().to_ascii_lowercase();
+                        }
+                    }
+                    b64 = payload.trim().to_string();
+                }
+            }
+        }
+        if mime.is_empty() || !mime.starts_with("image/") {
+            mime = "image/png".to_string();
+        }
+        // Anthropic 仅接受 image/jpeg, image/png, image/gif, image/webp
+        if !matches!(
+            mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ) {
+            mime = "image/png".to_string();
+        }
+        if !b64.is_empty() {
+            out.push((mime, b64));
+        }
+    }
+    out
+}
+
+/// 判断上游 HTTP 400/422 是否因纯文本模型不支持多模态 `image_url` / 视觉块导致。
+fn is_vision_unsupported_error(status: u16, err_text: &str) -> bool {
+    if status != 400 && status != 422 {
+        return false;
+    }
+    let lower = err_text.to_ascii_lowercase();
+    (lower.contains("image") || lower.contains("vision") || lower.contains("multimodal"))
+        && (lower.contains("not support")
+            || lower.contains("unsupported")
+            || lower.contains("invalid")
+            || lower.contains("string")
+            || lower.contains("does not support")
+            || lower.contains("unknown variant"))
+}
+
+/// 调用上游图像生成 API（支持 OpenAI `/images/generations` 兼容接口及 Google Gemini Imagen / `generateContent` 图像模态）。
+pub async fn generate_ai_image(state: &AppState, payload: &Value) -> Result<Value, String> {
+    let raw_url = payload
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/');
+    let api_key = payload
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let proto = resolve_ai_protocol(payload);
+    let prompt = payload
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let size = payload
+        .get("size")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1024x1024");
+    let explicit_model = payload
+        .get("imageModel")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+
+    if api_key.is_empty() || raw_url.is_empty() {
+        return Err("未配置有效的 API Key 或 Base URL".to_string());
+    }
+    if prompt.is_empty() {
+        return Err("生图描述词不能为空".to_string());
+    }
+
+    if proto == "gemini" {
+        let root = strip_gemini_models_tail(raw_url);
+        let img_model = if !explicit_model.is_empty() {
+            explicit_model
+        } else {
+            "gemini-2.0-flash-preview-image-generation"
+        };
+        if img_model.to_ascii_lowercase().starts_with("imagen") {
+            let url = format!(
+                "{root}/models/{}:predict?key={}",
+                url_encode_component(img_model),
+                url_encode_component(api_key)
+            );
+            let res = state
+                .http_client
+                .post(url)
+                .timeout(Duration::from_secs(60))
+                .json(&json!({
+                    "instances": [{ "prompt": prompt }],
+                    "parameters": { "sampleCount": 1 }
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Gemini Imagen 请求失败: {e}"))?;
+            if !res.status().is_success() {
+                let st = res.status().as_u16();
+                let txt = res.text().await.unwrap_or_default();
+                return Err(format!("Imagen HTTP {st}: {}", txt.chars().take(180).collect::<String>()));
+            }
+            let body: Value = res.json().await.map_err(|e| e.to_string())?;
+            if let Some(pred) = body
+                .get("predictions")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+            {
+                let b64 = pred
+                    .get("bytesBase64Encoded")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let mime = pred
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("image/png");
+                if !b64.is_empty() {
+                    return Ok(json!({
+                        "ok": true,
+                        "mimeType": mime,
+                        "dataBase64": b64,
+                        "model": img_model,
+                    }));
+                }
+            }
+            return Err("Imagen 未返回有效图像数据".to_string());
+        }
+
+        let url = format!(
+            "{root}/models/{}:generateContent?key={}",
+            url_encode_component(img_model),
+            url_encode_component(api_key)
+        );
+        let res = state
+            .http_client
+            .post(url)
+            .timeout(Duration::from_secs(60))
+            .json(&json!({
+                "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+                "generationConfig": { "responseModalities": ["TEXT", "IMAGE"] }
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Gemini 图像生成失败: {e}"))?;
+        if !res.status().is_success() {
+            let st = res.status().as_u16();
+            let txt = res.text().await.unwrap_or_default();
+            return Err(format!("Gemini 生图 HTTP {st}: {}", txt.chars().take(180).collect::<String>()));
+        }
+        let body: Value = res.json().await.map_err(|e| e.to_string())?;
+        if let Some(parts) = body
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+            .and_then(|c| c.get("content"))
+            .and_then(|c| c.get("parts"))
+            .and_then(Value::as_array)
+        {
+            for p in parts {
+                if let Some(inline) = p.get("inlineData").or_else(|| p.get("inline_data")) {
+                    let b64 = inline.get("data").and_then(Value::as_str).unwrap_or("");
+                    let mime = inline
+                        .get("mimeType")
+                        .or_else(|| inline.get("mime_type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("image/png");
+                    if !b64.is_empty() {
+                        return Ok(json!({
+                            "ok": true,
+                            "mimeType": mime,
+                            "dataBase64": b64,
+                            "model": img_model,
+                        }));
+                    }
+                }
+            }
+        }
+        return Err("Gemini 未返回 inlineData 图像".to_string());
+    }
+
+    if proto == "anthropic" && explicit_model.is_empty() {
+        return Err("Anthropic 协议无原生点阵生图端点，自动切换高清矢量插图引擎".to_string());
+    }
+
+    let root = trim_suffix_ci(
+        trim_suffix_ci(raw_url, "/chat/completions"),
+        "/images/generations",
+    );
+    let endpoint = format!("{root}/images/generations");
+    let img_model = if !explicit_model.is_empty() {
+        explicit_model
+    } else if root.to_ascii_lowercase().contains("siliconflow") {
+        "Kwai-Kolors/Kolors"
+    } else if root.to_ascii_lowercase().contains("bigmodel.cn") {
+        "cogview-3-flash"
+    } else {
+        "dall-e-3"
+    };
+
+    let mut req_body = json!({
+        "model": img_model,
+        "prompt": prompt,
+        "n": 1,
+        "size": size,
+        "response_format": "b64_json"
+    });
+    let mut res = state
+        .http_client
+        .post(&endpoint)
+        .timeout(Duration::from_secs(60))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(&req_body)
+        .send()
+        .await
+        .map_err(|e| format!("生图接口请求失败: {e}"))?;
+
+    if res.status().as_u16() == 400 || res.status().as_u16() == 422 {
+        // 部分生图网关不支持 response_format 字段，回退为默认 URL 模式重试
+        if let Some(obj) = req_body.as_object_mut() {
+            obj.remove("response_format");
+        }
+        res = state
+            .http_client
+            .post(&endpoint)
+            .timeout(Duration::from_secs(60))
+            .header("Authorization", format!("Bearer {api_key}"))
+            .json(&req_body)
+            .send()
+            .await
+            .map_err(|e| format!("生图接口重试失败: {e}"))?;
+    }
+
+    if !res.status().is_success() {
+        let st = res.status().as_u16();
+        let txt = res.text().await.unwrap_or_default();
+        return Err(format!(
+            "生图接口 HTTP {st}: {}",
+            txt.chars().take(180).collect::<String>()
+        ));
+    }
+
+    let body: Value = res
+        .json()
+        .await
+        .map_err(|e| format!("解析生图响应失败: {e}"))?;
+    let first = body
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .or_else(|| {
+            body.get("images")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+        })
+        .ok_or_else(|| "生图接口未返回图像数组".to_string())?;
+
+    if let Some(b64) = first
+        .get("b64_json")
+        .or_else(|| first.get("base64"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(json!({
+            "ok": true,
+            "mimeType": "image/png",
+            "dataBase64": b64,
+            "model": img_model,
+        }));
+    }
+
+    if let Some(img_url) = first.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some((head, payload_b64)) = img_url.split_once(";base64,") {
+            let mime = head.strip_prefix("data:").unwrap_or("image/png");
+            return Ok(json!({
+                "ok": true,
+                "mimeType": mime,
+                "dataBase64": payload_b64,
+                "model": img_model,
+            }));
+        }
+        let dl = state
+            .http_client
+            .get(img_url)
+            .timeout(Duration::from_secs(45))
+            .send()
+            .await
+            .map_err(|e| format!("下载生成图片失败: {e}"))?;
+        if !dl.status().is_success() {
+            return Err(format!("下载生成图片 HTTP {}", dl.status().as_u16()));
+        }
+        let mime = dl
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .filter(|s| s.starts_with("image/"))
+            .unwrap_or("image/png")
+            .to_string();
+        let bytes = dl.bytes().await.map_err(|e| e.to_string())?;
+        return Ok(json!({
+            "ok": true,
+            "mimeType": mime,
+            "dataBase64": BASE64.encode(&bytes),
+            "model": img_model,
+        }));
+    }
+
+    Err("生图接口响应缺少 b64_json 或 url".to_string())
 }
 
 fn sanitize_gemini_schema(schema: &Value) -> Value {
@@ -1115,33 +1468,92 @@ async fn send_ai_protocol_request(
                 convo.push(json!({ "role": "assistant", "content": parts }));
             } else {
                 let text = m.get("content").and_then(Value::as_str).unwrap_or("");
-                if text.trim().is_empty() {
+                let imgs = extract_message_images(m);
+                if text.trim().is_empty() && imgs.is_empty() {
                     continue;
                 }
                 let norm_role = if role == "assistant" { "assistant" } else { "user" };
-                // 若相邻两条同为纯文本同角色消息（例如上一轮因报错未产出回复），自动合并避免 Anthropic 报连续相同角色 400 错误。
-                let merged = if let Some(last) = convo.last_mut() {
-                    if last.get("role").and_then(Value::as_str) == Some(norm_role)
-                        && last.get("content").and_then(Value::as_str).is_some()
-                    {
-                        let prev = last
-                            .get("content")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        last["content"] = Value::String(format!("{prev}\n\n{text}"));
-                        true
+                if !imgs.is_empty() {
+                    let mut parts: Vec<Value> = imgs
+                        .into_iter()
+                        .map(|(mime, b64)| {
+                            json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": mime,
+                                    "data": b64,
+                                }
+                            })
+                        })
+                        .collect();
+                    let effective_text = if text.trim().is_empty() {
+                        "请查看附图。"
+                    } else {
+                        text
+                    };
+                    parts.push(json!({ "type": "text", "text": effective_text }));
+
+                    let merged_into_prev = if let Some(last) = convo.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some(norm_role) {
+                            if let Some(prev_str) =
+                                last.get("content").and_then(Value::as_str).map(String::from)
+                            {
+                                let mut combined = vec![json!({ "type": "text", "text": prev_str })];
+                                combined.extend(parts.clone());
+                                last["content"] = Value::Array(combined);
+                                true
+                            } else if let Some(arr) =
+                                last.get_mut("content").and_then(Value::as_array_mut)
+                            {
+                                if arr.first().and_then(|b| b.get("type")).and_then(Value::as_str)
+                                    != Some("tool_result")
+                                {
+                                    arr.extend(parts.clone());
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
                     } else {
                         false
+                    };
+                    if !merged_into_prev {
+                        convo.push(json!({
+                            "role": norm_role,
+                            "content": parts,
+                        }));
                     }
                 } else {
-                    false
-                };
-                if !merged {
-                    convo.push(json!({
-                        "role": norm_role,
-                        "content": text,
-                    }));
+                    // 若相邻两条同为纯文本同角色消息（例如上一轮因报错未产出回复），自动合并避免 Anthropic 报连续相同角色 400 错误。
+                    let merged = if let Some(last) = convo.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some(norm_role)
+                            && last.get("content").and_then(Value::as_str).is_some()
+                        {
+                            let prev = last
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            last["content"] = Value::String(format!("{prev}\n\n{text}"));
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !merged {
+                        convo.push(json!({
+                            "role": norm_role,
+                            "content": text,
+                        }));
+                    }
                 }
             }
         }
@@ -1271,12 +1683,30 @@ async fn send_ai_protocol_request(
                 contents.push(json!({ "role": "model", "parts": parts }));
             } else {
                 let text = m.get("content").and_then(Value::as_str).unwrap_or("");
-                if text.trim().is_empty() {
+                let imgs = extract_message_images(m);
+                if text.trim().is_empty() && imgs.is_empty() {
                     continue;
                 }
+                let mut parts: Vec<Value> = imgs
+                    .into_iter()
+                    .map(|(mime, b64)| {
+                        json!({
+                            "inlineData": {
+                                "mimeType": mime,
+                                "data": b64,
+                            }
+                        })
+                    })
+                    .collect();
+                let effective_text = if text.trim().is_empty() {
+                    "请查看附图。"
+                } else {
+                    text
+                };
+                parts.push(json!({ "text": effective_text }));
                 contents.push(json!({
                     "role": if role == "assistant" { "model" } else { "user" },
-                    "parts": [{ "text": text }],
+                    "parts": parts,
                 }));
             }
         }
@@ -1419,8 +1849,33 @@ async fn send_ai_protocol_request(
                     return Some(out);
                 }
                 let text = m.get("content").and_then(Value::as_str).unwrap_or("");
-                if role != "system" && text.trim().is_empty() {
+                let imgs = if role == "user" {
+                    extract_message_images(m)
+                } else {
+                    Vec::new()
+                };
+                if role != "system" && text.trim().is_empty() && imgs.is_empty() {
                     return None;
+                }
+                if !imgs.is_empty() {
+                    let effective_text = if text.trim().is_empty() {
+                        "请查看附图。"
+                    } else {
+                        text
+                    };
+                    let mut parts = vec![json!({ "type": "text", "text": effective_text })];
+                    for (mime, b64) in imgs {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{mime};base64,{b64}")
+                            }
+                        }));
+                    }
+                    return Some(json!({
+                        "role": role,
+                        "content": parts,
+                    }));
                 }
                 Some(json!({
                     "role": role,
@@ -1524,15 +1979,34 @@ async fn run_ai_stream_task(
         let thinking_cfg_rejected = fast_mode
             && (status == 400 || status == 422)
             && err_text.to_ascii_lowercase().contains("thinking");
+        let has_images = messages.iter().any(|m| !extract_message_images(m).is_empty());
+        let vision_rejected = has_images && is_vision_unsupported_error(status, &err_text);
 
-        // 若中转站或新模型因不支持/已弃用 `temperature` 或 `thinkingConfig` 返回 400/422，自动剔除可选配置透明重试一次！
+        // 若中转站或新模型因不支持/已弃用 `temperature`、`thinkingConfig` 或纯文本模型不支持视觉块返回 400/422，自动剔除可选字段透明重试一次！
         if (initial_temp.is_some() && is_temperature_rejected_error(status, &err_text))
             || thinking_cfg_rejected
+            || vision_rejected
         {
             let retry_temp = if is_temperature_rejected_error(status, &err_text) {
                 None
             } else {
                 initial_temp
+            };
+            let stripped_msgs: Vec<Value>;
+            let retry_msgs: &[Value] = if vision_rejected {
+                stripped_msgs = messages
+                    .iter()
+                    .map(|m| {
+                        let mut cloned = m.clone();
+                        if let Some(obj) = cloned.as_object_mut() {
+                            obj.remove("images");
+                        }
+                        cloned
+                    })
+                    .collect();
+                &stripped_msgs
+            } else {
+                messages
             };
             let retry_res = send_ai_protocol_request(
                 state,
@@ -1542,7 +2016,7 @@ async fn run_ai_stream_task(
                 model,
                 retry_temp,
                 false,
-                messages,
+                retry_msgs,
                 tools,
                 tool_choice,
             )
@@ -2243,5 +2717,29 @@ mod tests {
         assert_eq!(clean["properties"]["itemEntry"]["type"], "object");
         assert!(clean["properties"]["itemEntry"]["properties"]["text"].is_object());
         assert!(clean["properties"]["bareObj"]["properties"].is_object());
+    }
+
+    #[test]
+    fn test_extract_message_images_and_vision_error_detection() {
+        let msg = json!({
+            "role": "user",
+            "content": "把这张图插进文档",
+            "images": [
+                { "mimeType": "image/png", "dataBase64": "iVBORw0KGgo=" },
+                { "dataUrl": "data:image/jpeg;base64,/9j/4AAQSkZJRg==" }
+            ]
+        });
+        let imgs = extract_message_images(&msg);
+        assert_eq!(imgs.len(), 2);
+        assert_eq!(imgs[0].0, "image/png");
+        assert_eq!(imgs[0].1, "iVBORw0KGgo=");
+        assert_eq!(imgs[1].0, "image/jpeg");
+        assert_eq!(imgs[1].1, "/9j/4AAQSkZJRg==");
+
+        assert!(is_vision_unsupported_error(
+            400,
+            r#"{"error":"unknown variant `image_url`, expected a string"}"#
+        ));
+        assert!(!is_vision_unsupported_error(400, "invalid api key"));
     }
 }

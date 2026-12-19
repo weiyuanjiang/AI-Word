@@ -79,6 +79,7 @@ export function createDefaultAiConfig() {
     version: 2,
     activeProvider: '',
     activeModel: '',
+    imageModel: '',
     temperature: 0.4,
     systemPrompt: '',
     providers,
@@ -111,6 +112,7 @@ export function normalizeAiConfig(saved) {
     base.systemPrompt = String(saved.systemPrompt || '');
     base.activeProvider = String(saved.activeProvider || '');
     base.activeModel = String(saved.activeModel || '');
+    base.imageModel = String(saved.imageModel || '').trim();
   }
 
   /// 校验当前选中的 provider + model 是否仍有效（必须有 SK 且属于该服务商）
@@ -164,6 +166,7 @@ export function getActiveEndpoint(config) {
     baseUrl: entry.baseUrl,
     apiKey: entry.apiKey,
     model: config.activeModel,
+    imageModel: config.imageModel || '',
     temperature: config.temperature ?? 0.4,
     systemPrompt: config.systemPrompt || '',
   };
@@ -363,9 +366,9 @@ export function buildFastInlineRewriteMessages({ prompt, selectedText, surroundi
 /**
  * @brief 构造「问答模式」提示词。
  */
-export function buildAskMessages({ prompt, fullText, selection, customSystemPrompt, history = [] }) {
+export function buildAskMessages({ prompt, fullText, selection, customSystemPrompt, history = [], images = [] }) {
   const system = [
-    '你是 AI-Word 文档助手，当前为只读问答模式，请用简洁清晰、条理分明的中文作答（支持基础 Markdown）。',
+    '你是 AI-Word 文档助手，当前为只读问答模式，请用简洁清晰、条理分明的中文作答（支持基础 Markdown；若用户附带了图片，请结合图片视觉内容准确回答）。',
     customSystemPrompt ? `用户写作偏好：${customSystemPrompt}` : '',
   ].filter(Boolean).join('\n');
 
@@ -376,10 +379,21 @@ export function buildAskMessages({ prompt, fullText, selection, customSystemProm
       : '【当前为空白文档】';
 
   const recent = history.slice(-6).map(m => ({ role: m.role, content: m.text }));
+  const userMsg = {
+    role: 'user',
+    content: `${contextBlock}\n\n【问题】\n${prompt || (images.length ? '请解析并说明这张图片的内容。' : '')}`,
+  };
+  if (Array.isArray(images) && images.length) {
+    userMsg.images = images.map(img => ({
+      mimeType: img.mimeType || 'image/png',
+      dataBase64: img.dataBase64 || '',
+      dataUrl: img.dataUrl || '',
+    }));
+  }
   return [
     { role: 'system', content: system },
     ...recent,
-    { role: 'user', content: `${contextBlock}\n\n【问题】\n${prompt}` },
+    userMsg,
   ];
 }
 

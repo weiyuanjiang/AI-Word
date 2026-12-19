@@ -56,7 +56,7 @@ export function wordContentControlMenu(key) {
  */
 export function wordContentControlActions(app) {
   /** @brief 以文档位置定位目标控件，兼顾点击正文与功能区选区。 */
-  function selected(id) {
+  function selected(id, triggerEl = null) {
     const editor=app.editor;
     if(!editor||!app.isEditable()) return null;
     const start=editor.state.selection;
@@ -64,8 +64,18 @@ export function wordContentControlActions(app) {
     let target=null;
     if(id) editor.state.doc.descendants((node,pos)=>{
       /// 控件具有稳定的标识，公式和其他对象不参与定位。
-      if(node.type.name==='wordContentControl'&&node.attrs.control.id===id) target={editor,node,position:pos};
+      if(node.type.name==='wordContentControl'&&node.attrs.control?.id===id) target={editor,node,position:pos};
     });
+    if(!target&&triggerEl&&editor.view) {
+      try {
+        const wrapper=triggerEl.closest('.word-document-control')||triggerEl;
+        const domPos=editor.view.posAtDOM(wrapper,0);
+        for (const candidate of [domPos, domPos - 1]) {
+          const n=candidate>=0?editor.state.doc.nodeAt(candidate):null;
+          if(n?.type.name==='wordContentControl') { target={editor,node:n,position:candidate}; break; }
+        }
+      } catch { /* ignore */ }
+    }
     return target;
   }
 
@@ -113,15 +123,15 @@ export function wordContentControlActions(app) {
       editor.view.focus();
     },
     /** @brief 直接根据正文按钮填写控件，复选框立即切换。 */
-    async fillWordControl(id) {
-      const target=selected(id);
+    async fillWordControl(id, triggerEl) {
+      const target=selected(id, triggerEl);
       if(!target) return;
       if(app.state.contentDesignMode) return editControl(target);
-      const control=target.node.attrs.control;
-      if(control.locked) return;
+      const control=normalizeContentControl(target.node.attrs.control);
+      if(!control||control.locked) return;
       if(control.kind==='checkbox') { apply(target,{...control,checked:!control.checked}); return; }
       /// 下拉选择项及日期使用对应的本地字段类型。
-      const config=control.kind==='date'?{type:'date'}:control.kind==='dropDownList'?{
+      const config=control.kind==='date'?{type:'date'}:['dropDownList','comboBox'].includes(control.kind)&&control.items.length?{
         options:control.items.map(item=>[item.label,item.label]),
       }:{};
       const result=await dialog(control.name||contentControlLabels[control.kind],field('内容','value',control.text,config));

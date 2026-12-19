@@ -7,6 +7,51 @@
 const NIL_BORDER = { style: 'nil', size: 0, space: 0, color: 'auto' };
 const RULE_BORDER = { style: 'single', size: 6, space: 2, color: 'cbd5e1' };
 
+/**
+ * @brief 识别并剥离 AI 或用户输入中误写的文本域占位符（如 "第 {PAGE} 页 共 {NUMPAGES} 页"、"{{PAGE}}"、"{STYLEREF}"），
+ *        自动映射为真实动态 Word 域开关，彻底杜绝字面量 "{PAGE}" 与动态页码重复拼接。
+ */
+function sanitizeStoryFieldTokens(rawStr) {
+  let s = String(rawStr ?? '');
+  let hasPage = false;
+  let hasNumPages = false;
+  let hasStyleRef = false;
+
+  const fullXofY = /第\s*(?:\{+\s*PAGE\s*\}+|\[\s*PAGE\s*\])\s*页\s*(?:[/／·|\s]|共)*\s*(?:\{+\s*(?:NUMPAGES|SECTIONPAGES)\s*\}+|\[\s*(?:NUMPAGES|SECTIONPAGES)\s*\])\s*页?/gi;
+  if (fullXofY.test(s)) {
+    hasPage = true;
+    hasNumPages = true;
+    s = s.replace(fullXofY, '');
+  }
+  const enXofY = /\bPage\s*(?:\{+\s*PAGE\s*\}+|\[\s*PAGE\s*\])\s*of\s*(?:\{+\s*(?:NUMPAGES|SECTIONPAGES)\s*\}+|\[\s*(?:NUMPAGES|SECTIONPAGES)\s*\])/gi;
+  if (enXofY.test(s)) {
+    hasPage = true;
+    hasNumPages = true;
+    s = s.replace(enXofY, '');
+  }
+  const singlePageZh = /第\s*(?:\{+\s*PAGE\s*\}+|\[\s*PAGE\s*\])\s*页/gi;
+  if (singlePageZh.test(s)) {
+    hasPage = true;
+    s = s.replace(singlePageZh, '');
+  }
+  if (/\{+\s*(?:NUMPAGES|SECTIONPAGES)\s*\}+|\[\s*(?:NUMPAGES|SECTIONPAGES)\s*\]/i.test(s)) {
+    hasNumPages = true;
+    hasPage = true;
+    s = s.replace(/(?:共\s*)?(?:\{+\s*(?:NUMPAGES|SECTIONPAGES)\s*\}+|\[\s*(?:NUMPAGES|SECTIONPAGES)\s*\])(?:\s*页)?/gi, '');
+  }
+  if (/\{+\s*PAGE\s*\}+|\[\s*PAGE\s*\]/i.test(s)) {
+    hasPage = true;
+    s = s.replace(/\{+\s*PAGE\s*\}+|\[\s*PAGE\s*\]/gi, '');
+  }
+  if (/\{+\s*STYLEREF[^}]*\}+|\[\s*STYLEREF[^\]]*\]/i.test(s)) {
+    hasStyleRef = true;
+    s = s.replace(/\{+\s*STYLEREF[^}]*\}+|\[\s*STYLEREF[^\]]*\]/gi, '');
+  }
+
+  s = s.replace(/^[\s·|—\-/／]+|[\s·|—\-/／]+$/g, '').trim();
+  return { text: s, hasPage, hasNumPages, hasStyleRef };
+}
+
 function makeStoryTextNodes(str, { fontSize = '9.5pt', color = '#475569', bold = false } = {}) {
   const clean = String(str || '').trim();
   if (!clean) return [];
@@ -20,7 +65,7 @@ function makePageFieldNodes({ prefix = '', style = 'plain', fontSize = '9.5pt', 
   const out = [];
   if (prefix) out.push({ type: 'text', text: prefix, marks });
   if (style === 'page_x' || style === 'page_x_of_y') {
-    out.push({ type: 'text', text: '第 ', marks });
+    out.push({ type: 'text', text: '第\u00A0', marks });
   }
   out.push({
     type: 'wordField',
@@ -28,15 +73,15 @@ function makePageFieldNodes({ prefix = '', style = 'plain', fontSize = '9.5pt', 
     marks,
   });
   if (style === 'page_x') {
-    out.push({ type: 'text', text: ' 页', marks });
+    out.push({ type: 'text', text: '\u00A0页', marks });
   } else if (style === 'page_x_of_y') {
-    out.push({ type: 'text', text: ' 页 共 ', marks });
+    out.push({ type: 'text', text: '\u00A0页\u00A0共\u00A0', marks });
     out.push({
       type: 'wordField',
       attrs: { instruction: ' NUMPAGES ', value: '1' },
       marks,
     });
-    out.push({ type: 'text', text: ' 页', marks });
+    out.push({ type: 'text', text: '\u00A0页', marks });
   }
   return out;
 }
@@ -165,12 +210,20 @@ export function buildRichHeaderFooterPatch(layout = {}, {
 
   const effLogoSrc = clearLogo ? '' : (logoSrc !== undefined ? String(logoSrc || '') : prev.logoSrc);
   const effLogoPos = ['left', 'center', 'right'].includes(logoPosition) ? logoPosition : (prev.logoPosition || 'left');
-  const effText = text !== undefined ? String(text ?? '') : prev.text;
-  const effRightText = rightText !== undefined ? String(rightText ?? '') : prev.rightText;
+  const parsedLeft = sanitizeStoryFieldTokens(text !== undefined ? String(text ?? '') : prev.text);
+  const parsedRight = sanitizeStoryFieldTokens(rightText !== undefined ? String(rightText ?? '') : prev.rightText);
+  const effText = parsedLeft.text;
+  const effRightText = parsedRight.text;
+  const tokenWantsNumPages = parsedLeft.hasNumPages || parsedRight.hasNumPages;
+  const tokenWantsPage = parsedLeft.hasPage || parsedRight.hasPage || tokenWantsNumPages;
+  const tokenWantsChapter = parsedLeft.hasStyleRef || parsedRight.hasStyleRef;
   const effDivider = divider !== undefined ? Boolean(divider) : (effLogoSrc ? (prev.hasRichStory ? prev.divider : kind === 'header') : prev.divider);
-  const effPageNum = pageNumber !== undefined ? Boolean(pageNumber) : (pageNumberStyle ? true : prev.pageNumber);
-  const effPageStyle = ['plain', 'page_x', 'page_x_of_y'].includes(pageNumberStyle) ? pageNumberStyle : (prev.pageNumberStyle || 'plain');
-  const effChapter = includeChapter !== undefined ? Boolean(includeChapter) : prev.includeChapter;
+  const effPageNum = pageNumber !== undefined ? Boolean(pageNumber) : (tokenWantsPage || pageNumberStyle ? true : prev.pageNumber);
+  const inferredTokenStyle = tokenWantsNumPages ? 'page_x_of_y' : (tokenWantsPage ? 'page_x' : null);
+  const effPageStyle = ['plain', 'page_x', 'page_x_of_y'].includes(pageNumberStyle)
+    ? pageNumberStyle
+    : (inferredTokenStyle || prev.pageNumberStyle || 'plain');
+  const effChapter = includeChapter !== undefined ? Boolean(includeChapter) : (tokenWantsChapter || prev.includeChapter);
 
   let effH = Number(logoHeight) > 0 ? Math.min(72, Math.max(12, Math.round(Number(logoHeight)))) : (prev.logoHeight || 24);
   let effW = Number(logoWidth) > 0 ? Math.round(Number(logoWidth)) : prev.logoWidth;
@@ -309,7 +362,7 @@ export function buildRichHeaderFooterPatch(layout = {}, {
             attrs: {
               colspan: 1,
               rowspan: 1,
-              colwidth: [275],
+              colwidth: [335],
               verticalAlign: 'center',
               wordBorders: { top: NIL_BORDER, bottom: NIL_BORDER, left: NIL_BORDER, right: NIL_BORDER },
             },
@@ -324,7 +377,7 @@ export function buildRichHeaderFooterPatch(layout = {}, {
             attrs: {
               colspan: 1,
               rowspan: 1,
-              colwidth: [275],
+              colwidth: [215],
               verticalAlign: 'center',
               wordBorders: { top: NIL_BORDER, bottom: NIL_BORDER, left: NIL_BORDER, right: NIL_BORDER },
             },

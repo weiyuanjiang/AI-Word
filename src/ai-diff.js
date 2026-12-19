@@ -1963,7 +1963,7 @@ export function buildWordBlockNode(schema, block, insertMark) {
   }
 
   if (block.type === 'equation' && schema.nodes.wordEquation) {
-    const expr = String(block.expression || block.equation || block.text || '').trim();
+    const expr = String(block.expression || block.equation || block.latex || block.formula || block.text || '').trim();
     if (!expr) return null;
     const inlineRuns = [{ equation: expr, display: block.display !== false }];
     if (block.number) {

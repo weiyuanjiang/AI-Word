@@ -224,6 +224,7 @@ const ATOMIC_SINGLE_TURN_TOOLS = new Set([
   'word_edit_table',
   'word_resize_diagram',
   'word_insert_textbox_or_image',
+  'word_generate_and_insert_image',
   'word_set_page_layout',
   'word_add_comment',
 ]);
@@ -233,12 +234,16 @@ const ATOMIC_SINGLE_TURN_TOOLS = new Set([
  *  - 局部选区润色/改格式、单句局部替换/排版/删块/缩放等简单任务自动启用轻量工具集与单轮直达，省去重型工具 Schema 预填充与第 2 轮冗余 API 往返；
  *  - 起草文档、多章节生成、绘制流程图/图表或复合需求自动挂载全量 20 项 Word 工具与多轮自由编排。
  */
-function resolveAutomaticTaskProfile({ host, prompt, selection, skillId, readOnlyMode }) {
+function resolveAutomaticTaskProfile({ host, prompt, selection, skillId, readOnlyMode, images = [] }) {
   const editor = host.getEditor();
   const blocks = listTopLevelBlocks(editor);
   const fullText = editor.state.doc.textContent || '';
   const isEmpty = !fullText.trim() && blocks.length <= 1;
   const text = String(prompt || '').trim();
+
+  if (Array.isArray(images) && images.length > 0) {
+    return { autoFast: false, isSimpleAtomic: false, leanToolNames: null };
+  }
 
   if (readOnlyMode) {
     const isShortDirectAsk = blocks.length <= 35 && fullText.length <= 6000 && text.length <= 120;
@@ -295,7 +300,7 @@ function resolveAutomaticTaskProfile({ host, prompt, selection, skillId, readOnl
 /**
  * @brief 构建精准、无歧义的当前 Word 文档状态与区块索引快照，使模型无需多余读取即可一步执行到位。
  */
-function buildInitialContextBrief(host, selection, { readOnlyMode = false, autoFast = false } = {}) {
+function buildInitialContextBrief(host, selection, { readOnlyMode = false, autoFast = false, images = [] } = {}) {
   const editor = host.getEditor();
   const docMeta = host.getDocument?.() || {};
   const blocks = listTopLevelBlocks(editor, { pageAt: host.getPageAtPos });
@@ -320,6 +325,15 @@ function buildInitialContextBrief(host, selection, { readOnlyMode = false, autoF
   const lines = [
     `【当前 Word 文档状态】标题：${docMeta.title || '文档1'} | 纸张：${layout.size || 'A4'} ${layout.orientation === 'landscape' ? '横向' : '纵向'}（边距 ${marginBrief}） | ${storyBrief} | 总页数：${pageCount} 页 | 区块总数：${blocks.length} | 字数：${fullText.trim().length}`,
   ];
+
+  if (Array.isArray(images) && images.length > 0) {
+    const imgDescs = images.map((img, i) => `  - uploadedImageIndex=${i}：${img.name || `附图${i + 1}`}（${img.width || '?'}×${img.height || '?'}px, ${img.mimeType || 'image/png'}）`).join('\n');
+    lines.push(
+      readOnlyMode
+        ? `【用户在本次对话中附带了 ${images.length} 张图片（已同步提供多模态视觉画面）】\n${imgDescs}`
+        : `【用户在本次对话中发送/粘贴了 ${images.length} 张图片（已同步提供多模态视觉画面，且可直接无损插入 Word）】\n${imgDescs}\n  * 操作提示：若用户希望将附图插入正文或四周环绕混排，请调用 word_insert_textbox_or_image({ objectKind: "image", uploadedImageIndex: 0, ... })；若希望将附图设为页眉/页脚 Logo，请调用 word_set_page_layout({ headerLogoUploadedIndex: 0, ... })；若希望识别图中文字/表格/版式并还原为可编辑 Word 内容，请直接观察图片内容并用 word_insert_section / word_insert_table 原生还原！`,
+    );
+  }
 
   const editorSel = editor.state.selection;
   const selectedObjectBlock = (!selection?.text && editorSel)
@@ -475,6 +489,7 @@ export async function runWordAgentTask({
   host,
   stage,
   prompt,
+  images = [],
   skillId = 'word-pro',
   selection = null,
   history = [],
@@ -487,6 +502,10 @@ export async function runWordAgentTask({
   onToolStep,
   onSync,
 }) {
+  const normalizedImages = Array.isArray(images) ? images.filter(img => img && (img.dataBase64 || img.dataUrl)) : [];
+  const effectivePrompt = String(prompt || '').trim() || (normalizedImages.length
+    ? (readOnlyMode ? '请识别并详细说明这张图片的内容。' : '请结合当前文档上下文，将这张图片合理排版插入到文档中（或根据图片内容处理）。')
+    : '');
   const systemTemplates = host.getSystemTemplates?.() || [];
   const docMetaForSkill = host.getDocument?.() || {};
   const effectiveSkillId = (skillId === 'word-pro' && docMetaForSkill.systemTemplateId)
@@ -495,10 +514,11 @@ export async function runWordAgentTask({
 
   const { autoFast, isSimpleAtomic, leanToolNames } = resolveAutomaticTaskProfile({
     host,
-    prompt,
+    prompt: effectivePrompt,
     selection,
     skillId: effectiveSkillId,
     readOnlyMode,
+    images: normalizedImages,
   });
 
   const baseSkill = getSkillById('word-pro', systemTemplates);
@@ -525,7 +545,7 @@ export async function runWordAgentTask({
     systemParts.push('', `【用户全局写作偏好】\n${endpoint.systemPrompt.trim()}`);
   }
 
-  const contextBrief = buildInitialContextBrief(host, selection, { readOnlyMode, autoFast });
+  const contextBrief = buildInitialContextBrief(host, selection, { readOnlyMode, autoFast, images: normalizedImages });
   /// 仅保留已完成问答闭环（user -> assistant 均有非空正文）的最近历史对，剔除曾因网络/参数报错留下的孤立 user 消息，防止连续 user 角色触发 Anthropic/Reasoner 400。
   const pairedHistory = [];
   for (let i = 0; i < history.length; i++) {
@@ -544,10 +564,22 @@ export async function runWordAgentTask({
   }
   const recent = pairedHistory.slice(autoFast ? -4 : -12);
 
+  const userTurnMsg = {
+    role: 'user',
+    content: `${contextBrief}\n\n【用户指令】\n${effectivePrompt}`,
+  };
+  if (normalizedImages.length) {
+    userTurnMsg.images = normalizedImages.map(img => ({
+      mimeType: img.mimeType || 'image/png',
+      dataBase64: img.dataBase64 || '',
+      dataUrl: img.dataUrl || '',
+    }));
+  }
+
   const messages = [
     { role: 'system', content: systemParts.join('\n') },
     ...recent,
-    { role: 'user', content: `${contextBrief}\n\n【用户指令】\n${prompt}` },
+    userTurnMsg,
   ];
 
   const toolSchemas = getWordToolSchemas(extraTools, {
@@ -636,11 +668,12 @@ export async function runWordAgentTask({
       if (isToolUnsupported) {
         if (readOnlyMode) {
           const askMsgs = buildAskMessages({
-            prompt,
+            prompt: effectivePrompt,
             fullText: host.getEditor()?.state?.doc?.textContent || '',
             selection,
             customSystemPrompt: endpoint.systemPrompt,
             history,
+            images: normalizedImages,
           });
           const raw = await runApiStream(desktop, endpoint, askMsgs, {
             signal,
@@ -828,9 +861,12 @@ export async function runWordAgentTask({
             toolOutput = await tool.execute(tc.arguments || {}, {
               host,
               stage,
+              desktop,
+              endpoint,
+              uploadedImages: normalizedImages,
               selection,
               signal,
-              userPrompt: prompt,
+              userPrompt: effectivePrompt,
               speedMs: autoFast ? 0 : 2,
               mapBlockIndex,
             });
