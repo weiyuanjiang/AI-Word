@@ -13,9 +13,12 @@ import {
   bindAiStreamEvents,
   buildAgentMessages,
   buildFastInlineRewriteMessages,
+  classifyModelVendor,
   createDefaultAiConfig,
   getActiveEndpoint,
   getConfiguredModelGroups,
+  getConfiguredVendorGroups,
+  groupModelsByVendor,
   normalizeAiConfig,
   parseMarkdownToWordBlocks,
   parseStructuredEditResponse,
@@ -35,38 +38,10 @@ import { runWordAgentTask } from './ai-agent.js';
 import { listTopLevelBlocks } from './ai-word-tools.js';
 
 const QUICK_ACTIONS = [
-  { icon: 'ImagePlus', label: '图文并茂案例', skillId: 'illustrated-doc', prompt: '请起草一份《智慧园区无人配送与 AI 调度方案》图文并茂 Word 文档：设置带矢量徽标 Logo 的页眉与“第 X 页 共 Y 页”页脚页码，撰写核心章节正文，并调用 AI 配图生成工具自动生成 2 张高清场景插图填充到文档中（第 1 张为开篇居中横幅主图并附“图 1”图题，第 2 张采用四周型环绕实现左文右图混排），再配一张三线对比表。' },
-  { icon: 'Palette', label: 'AI 生成配图', skillId: 'illustrated-doc', prompt: '请结合当前文档内容（若当前为空白文档则先撰写一段《新一代 AI 智能协同办公平台》核心导读与功能章节），调用 AI 配图生成工具生成一张贴合主题的高清场景插画填充到文档合适位置，并附上规范居中的“图 1”图题。' },
-  { icon: 'FileBarChart', label: '商业报告', skillId: 'business-report', prompt: '请起草一份季度经营分析报告，设置页眉页码、自动目录、规范对比表格和营收趋势柱状图' },
-  { icon: 'Landmark', label: '公文排版', skillId: 'gov-doc', prompt: '请按正式公文标准（GB/T 9704）起草或规范当前文档' },
-  { icon: 'Sparkles', label: '纯排版美化', skillId: 'format-only', prompt: '请不改动原文文字，仅对当前文档进行专业 Word 排版美化（页面边距、页码、标题样式、正文首行缩进与行距）' },
-  { icon: 'Table2', label: '插入表格', skillId: 'word-pro', prompt: '请根据当前主题插入一张素雅规范、列宽合理且垂直居中的 Word 结构化对比表格' },
-  { icon: 'Workflow', label: '流程图/框架图', skillId: 'diagram-pro', prompt: '请使用 Word 原生可编辑组件为当前文档绘制一张结构清晰的流程图或分层系统架构框架图，并附上规范图题' },
-  { icon: 'ChartColumn', label: '插入图表', skillId: 'word-pro', prompt: '请根据当前文档内容插入一张直观的原生 Word 数据柱形图' },
-  { icon: 'LayoutTemplate', label: '模版训练', cmd: 'openTemplateTrainer' },
-];
-
-const IMAGE_SHOWCASE_CASES = [
-  {
-    badge: 'AI 生图填文档',
-    title: '生成图文并茂产品方案（双配图 + 左文右图环绕）',
-    desc: '自动起草章节正文、生成开篇横幅大图与段落四周环绕插图并填入 Word',
-    skillId: 'illustrated-doc',
-    prompt: '请起草一份《新一代企业级智能文档工作台产品白皮书》图文并茂 Word 文档：配置带品牌矢量 Logo 的页眉与“第 X 页 共 Y 页”页脚页码；在第一章后调用 AI 生图工具生成一张居中横幅架构场景插图（附“图 1”图题）；在第二章核心特性段落旁生成一张四周型环绕配图（wrapMode:"square", floatAlign:"right"，实现左文右图混排）；最后附一张功能指标三线表。',
-  },
-  {
-    badge: '章节智能配图',
-    title: '按现有正文自动生成插画并嵌入章节',
-    desc: '读取当前文档章节主题，AI 自动构图生成高清插图并填充至对应段落后',
-    skillId: 'illustrated-doc',
-    prompt: '请分析当前文档的章节结构与主题（若文档为空则先起草两节《智慧制造数字孪生工厂建设概览》正文），为重点章节调用 word_generate_and_insert_image 生成贴合上下文的高清场景配图并嵌入文档，自动添加规范的“图 X：…”居中图题。',
-  },
-  {
-    badge: '发图 / 粘贴截图',
-    title: '上传或 Ctrl+V 粘贴图片：插正文 / 设页眉 Logo / 识图还原',
-    desc: '点击上传或直接在输入框粘贴截图，支持无损插入、四周绕排或识图转 Word',
-    cmd: 'pickImageDemo',
-  },
+  { icon: 'PenLine', label: '起草文稿', prefill: '请帮我起草一份' },
+  { icon: 'WandSparkles', label: '润色全文', skillId: 'word-pro', prompt: '请对当前文档内容进行专业润色，使表达更流畅准确' },
+  { icon: 'Sparkles', label: '优化排版', skillId: 'format-only', prompt: '请保持原文内容不变，对当前文档进行规范美观的 Word 排版优化' },
+  { icon: 'ListChecks', label: '总结要点', mode: 'ask', prompt: '请提炼并总结当前文档的核心要点' },
 ];
 
 const ATTACHED_IMAGE_ACTIONS = [
@@ -215,7 +190,7 @@ export function createAiWorkspace(host) {
   const templateDialog = $('#ai-template-dialog');
 
   const uiState = {
-    open: false,
+    open: true,
     width: 368,
     mode: 'agent', // 'agent' | 'ask'
     activeSkillId: 'word-pro',
@@ -227,6 +202,7 @@ export function createAiWorkspace(host) {
     historyOpen: false,
     modelMenuOpen: false,
     modelSearch: '',
+    modelVendorTab: '',
     refreshingProvider: '',
     streaming: false,
     abortController: null,
@@ -688,42 +664,95 @@ export function createAiWorkspace(host) {
     trigger?.setAttribute('aria-expanded', String(uiState.modelMenuOpen));
     if (!uiState.modelMenuOpen) return;
 
-    const groups = getConfiguredModelGroups(uiState.config);
-    const totalCount = groups.reduce((s, g) => s + g.models.length, 0);
+    const vendorGroups = getConfiguredVendorGroups(uiState.config);
+    const providerGroups = getConfiguredModelGroups(uiState.config);
+    const multiProvider = providerGroups.length > 1;
+    const totalCount = vendorGroups.reduce((s, g) => s + g.items.length, 0);
     const q = uiState.modelSearch.trim().toLowerCase();
-    const filteredGroups = groups
-      .map(g => ({ ...g, models: q ? g.models.filter(m => m.toLowerCase().includes(q) || g.providerName.toLowerCase().includes(q)) : g.models }))
-      .filter(g => g.models.length > 0);
+
+    let effectiveVendorTab = uiState.modelVendorTab;
+    if (effectiveVendorTab !== 'all' && !vendorGroups.some(v => v.vendorId === effectiveVendorTab)) {
+      const currentVendor = uiState.config.activeModel
+        ? classifyModelVendor(uiState.config.activeModel, uiState.config.activeProvider).id
+        : '';
+      effectiveVendorTab = vendorGroups.some(v => v.vendorId === currentVendor)
+        ? currentVendor
+        : (vendorGroups[0]?.vendorId || 'all');
+      uiState.modelVendorTab = effectiveVendorTab;
+    }
+
+    const displayGroups = q
+      ? vendorGroups
+          .map(vg => ({
+            ...vg,
+            items: vg.items.filter(it =>
+              it.modelId.toLowerCase().includes(q)
+              || vg.vendorName.toLowerCase().includes(q)
+              || it.providerName.toLowerCase().includes(q),
+            ),
+          }))
+          .filter(vg => vg.items.length > 0)
+      : (effectiveVendorTab === 'all'
+          ? vendorGroups
+          : vendorGroups.filter(vg => vg.vendorId === effectiveVendorTab));
 
     pop.innerHTML = `
       ${totalCount > 6 ? `
         <div class="ai-model-search-wrap">
           ${icon('Search')}
-          <input id="ai-model-search" class="ai-model-search" type="search" value="${h(uiState.modelSearch)}" placeholder="搜索模型…" autocomplete="off">
+          <input id="ai-model-search" class="ai-model-search" type="search" value="${h(uiState.modelSearch)}" placeholder="搜索厂商或模型名称…" autocomplete="off">
         </div>
       ` : ''}
-      <div class="ai-model-popover-body" role="listbox" aria-label="选择模型">
-        ${filteredGroups.length ? filteredGroups.map(g => `
-          <div class="ai-model-group-head">
-            <span>${h(g.providerName)}</span>
-            <button type="button" class="ai-model-refresh-link${uiState.refreshingProvider === g.providerId ? ' is-loading' : ''}" data-ai-refresh-provider="${h(g.providerId)}" ${uiState.refreshingProvider === g.providerId ? 'disabled' : ''}>
-              ${icon('RefreshCw')}
-            </button>
-          </div>
-          ${g.models.map(modelId => {
-            const active = uiState.config.activeProvider === g.providerId && uiState.config.activeModel === modelId;
+      ${!q && vendorGroups.length >= 1 ? `
+        <div class="ai-model-vendor-bar" role="tablist" aria-label="先选哪家模型厂商">
+          ${vendorGroups.map(vg => {
+            const activeTab = effectiveVendorTab === vg.vendorId;
             return `
-              <button type="button" class="ai-model-option${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-ai-pick-provider="${h(g.providerId)}" data-ai-pick-model="${h(modelId)}">
-                <span class="ai-model-option-name" title="${h(modelId)}">${h(modelId)}</span>
-                ${active ? icon('Check', 'ai-model-option-check') : ''}
+              <button type="button" class="ai-vendor-pill${activeTab ? ' is-active' : ''}" role="tab" aria-selected="${activeTab}" data-ai-vendor-tab="${h(vg.vendorId)}">
+                <span>${h(vg.shortName)}</span>
+                <small>${vg.items.length}</small>
               </button>
             `;
           }).join('')}
-        `).join('') : `<div class="ai-models-empty">无匹配模型</div>`}
+          ${vendorGroups.length > 1 ? `
+            <button type="button" class="ai-vendor-pill${effectiveVendorTab === 'all' ? ' is-active' : ''}" role="tab" aria-selected="${effectiveVendorTab === 'all'}" data-ai-vendor-tab="all">
+              <span>全部</span>
+              <small>${totalCount}</small>
+            </button>
+          ` : ''}
+        </div>
+      ` : ''}
+      <div class="ai-model-popover-body" role="listbox" aria-label="再选具体哪一款模型">
+        ${displayGroups.length ? displayGroups.map(vg => {
+          const groupProviders = [...new Set(vg.items.map(it => it.providerId))];
+          const refreshPid = groupProviders[0] || '';
+          return `
+            <div class="ai-model-group-head">
+              <span>${h(vg.vendorName)} · 选择款式</span>
+              ${refreshPid ? `
+                <button type="button" class="ai-model-refresh-link${uiState.refreshingProvider === refreshPid ? ' is-loading' : ''}" title="刷新模型列表" data-ai-refresh-provider="${h(refreshPid)}" ${uiState.refreshingProvider === refreshPid ? 'disabled' : ''}>
+                  ${icon('RefreshCw')}
+                </button>
+              ` : ''}
+            </div>
+            ${vg.items.map(it => {
+              const active = uiState.config.activeProvider === it.providerId && uiState.config.activeModel === it.modelId;
+              return `
+                <button type="button" class="ai-model-option${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-ai-pick-provider="${h(it.providerId)}" data-ai-pick-model="${h(it.modelId)}">
+                  <span class="ai-model-option-name" title="${h(it.modelId)}">${h(it.modelId)}</span>
+                  <span class="ai-model-option-right">
+                    ${multiProvider ? `<span class="ai-model-source-tag">${h(it.providerName)}</span>` : ''}
+                    ${active ? icon('Check', 'ai-model-option-check') : ''}
+                  </span>
+                </button>
+              `;
+            }).join('')}
+          `;
+        }).join('') : `<div class="ai-models-empty">无匹配模型</div>`}
       </div>
       <div class="ai-model-popover-footer">
         <button type="button" class="ai-model-settings-btn" data-ai-cmd="openSettings">
-          ${icon('Settings')}<span>API 与模型设置</span>
+          ${icon('Settings')}<span>API 与模型分类设置</span>
         </button>
       </div>
     `;
@@ -1003,23 +1032,63 @@ export function createAiWorkspace(host) {
     thread.scrollTop = thread.scrollHeight;
   }
 
+  function formatLiveElapsed(startedAt) {
+    if (!startedAt) return '0.0s';
+    const sec = Math.max(0, Date.now() - startedAt) / 1000;
+    return sec >= 60 ? `${Math.floor(sec / 60)}m${Math.round(sec % 60)}s` : `${sec.toFixed(1)}s`;
+  }
+
+  function livePhaseBadgeText(phase) {
+    if (phase === 'connecting') return '连接';
+    if (phase === 'retrying') return '适配';
+    if (phase === 'connected' || phase === 'reasoning') return '推理';
+    if (phase === 'streaming_tool') return '构建';
+    if (phase === 'verifying') return '核验';
+    return '处理';
+  }
+
+  function computeLiveReassuranceHint(msg) {
+    const ls = msg.liveStream;
+    if (!ls?.active || ls.lines) return '';
+    if (ls.phase !== 'connected' && ls.phase !== 'reasoning' && ls.phase !== 'verifying') return '';
+    const elapsedMs = Date.now() - (msg.startedAt || msg.ts || Date.now());
+    if (elapsedMs >= 8000) return '正在输出完整结构化文档参数，云端连接保持正常…';
+    if (elapsedMs >= 3200) return '模型正在深度推演版面层级与内容排版，首字即将返回…';
+    return '';
+  }
+
   function renderLiveStreamBox(msg) {
     if (!msg.liveStream?.active) return '';
-    const title = msg.liveStream.title || msg.statusText || '正在规划 Word 操作…';
-    const lines = msg.liveStream.lines || '';
+    const ls = msg.liveStream;
+    const title = ls.title || msg.statusText || '正在规划 Word 操作…';
+    const lines = ls.lines || '';
+    const showCtxRow = Boolean(ls.contextMeta) && (!Array.isArray(msg.toolSteps) || msg.toolSteps.length === 0);
+    const phaseTag = livePhaseBadgeText(ls.phase);
+    const elapsed = formatLiveElapsed(msg.startedAt || msg.ts);
+    const hint = computeLiveReassuranceHint(msg);
     return `
-      <div class="ai-live-stream" data-ai-live-stream="${h(msg.id)}">
+      <div class="ai-live-stream is-phase-${h(ls.phase || 'connecting')}" data-ai-live-stream="${h(msg.id)}">
+        ${showCtxRow ? `
+          <div class="ai-live-context-row">
+            <span class="ai-step-dot is-ok">✓</span>
+            <span class="ai-live-context-text">${h(ls.contextMeta)}</span>
+          </div>
+        ` : ''}
         <div class="ai-live-stream-head">
           <span class="ai-spinner"></span>
+          <span class="ai-live-phase-tag">${h(phaseTag)}</span>
           <span class="ai-live-stream-title">${h(title)}</span>
+          <span class="ai-live-elapsed">${h(elapsed)}</span>
         </div>
+        <div class="ai-live-progress-track" aria-hidden="true"><div class="ai-live-progress-bar"></div></div>
+        ${hint ? `<div class="ai-live-hint">${h(hint)}</div>` : ''}
         ${lines ? `<div class="ai-live-stream-body">${h(lines)}</div>` : ''}
       </div>
     `;
   }
 
   /**
-   * @brief 高频流式增量原地更新正在思考/构思的滚动预览盒，避免整条消息列表重绘闪烁。
+   * @brief 高频流式增量原地更新正在思考/构思的多阶段活动预览卡，避免整条消息列表重绘闪烁。
    */
   function updateLiveStreamDom(msg) {
     const thread = $('#ai-thread', sidebar);
@@ -1031,9 +1100,46 @@ export function createAiWorkspace(host) {
       if (mounted) mounted.scrollTop = mounted.scrollHeight;
       return;
     }
+    const ls = msg.liveStream || {};
+    box.className = `ai-live-stream is-phase-${ls.phase || 'connecting'}`;
+    const phaseEl = box.querySelector('.ai-live-phase-tag');
+    if (phaseEl) phaseEl.textContent = livePhaseBadgeText(ls.phase);
     const titleEl = box.querySelector('.ai-live-stream-title');
-    if (titleEl) titleEl.textContent = msg.liveStream?.title || msg.statusText || '正在规划 Word 操作…';
-    const lines = msg.liveStream?.lines || '';
+    if (titleEl) titleEl.textContent = ls.title || msg.statusText || '正在规划 Word 操作…';
+    const elapsedEl = box.querySelector('.ai-live-elapsed');
+    if (elapsedEl) elapsedEl.textContent = formatLiveElapsed(msg.startedAt || msg.ts);
+
+    const showCtxRow = Boolean(ls.contextMeta) && (!Array.isArray(msg.toolSteps) || msg.toolSteps.length === 0);
+    let ctxRow = box.querySelector('.ai-live-context-row');
+    if (showCtxRow) {
+      if (!ctxRow) {
+        ctxRow = document.createElement('div');
+        ctxRow.className = 'ai-live-context-row';
+        ctxRow.innerHTML = `<span class="ai-step-dot is-ok">✓</span><span class="ai-live-context-text"></span>`;
+        box.prepend(ctxRow);
+      }
+      const ctxTxt = ctxRow.querySelector('.ai-live-context-text');
+      if (ctxTxt) ctxTxt.textContent = ls.contextMeta;
+    } else if (ctxRow) {
+      ctxRow.remove();
+    }
+
+    const hint = computeLiveReassuranceHint(msg);
+    let hintEl = box.querySelector('.ai-live-hint');
+    if (hint) {
+      if (!hintEl) {
+        hintEl = document.createElement('div');
+        hintEl.className = 'ai-live-hint';
+        const track = box.querySelector('.ai-live-progress-track');
+        if (track && track.nextSibling) box.insertBefore(hintEl, track.nextSibling);
+        else box.append(hintEl);
+      }
+      hintEl.textContent = hint;
+    } else if (hintEl) {
+      hintEl.remove();
+    }
+
+    const lines = ls.lines || '';
     let bodyEl = box.querySelector('.ai-live-stream-body');
     if (lines) {
       if (!bodyEl) {
@@ -1049,6 +1155,70 @@ export function createAiWorkspace(host) {
     thread.scrollTop = thread.scrollHeight;
   }
 
+  /**
+   * @brief 流式增量更新助手文本回复节点，消除每字重绘整条对话线程的开销。
+   */
+  function updateAssistantTextDom(msg) {
+    const thread = $('#ai-thread', sidebar);
+    if (!thread) return;
+    if (!msg.text) {
+      renderThread(true);
+      return;
+    }
+    const existing = thread.querySelector(`[data-ai-assistant-body="${CSS.escape(msg.id)}"]`);
+    const liveBox = thread.querySelector(`[data-ai-live-stream="${CSS.escape(msg.id)}"]`);
+    if (existing && (!liveBox || msg.liveStream?.active)) {
+      existing.innerHTML = renderMarkdown(msg.text);
+      thread.scrollTop = thread.scrollHeight;
+      return;
+    }
+    renderThread(true);
+  }
+
+  let liveTickerId = null;
+  function stopLiveTicker() {
+    if (liveTickerId !== null) {
+      clearInterval(liveTickerId);
+      liveTickerId = null;
+    }
+  }
+
+  function startLiveTicker(msg) {
+    stopLiveTicker();
+    liveTickerId = window.setInterval(() => {
+      if (!uiState.streaming) {
+        stopLiveTicker();
+        return;
+      }
+      const thread = $('#ai-thread', sidebar);
+      if (!thread) return;
+      const box = thread.querySelector(`[data-ai-live-stream="${CSS.escape(msg.id)}"]`);
+      if (box) {
+        const elapsedEl = box.querySelector('.ai-live-elapsed');
+        if (elapsedEl) elapsedEl.textContent = formatLiveElapsed(msg.startedAt || msg.ts);
+        const hint = computeLiveReassuranceHint(msg);
+        let hintEl = box.querySelector('.ai-live-hint');
+        if (hint) {
+          if (!hintEl) {
+            hintEl = document.createElement('div');
+            hintEl.className = 'ai-live-hint';
+            const track = box.querySelector('.ai-live-progress-track');
+            if (track && track.nextSibling) box.insertBefore(hintEl, track.nextSibling);
+            else box.append(hintEl);
+          }
+          if (hintEl.textContent !== hint) hintEl.textContent = hint;
+        } else if (hintEl) {
+          hintEl.remove();
+        }
+      }
+      if (msg.thoughtActive && msg.thoughtStartedAt) {
+        msg.thoughtDurationMs = Math.max(msg.thoughtDurationMs || 0, Date.now() - msg.thoughtStartedAt);
+        const thoughtTitle = thread.querySelector(`[data-ai-thought="${CSS.escape(msg.id)}"] .ai-thought-title`);
+        if (thoughtTitle) thoughtTitle.textContent = thoughtSummaryLabel(msg);
+      }
+    }, 120);
+  }
+
   function renderThread(scrollToBottom = true) {
     const thread = $('#ai-thread', sidebar);
     if (!thread) return;
@@ -1060,6 +1230,7 @@ export function createAiWorkspace(host) {
         <div class="ai-welcome">
           <div class="ai-welcome-logo"><img src="./ai-word-logo.png" alt="AI-Word"></div>
           <h3>AI 助手</h3>
+          <p class="ai-welcome-sub">起草、润色与排版 Word 文档</p>
           ${!ready ? `
             <button type="button" class="ai-setup-cta" data-ai-cmd="openSettings">
               ${icon('KeyRound')}<span>配置 API Key 开始使用</span>
@@ -1071,22 +1242,6 @@ export function createAiWorkspace(host) {
                 ${icon(item.icon)}<span>${h(item.label)}</span>
               </button>
             `).join('')}
-          </div>
-          <div class="ai-showcase-section">
-            <div class="ai-showcase-head">
-              ${icon('Sparkles')}<span>图文发图与 AI 生图填文档案例</span>
-            </div>
-            <div class="ai-showcase-list">
-              ${IMAGE_SHOWCASE_CASES.map((c, idx) => `
-                <button type="button" class="ai-showcase-card" data-ai-showcase="${idx}">
-                  <div class="ai-showcase-card-top">
-                    <span class="ai-showcase-badge">${h(c.badge)}</span>
-                    <span class="ai-showcase-title">${h(c.title)}</span>
-                  </div>
-                  <div class="ai-showcase-desc">${h(c.desc)}</div>
-                </button>
-              `).join('')}
-            </div>
           </div>
         </div>
       `;
@@ -1114,7 +1269,7 @@ export function createAiWorkspace(host) {
       const thinking = !liveHtml && !msg.thoughtActive && msg.statusText
         ? `<div class="ai-thinking-bar"><span class="ai-spinner"></span><span>${h(msg.statusText)}</span></div>`
         : '';
-      const body = msg.text ? `<div class="ai-assistant-body">${renderMarkdown(msg.text)}</div>` : '';
+      const body = msg.text ? `<div class="ai-assistant-body" data-ai-assistant-body="${h(msg.id)}">${renderMarkdown(msg.text)}</div>` : '';
       const card = renderHunksCard(msg);
       const err = msg.error
         ? `<div class="ai-msg-error"><span>${h(msg.error)}</span>${msg.needSetup ? `<button type="button" class="ai-mini-btn" data-ai-cmd="openSettings">前往设置 API Key</button>` : ''}</div>`
@@ -1192,24 +1347,40 @@ export function createAiWorkspace(host) {
       height: img.height,
     }));
 
-    session.messages.push({ id: crypto.randomUUID(), role: 'user', text: cleanPrompt, images: bubbleImages, scopeLabel, skillLabel, ts: Date.now() });
+    const nowTs = Date.now();
+    const initBlockCount = listTopLevelBlocks(ed).length;
+    const initPageCount = host.getPageCount?.() || 1;
+    const modelShort = String(endpoint?.model || '模型').split('/').pop();
+    const initContextMeta = uiState.mode === 'ask'
+      ? `已就绪文档上下文（${initBlockCount} 块 · ${initPageCount} 页 · 只读问答）`
+      : `已解析文档快照（${initBlockCount} 块 · ${initPageCount} 页${selection ? ` · 选区 ${selection.text.length} 字` : ''}）`;
+
+    session.messages.push({ id: crypto.randomUUID(), role: 'user', text: cleanPrompt, images: bubbleImages, scopeLabel, skillLabel, ts: nowTs });
     const assistantMsg = {
       id: crypto.randomUUID(),
       role: 'assistant',
       text: '',
       thoughtText: '',
       thoughtActive: false,
+      thoughtStartedAt: 0,
       thoughtDurationMs: 0,
       thoughtExpanded: false,
-      statusText: uiState.mode === 'agent' ? '正在规划 Word 操作…' : '思考中…',
-      liveStream: uiState.mode === 'agent' ? { active: true, title: '正在连接模型并规划 Word 操作…', lines: '' } : null,
+      statusText: '',
+      liveStream: {
+        active: true,
+        phase: 'connecting',
+        contextMeta: initContextMeta,
+        title: `正在连接 ${modelShort}…`,
+        lines: '',
+      },
       toolSteps: [],
       rawUnitIds: [],
       hunkIds: [],
       suggestionText: '',
       error: '',
       needSetup: false,
-      ts: Date.now(),
+      startedAt: nowTs,
+      ts: nowTs,
     };
     session.messages.push(assistantMsg);
 
@@ -1220,6 +1391,7 @@ export function createAiWorkspace(host) {
     const signal = uiState.abortController.signal;
     updateSendButton();
     renderThread(true);
+    startLiveTicker(assistantMsg);
 
     try {
       if (uiState.mode === 'ask') {
@@ -1238,28 +1410,41 @@ export function createAiWorkspace(host) {
             const wasActive = assistantMsg.thoughtActive;
             assistantMsg.thoughtText = thought?.text || assistantMsg.thoughtText;
             assistantMsg.thoughtActive = Boolean(thought?.active);
+            if (assistantMsg.thoughtActive && !assistantMsg.thoughtStartedAt) {
+              assistantMsg.thoughtStartedAt = Date.now();
+            } else if (!assistantMsg.thoughtActive) {
+              assistantMsg.thoughtStartedAt = 0;
+            }
             if (typeof thought?.durationMs === 'number') {
               assistantMsg.thoughtDurationMs = thought.durationMs;
             }
             if (assistantMsg.thoughtActive) {
+              assistantMsg.liveStream = null;
               assistantMsg.statusText = '';
               updateThoughtDom(assistantMsg);
             } else if (wasActive) {
               renderThread(true);
             }
           },
+          onStreamUpdate: info => {
+            assistantMsg.liveStream = info?.active ? info : null;
+            if (info?.active) updateLiveStreamDom(assistantMsg);
+            else renderThread(true);
+          },
           onAssistantText: full => {
             assistantMsg.statusText = '';
+            assistantMsg.liveStream = null;
             assistantMsg.text = full;
-            renderThread(true);
+            updateAssistantTextDom(assistantMsg);
           },
           onToolStep: steps => {
             assistantMsg.toolSteps = steps;
             const running = steps.find(s => s.status === 'running');
-            assistantMsg.statusText = running ? `${running.label}…` : '思考中…';
+            assistantMsg.statusText = running ? `${running.label}…` : '';
             renderThread(true);
           },
         });
+        assistantMsg.liveStream = null;
         assistantMsg.toolSteps = res.toolSteps || assistantMsg.toolSteps;
         assistantMsg.text = res.text || assistantMsg.text;
         if (assistantMsg.text && (assistantMsg.text.length >= 48 || assistantMsg.text.includes('\n'))) {
@@ -1292,6 +1477,11 @@ export function createAiWorkspace(host) {
             const wasActive = assistantMsg.thoughtActive;
             assistantMsg.thoughtText = thought?.text || assistantMsg.thoughtText;
             assistantMsg.thoughtActive = Boolean(thought?.active);
+            if (assistantMsg.thoughtActive && !assistantMsg.thoughtStartedAt) {
+              assistantMsg.thoughtStartedAt = Date.now();
+            } else if (!assistantMsg.thoughtActive) {
+              assistantMsg.thoughtStartedAt = 0;
+            }
             if (typeof thought?.durationMs === 'number') {
               assistantMsg.thoughtDurationMs = thought.durationMs;
             }
@@ -1310,8 +1500,8 @@ export function createAiWorkspace(host) {
           },
           onAssistantText: full => {
             assistantMsg.text = full;
-            assistantMsg.liveStream = null;
-            renderThread(true);
+            if (full) assistantMsg.liveStream = null;
+            updateAssistantTextDom(assistantMsg);
           },
           onToolStep: steps => {
             assistantMsg.toolSteps = steps;
@@ -1345,7 +1535,9 @@ export function createAiWorkspace(host) {
         assistantMsg.needSetup = /API Key|401|403|未配置/i.test(assistantMsg.error);
       }
     } finally {
+      stopLiveTicker();
       assistantMsg.thoughtActive = false;
+      assistantMsg.thoughtStartedAt = 0;
       assistantMsg.liveStream = null;
       assistantMsg.statusText = '';
       uiState.streaming = false;
@@ -1550,12 +1742,24 @@ export function createAiWorkspace(host) {
 
     const draft = structuredClone(uiState.config);
     let selectedId = draft.activeProvider || AI_PROVIDERS[0].id;
+    let selectedVendorId = '';
     let showKey = false;
     let loadingModels = false;
     let testing = false;
     let statusMsg = null; // { ok: boolean, text: string }
 
     const currentEntry = () => draft.providers[selectedId];
+
+    const resolveActiveVendor = (vendorGroups, currentModel) => {
+      if (!vendorGroups.length) return 'all';
+      if (selectedVendorId === 'all' && vendorGroups.length > 1) return 'all';
+      if (selectedVendorId && vendorGroups.some(g => g.vendorId === selectedVendorId)) return selectedVendorId;
+      if (currentModel) {
+        const vid = classifyModelVendor(currentModel, selectedId).id;
+        if (vendorGroups.some(g => g.vendorId === vid)) return vid;
+      }
+      return vendorGroups[0].vendorId;
+    };
 
     const syncInputsToDraft = () => {
       const entry = currentEntry();
@@ -1587,27 +1791,46 @@ export function createAiWorkspace(host) {
       const entry = currentEntry();
       const hasKey = Boolean(entry.apiKey);
       const models = hasKey ? entry.models : [];
-      const activeForThis = draft.activeProvider === selectedId ? draft.activeModel : (models[0] || '');
+      const vendorGroups = hasKey ? groupModelsByVendor(models, selectedId) : [];
+      const candidateActive = draft.activeProvider === selectedId && models.includes(draft.activeModel)
+        ? draft.activeModel
+        : (models[0] || '');
+      const effVendorId = resolveActiveVendor(vendorGroups, candidateActive);
+      selectedVendorId = effVendorId;
+      const filteredModels = effVendorId === 'all'
+        ? models
+        : (vendorGroups.find(g => g.vendorId === effVendorId)?.models || models);
+      const activeForThis = filteredModels.includes(candidateActive)
+        ? candidateActive
+        : (filteredModels[0] || '');
+
+      const directProviders = AI_PROVIDERS.filter(p => p.group !== 'aggregator');
+      const aggProviders = AI_PROVIDERS.filter(p => p.group === 'aggregator');
+      const renderProviderNavItem = item => {
+        const pEntry = draft.providers[item.id];
+        const configured = Boolean(pEntry?.apiKey);
+        const count = configured ? (pEntry.models?.length || 0) : 0;
+        return `
+          <button type="button" class="ai-provider-nav-item${selectedId === item.id ? ' is-selected' : ''}" data-ai-provider="${h(item.id)}">
+            <span class="ai-provider-nav-left">
+              <span class="ai-model-dot${configured ? ' is-ready' : ''}"></span>
+              <span>${h(item.name)}</span>
+            </span>
+            ${count ? `<span class="ai-provider-count">${count}</span>` : ''}
+          </button>
+        `;
+      };
 
       settingsDialog.innerHTML = `
         <div class="ai-settings-shell">
           <aside class="ai-settings-nav">
-            <div class="ai-settings-nav-title">API 服务商</div>
+            <div class="ai-settings-nav-title">模型厂商直连</div>
             <div class="ai-provider-list">
-              ${AI_PROVIDERS.map(item => {
-                const pEntry = draft.providers[item.id];
-                const configured = Boolean(pEntry?.apiKey);
-                const count = configured ? (pEntry.models?.length || 0) : 0;
-                return `
-                  <button type="button" class="ai-provider-nav-item${selectedId === item.id ? ' is-selected' : ''}" data-ai-provider="${h(item.id)}">
-                    <span class="ai-provider-nav-left">
-                      <span class="ai-model-dot${configured ? ' is-ready' : ''}"></span>
-                      <span>${h(item.name)}</span>
-                    </span>
-                    ${count ? `<span class="ai-provider-count">${count}</span>` : ''}
-                  </button>
-                `;
-              }).join('')}
+              ${directProviders.map(renderProviderNavItem).join('')}
+            </div>
+            <div class="ai-settings-nav-title is-sub">聚合与自定义中转</div>
+            <div class="ai-provider-list">
+              ${aggProviders.map(renderProviderNavItem).join('')}
             </div>
           </aside>
 
@@ -1616,7 +1839,7 @@ export function createAiWorkspace(host) {
               <div class="ai-settings-head-left">
                 <h2>${h(provider.name)}</h2>
                 <span class="ai-conn-badge${hasKey && models.length ? ' is-ok' : ''}">
-                  ${hasKey ? (models.length ? `已加载 ${models.length} 个模型` : '已填 SK · 待获取模型') : '未配置'}
+                  ${hasKey ? (models.length ? `已加载 ${vendorGroups.length} 家厂商 · 共 ${models.length} 款模型` : '已填 SK · 待获取模型') : '未配置'}
                 </span>
               </div>
               <button type="button" class="ai-icon-btn" data-ai-modal="close" aria-label="关闭">${icon('X')}</button>
@@ -1658,17 +1881,45 @@ export function createAiWorkspace(host) {
 
               <div class="ai-field">
                 <div class="ai-field-head">
-                  <label for="ai-cfg-model-select">可用模型</label>
-                  ${hasKey && models.length ? `<span class="ai-field-meta">保存后可在左下角随时切换</span>` : ''}
+                  <label for="ai-cfg-model-select">模型分类与款式选择（先选哪家，再选哪一款）</label>
+                  ${hasKey && models.length ? `<span class="ai-field-meta">左下角模型菜单同样支持按厂商分类切换</span>` : ''}
                 </div>
                 ${!hasKey ? `
                   <div class="ai-models-empty">请先填写 API Key，再点击「获取模型」加载可用模型列表</div>
                 ` : models.length ? `
-                  <select id="ai-cfg-model-select" aria-label="选择默认模型">
-                    ${models.map(id => `<option value="${h(id)}"${activeForThis === id ? ' selected' : ''}>${h(id)}</option>`).join('')}
-                  </select>
+                  ${vendorGroups.length > 1 ? `
+                    <div class="ai-cfg-vendor-pills" role="tablist" aria-label="快捷切换模型厂商">
+                      ${vendorGroups.map(vg => `
+                        <button type="button" class="ai-vendor-pill${effVendorId === vg.vendorId ? ' is-active' : ''}" data-ai-cfg-vendor="${h(vg.vendorId)}">
+                          <span>${h(vg.shortName)}</span>
+                          <small>${vg.models.length}</small>
+                        </button>
+                      `).join('')}
+                      <button type="button" class="ai-vendor-pill${effVendorId === 'all' ? ' is-active' : ''}" data-ai-cfg-vendor="all">
+                        <span>全部</span>
+                        <small>${models.length}</small>
+                      </button>
+                    </div>
+                  ` : ''}
+                  <div class="ai-model-cascade-grid">
+                    <div class="ai-cascade-col">
+                      <span class="ai-cascade-sublabel">1. 选择哪家模型（品牌分类）</span>
+                      <select id="ai-cfg-vendor-select" aria-label="选择模型所属厂商">
+                        ${vendorGroups.map(vg => `
+                          <option value="${h(vg.vendorId)}"${effVendorId === vg.vendorId ? ' selected' : ''}>${h(vg.name)}（${vg.models.length} 款）</option>
+                        `).join('')}
+                        ${vendorGroups.length > 1 ? `<option value="all"${effVendorId === 'all' ? ' selected' : ''}>全部厂商（${models.length} 款）</option>` : ''}
+                      </select>
+                    </div>
+                    <div class="ai-cascade-col">
+                      <span class="ai-cascade-sublabel">2. 选择哪一款模型（共 ${filteredModels.length} 款）</span>
+                      <select id="ai-cfg-model-select" aria-label="选择具体模型款式">
+                        ${filteredModels.map(id => `<option value="${h(id)}"${activeForThis === id ? ' selected' : ''}>${h(id)}</option>`).join('')}
+                      </select>
+                    </div>
+                  </div>
                   <div class="ai-input-row">
-                    <input id="ai-cfg-add-model" type="text" placeholder="或手动补充模型 ID（如中转站自定义模型）">
+                    <input id="ai-cfg-add-model" type="text" placeholder="或手动补充模型 ID（自动归入对应厂商分类）">
                     <button type="button" class="ai-btn-secondary" data-ai-modal="addModel">${icon('Plus')}<span>添加</span></button>
                   </div>
                 ` : `
@@ -1732,11 +1983,44 @@ export function createAiWorkspace(host) {
       }
     };
 
+    const switchModalVendor = nextVendorId => {
+      syncInputsToDraft();
+      selectedVendorId = nextVendorId;
+      const entry = currentEntry();
+      const vGroups = groupModelsByVendor(entry.models || [], selectedId);
+      const bucket = nextVendorId === 'all'
+        ? (entry.models || [])
+        : (vGroups.find(g => g.vendorId === nextVendorId)?.models || []);
+      if (bucket.length) {
+        draft.activeProvider = selectedId;
+        if (!bucket.includes(draft.activeModel)) {
+          draft.activeModel = bucket[0];
+        }
+      }
+      renderModal();
+    };
+
+    settingsDialog.onchange = event => {
+      if (event.target.id === 'ai-cfg-vendor-select') {
+        switchModalVendor(event.target.value);
+      } else if (event.target.id === 'ai-cfg-model-select') {
+        draft.activeProvider = selectedId;
+        draft.activeModel = event.target.value;
+      }
+    };
+
     settingsDialog.onclick = async event => {
+      const vendorBtn = event.target.closest('[data-ai-cfg-vendor]');
+      if (vendorBtn) {
+        switchModalVendor(vendorBtn.dataset.aiCfgVendor);
+        return;
+      }
+
       const navBtn = event.target.closest('[data-ai-provider]');
       if (navBtn) {
         syncInputsToDraft();
         selectedId = navBtn.dataset.aiProvider;
+        selectedVendorId = '';
         showKey = false;
         statusMsg = null;
         renderModal();
@@ -1776,6 +2060,7 @@ export function createAiWorkspace(host) {
         if (!entry.models.includes(customId)) entry.models.unshift(customId);
         draft.activeProvider = selectedId;
         draft.activeModel = customId;
+        selectedVendorId = classifyModelVendor(customId, selectedId).id;
         statusMsg = { ok: true, text: `已添加模型：${customId}` };
         renderModal();
       } else if (action === 'fetchModels') {
@@ -1795,7 +2080,9 @@ export function createAiWorkspace(host) {
             entry.models = res.models;
             draft.activeProvider = selectedId;
             if (!res.models.includes(draft.activeModel)) draft.activeModel = res.models[0];
-            statusMsg = { ok: true, text: `成功获取 ${res.models.length} 个可用模型` };
+            selectedVendorId = classifyModelVendor(draft.activeModel, selectedId).id;
+            const vCount = groupModelsByVendor(res.models, selectedId).length;
+            statusMsg = { ok: true, text: `成功获取 ${vCount} 家厂商 · 共 ${res.models.length} 款可用模型` };
           } else {
             statusMsg = { ok: false, text: '接口未返回模型列表，可在下方手动添加模型 ID' };
           }
@@ -1862,7 +2149,7 @@ export function createAiWorkspace(host) {
   /* ---------------------------------------------------------------- */
   /* 侧边栏开关、拖拽宽度与事件绑定                                       */
   /* ---------------------------------------------------------------- */
-  function setSidebarOpen(nextOpen) {
+  function setSidebarOpen(nextOpen, { focusInput = true } = {}) {
     uiState.open = Boolean(nextOpen);
     document.body.classList.toggle('ai-sidebar-open', uiState.open);
     document.documentElement.style.setProperty('--ai-sidebar-width', `${uiState.width}px`);
@@ -1874,7 +2161,9 @@ export function createAiWorkspace(host) {
       renderComposerContext();
       renderComposerModel();
       renderThread(true);
-      requestAnimationFrame(() => $('#ai-composer-input', sidebar)?.focus());
+      if (focusInput && isOpen()) {
+        requestAnimationFrame(() => $('#ai-composer-input', sidebar)?.focus());
+      }
     } else {
       uiState.historyOpen = false;
       uiState.modelMenuOpen = false;
@@ -1948,38 +2237,24 @@ export function createAiWorkspace(host) {
         return;
       }
 
-      const showcaseBtn = event.target.closest('[data-ai-showcase]');
-      if (showcaseBtn) {
-        const item = IMAGE_SHOWCASE_CASES[Number(showcaseBtn.dataset.aiShowcase)];
-        if (item) {
-          if (item.cmd === 'pickImageDemo') {
-            $('#ai-image-file-input', sidebar)?.click();
-            notify('可选择本地图片上传，或直接在输入框按 Ctrl+V 粘贴任意截图');
-            return;
-          }
-          uiState.mode = 'agent';
-          for (const tab of sidebar.querySelectorAll('[data-ai-mode]')) {
-            const active = tab.dataset.aiMode === 'agent';
-            tab.classList.toggle('is-active', active);
-            tab.setAttribute('aria-selected', String(active));
-          }
-          void runSidebarPrompt(item.prompt, item.skillId || null);
-        }
-        return;
-      }
-
       const quickBtn = event.target.closest('[data-ai-quick]');
       if (quickBtn) {
         const item = QUICK_ACTIONS[Number(quickBtn.dataset.aiQuick)];
         if (item) {
-          uiState.mode = 'agent';
+          const targetMode = item.mode === 'ask' ? 'ask' : 'agent';
+          uiState.mode = targetMode;
           for (const tab of sidebar.querySelectorAll('[data-ai-mode]')) {
-            const active = tab.dataset.aiMode === 'agent';
+            const active = tab.dataset.aiMode === targetMode;
             tab.classList.toggle('is-active', active);
             tab.setAttribute('aria-selected', String(active));
           }
-          if (item.cmd === 'openTemplateTrainer') {
-            openTemplateTrainer();
+          if (item.prefill) {
+            const input = $('#ai-composer-input', sidebar);
+            if (input) {
+              input.value = item.prefill;
+              input.focus();
+              input.setSelectionRange(input.value.length, input.value.length);
+            }
             return;
           }
           void runSidebarPrompt(item.prompt, item.skillId || null);
@@ -2047,10 +2322,19 @@ export function createAiWorkspace(host) {
         return;
       }
 
+      const vendorTabBtn = event.target.closest('[data-ai-vendor-tab]');
+      if (vendorTabBtn) {
+        event.stopPropagation();
+        uiState.modelVendorTab = vendorTabBtn.dataset.aiVendorTab;
+        renderModelPopover();
+        return;
+      }
+
       const pickModel = event.target.closest('[data-ai-pick-model]');
       if (pickModel) {
         uiState.config.activeProvider = pickModel.dataset.aiPickProvider;
         uiState.config.activeModel = pickModel.dataset.aiPickModel;
+        uiState.modelVendorTab = classifyModelVendor(uiState.config.activeModel, uiState.config.activeProvider).id;
         uiState.modelMenuOpen = false;
         uiState.modelSearch = '';
         renderModelPopover();
@@ -2109,6 +2393,9 @@ export function createAiWorkspace(host) {
         uiState.modelMenuOpen = !uiState.modelMenuOpen;
         uiState.modelSearch = '';
         if (uiState.modelMenuOpen) {
+          uiState.modelVendorTab = uiState.config.activeModel
+            ? classifyModelVendor(uiState.config.activeModel, uiState.config.activeProvider).id
+            : '';
           uiState.historyOpen = false;
           uiState.skillMenuOpen = false;
           renderHistoryPopover();
@@ -2529,7 +2816,7 @@ export function createAiWorkspace(host) {
               <div class="ai-tpl-form-grid">
                 <label class="ai-tpl-field is-wide">
                   <span>模版名称（可随时自定义命名）</span>
-                  <input id="ai-tpl-name" type="text" value="${h(draft.name || '')}" maxlength="60" placeholder="例如：AGV软件自测报告标准模版">
+                  <input id="ai-tpl-name" type="text" value="${h(draft.name || '')}" maxlength="60" placeholder="输入自定义模版名称">
                 </label>
                 <label class="ai-tpl-field">
                   <span>分类标签</span>
@@ -2669,6 +2956,8 @@ export function createAiWorkspace(host) {
   initSidebarDom();
   initResizer();
   bindEvents();
+  // 软件启动默认展开右侧 AI 助手侧边栏（不抢夺 Word 正文初始编辑焦点）
+  setSidebarOpen(true, { focusInput: false });
   void loadConfig();
 
   return {

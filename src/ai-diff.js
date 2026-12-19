@@ -359,12 +359,13 @@ function getEffectiveBlockMarginsPt(pmNode) {
 /**
  * @brief 创建外置于 A4 右页边距空白区的轻量审阅胶囊 DOM（绝不遮挡正文任何一行文字）。
  */
-function createBlockReviewWidget({ id, label, barTopPx = 0, isPointDelete = false, streaming = false, isActive = false, kind = 'content', canCompare = false, previewOriginal = false, options }) {
+function createBlockReviewWidget({ id, label, barTopPx = 0, isPointDelete = false, isSecondary = false, streaming = false, isActive = false, kind = 'content', canCompare = false, previewOriginal = false, options }) {
   const bar = document.createElement('div');
-  bar.className = `ai-block-bar ai-block-kind-${kind}${isPointDelete ? ' is-point-delete' : ''}${streaming ? ' is-streaming' : ''}${isActive ? ' is-active' : ''}${previewOriginal ? ' is-comparing' : ''}`;
+  bar.className = `ai-block-bar ai-block-kind-${kind}${isPointDelete ? ' is-point-delete' : ''}${isSecondary ? ' is-secondary' : ''}${streaming ? ' is-streaming' : ''}${isActive ? ' is-active' : ''}${previewOriginal ? ' is-comparing' : ''}`;
   bar.style.setProperty('--ai-bar-top', `${barTopPx}px`);
   bar.contentEditable = 'false';
-  bar.dataset.aiHunkPill = id;
+  if (!isSecondary) bar.dataset.aiHunkPill = id;
+  else bar.dataset.aiHunkSecondaryPill = id;
 
   const pill = document.createElement('div');
   pill.className = 'ai-block-bar-inner';
@@ -764,8 +765,120 @@ export function collectContiguousAiClusters(state) {
 }
 
 /**
+ * @brief 为跨页拆分的待审阅块（跨页表格、跨页列表、跨页长段落）按每一页的正文区分别绘制独立圆角柔和底纹切片，
+ *        彻底杜绝单块底纹越过页脚页码、灰色页间缝隙与下一页页眉。
+ */
+export function syncSplitAiDiffOverlay(editorView) {
+  const proseDom = editorView?.dom;
+  const sheet = proseDom?.closest?.('.page');
+  if (!proseDom || !sheet) return;
+  let overlay = sheet.querySelector(':scope > .ai-split-diff-overlay');
+  const inPagedFlow = Boolean(sheet.closest('.canvas.page-flow'));
+  if (!inPagedFlow) {
+    overlay?.remove();
+    return;
+  }
+
+  const splitBlocks = [...proseDom.querySelectorAll('.ai-diff-block')].filter(el =>
+    el.querySelector('.word-table-page-gap, .word-cell-page-gap, .word-list-page-gap, .word-inline-page-spacer')
+  );
+  if (!splitBlocks.length) {
+    overlay?.remove();
+    return;
+  }
+
+  if (!overlay) {
+    overlay = sheet.ownerDocument.createElement('div');
+    overlay.className = 'ai-split-diff-overlay';
+    overlay.setAttribute('aria-hidden', 'true');
+    sheet.prepend(overlay);
+  }
+
+  const sheetRect = sheet.getBoundingClientRect();
+  const scale = sheet.offsetWidth > 0 ? (sheetRect.width / sheet.offsetWidth) : 1;
+  const overlayRect = overlay.getBoundingClientRect();
+  const frag = sheet.ownerDocument.createDocumentFragment();
+
+  for (const blockEl of splitBlocks) {
+    const blockRect = blockEl.getBoundingClientRect();
+    if (blockRect.height < 4 || blockRect.width < 4) continue;
+    const bleedTop = parseFloat(blockEl.style.getPropertyValue('--ai-bleed-top')) || 4;
+    const bleedBottom = parseFloat(blockEl.style.getPropertyValue('--ai-bleed-bottom')) || 4;
+    const x = (blockRect.left - overlayRect.left) / scale - 10;
+    const w = (blockRect.width / scale) + 20;
+    const yStart = (blockRect.top - overlayRect.top) / scale - bleedTop;
+    const yEnd = (blockRect.bottom - overlayRect.top) / scale + bleedBottom;
+
+    const rawGaps = [];
+    for (const gEl of blockEl.querySelectorAll('.word-table-page-gap, .word-cell-page-gap, .word-list-page-gap, .word-inline-page-spacer')) {
+      const target = gEl.classList.contains('word-cell-page-gap')
+        ? (gEl.querySelector('.word-cell-page-gap-mask') || gEl)
+        : gEl;
+      const r = target.getBoundingClientRect();
+      if (r.height < 6) continue;
+      const gTop = (r.top - overlayRect.top) / scale;
+      const gBottom = (r.bottom - overlayRect.top) / scale;
+      if (gBottom > gTop + 6) rawGaps.push([gTop, gBottom]);
+    }
+    if (!rawGaps.length) continue;
+
+    rawGaps.sort((a, b) => a[0] - b[0]);
+    const mergedGaps = [rawGaps[0]];
+    for (let i = 1; i < rawGaps.length; i++) {
+      const prev = mergedGaps.at(-1);
+      if (rawGaps[i][0] <= prev[1] + 4) {
+        prev[1] = Math.max(prev[1], rawGaps[i][1]);
+      } else {
+        mergedGaps.push(rawGaps[i]);
+      }
+    }
+
+    const slices = [];
+    let cursor = yStart;
+    for (const [gTop, gBottom] of mergedGaps) {
+      const cutStart = gBottom - gTop > 16 ? gTop + 4 : gTop;
+      const cutEnd = gBottom - gTop > 16 ? gBottom - 4 : gBottom;
+      if (cutStart - cursor >= 6) {
+        slices.push([cursor, cutStart]);
+      }
+      cursor = Math.max(cursor, cutEnd);
+    }
+    if (yEnd - cursor >= 6) {
+      slices.push([cursor, yEnd]);
+    }
+
+    const isOuterStart = blockEl.classList.contains('ai-diff-block-start') || blockEl.classList.contains('ai-diff-block-single');
+    const isOuterEnd = blockEl.classList.contains('ai-diff-block-end') || blockEl.classList.contains('ai-diff-block-single');
+    const stateMods = [
+      blockEl.classList.contains('ai-diff-block-active') ? 'is-active' : '',
+      blockEl.classList.contains('ai-diff-comparing-original') ? 'is-comparing' : '',
+      blockEl.classList.contains('ai-diff-delete-block') ? 'is-delete' : '',
+    ].filter(Boolean).join(' ');
+
+    slices.forEach(([sTop, sBottom], idx) => {
+      const roundTop = idx > 0 || isOuterStart;
+      const roundBottom = idx < slices.length - 1 || isOuterEnd;
+      const sliceEl = sheet.ownerDocument.createElement('div');
+      sliceEl.className = `ai-split-diff-slice${stateMods ? ` ${stateMods}` : ''}`;
+      sliceEl.style.left = `${Math.round(x * 10) / 10}px`;
+      sliceEl.style.top = `${Math.round(sTop * 10) / 10}px`;
+      sliceEl.style.width = `${Math.round(w * 10) / 10}px`;
+      sliceEl.style.height = `${Math.round((sBottom - sTop) * 10) / 10}px`;
+      sliceEl.style.borderRadius = `${roundTop ? '5px 5px' : '0 0'} ${roundBottom ? '5px 5px' : '0 0'}`;
+      frag.append(sliceEl);
+    });
+  }
+
+  if (!frag.childNodes.length) {
+    overlay.remove();
+  } else {
+    overlay.replaceChildren(frag);
+  }
+}
+
+/**
  * @brief Cursor 风格块级 Diff 装饰：
- *  - 连在一起的所有变动（标题、目录、章节、表格、图表、格式）自动聚为 1 个连续区域，仅在区域底部渲染 1 条「✕ 拒绝 | ✓ 接受」栏（格式/表格改动附带「⇄ 对比原样」切换）。
+ *  - 连在一起的所有变动（标题、目录、章节、表格、图表、格式）自动聚为 1 个连续区域，仅在区域呈现轻量审阅胶囊（格式/表格改动附带「⇄ 对比原样」切换）。
  */
 export const AiDiffDecorations = Extension.create({
   name: 'aiDiffDecorations',
@@ -775,6 +888,7 @@ export const AiDiffDecorations = Extension.create({
       onRejectHunk: null,
       onCompareHunk: null,
       onFocusHunk: null,
+      pagePluginKey: null,
     };
   },
   addProseMirrorPlugins() {
@@ -843,10 +957,33 @@ export const AiDiffDecorations = Extension.create({
             return { activeId, stageUnits };
           },
         },
+        view(editorView) {
+          let rafId = 0;
+          const schedule = () => {
+            if (rafId) return;
+            rafId = requestAnimationFrame(() => {
+              rafId = 0;
+              syncSplitAiDiffOverlay(editorView);
+            });
+          };
+          window.addEventListener('word-pagination-updated', schedule);
+          schedule();
+          return {
+            update() {
+              schedule();
+            },
+            destroy() {
+              if (rafId) cancelAnimationFrame(rafId);
+              window.removeEventListener('word-pagination-updated', schedule);
+              editorView?.dom?.closest?.('.page')?.querySelector(':scope > .ai-split-diff-overlay')?.remove();
+            },
+          };
+        },
         props: {
           decorations(state) {
             const pluginState = aiDiffPluginKey.getState(state) || {};
             const activeId = pluginState.activeId || '';
+            const softBreakFroms = options.pagePluginKey?.getState(state)?.blockBreakFroms || null;
             const clusters = collectContiguousAiClusters(state);
             if (!clusters.length) return DecorationSet.empty;
 
@@ -858,7 +995,7 @@ export const AiDiffDecorations = Extension.create({
 
               for (const seg of segs) {
                 if (!seg.length) continue;
-                // 在跨页分页边界处断开视觉底纹段，避免底纹跨过灰色的页间缝隙（.page-spacer），而在同页内相邻块间无缝桥接段落间距
+                // 在跨页分页边界（显式分页符、段前/段后分页属性及软分页 .page-spacer）处断开视觉底纹段，避免底纹跨过灰色的页间缝隙，而在同页内相邻块间无缝桥接段落间距
                 const visualSubSegs = [];
                 let curSub = [];
                 for (let sIdx = 0; sIdx < seg.length; sIdx++) {
@@ -868,15 +1005,16 @@ export const AiDiffDecorations = Extension.create({
                     if (curSub.length) { visualSubSegs.push(curSub); curSub = []; }
                     continue;
                   }
+                  const hasSoftBreakBefore = Boolean(softBreakFroms?.has(item.from));
                   // 首字下沉拆出的 0px 高首字浮动框由紧随其后的全宽正文段统一承载柔和底纹，避免在首字上方出现 1 字宽窄条
                   if (pmNode?.attrs?.wordDropCap && sIdx + 1 < seg.length) {
-                    if (curSub.length && pmNode?.attrs?.pageBreakBefore) {
+                    if (curSub.length && (pmNode?.attrs?.pageBreakBefore || hasSoftBreakBefore)) {
                       visualSubSegs.push(curSub);
                       curSub = [];
                     }
                     continue;
                   }
-                  if (curSub.length && pmNode?.attrs?.pageBreakBefore) {
+                  if (curSub.length && (pmNode?.attrs?.pageBreakBefore || hasSoftBreakBefore)) {
                     visualSubSegs.push(curSub);
                     curSub = [];
                   }
@@ -926,34 +1064,59 @@ export const AiDiffDecorations = Extension.create({
                 }
               }
 
-              const firstBlk = cluster.blocks?.[0] || null;
-              const firstPmNode = firstBlk ? state.doc.nodeAt(firstBlk.from) : null;
-              const isPointDelete = !firstBlk;
-              const anchorPos = Math.max(0, Math.min(firstBlk ? firstBlk.from : cluster.from, state.doc.content.size));
-              const firstTopPt = firstPmNode ? getEffectiveBlockMarginsPt(firstPmNode).before : 0;
-              const barTopPx = isPointDelete ? -11 : Math.max(-2, Math.round(firstTopPt * (96 / 72)) - 2);
               const dropCapFrameCount = (cluster.blocks || []).filter(b => state.doc.nodeAt(b.from)?.attrs?.wordDropCap).length;
               const effectiveBlockCount = Math.max(1, (cluster.blockCount || 1) - dropCapFrameCount);
               const metaText = cluster.previewOriginal
                 ? `正在查看修改前原样 · ${cluster.summary}`
                 : (effectiveBlockCount > 1 ? `${cluster.summary} · ${effectiveBlockCount} 块` : cluster.summary);
 
-              decorations.push(Decoration.widget(
-                anchorPos,
-                () => createBlockReviewWidget({
-                  id: cluster.id,
-                  label: metaText,
-                  barTopPx,
-                  isPointDelete,
-                  streaming: cluster.streaming,
-                  isActive,
-                  kind: cluster.kind,
-                  canCompare: cluster.canCompare,
-                  previewOriginal: cluster.previewOriginal,
-                  options,
-                }),
-                { side: 0, key: `ai-cluster-${cluster.id}-${cluster.streaming ? 's' : 'r'}-${isActive ? 'a' : 'i'}-${cluster.previewOriginal ? 'o' : 'n'}-${cluster.blockCount}-${barTopPx}` }
-              ));
+              const firstBlk = cluster.blocks?.[0] || null;
+              if (!firstBlk) {
+                const anchorPos = Math.max(0, Math.min(cluster.from, state.doc.content.size));
+                decorations.push(Decoration.widget(
+                  anchorPos,
+                  () => createBlockReviewWidget({
+                    id: cluster.id,
+                    label: metaText,
+                    barTopPx: -11,
+                    isPointDelete: true,
+                    streaming: cluster.streaming,
+                    isActive,
+                    kind: cluster.kind,
+                    canCompare: cluster.canCompare,
+                    previewOriginal: cluster.previewOriginal,
+                    options,
+                  }),
+                  { side: 0, key: `ai-cluster-${cluster.id}-pt-${isActive ? 'a' : 'i'}-${cluster.previewOriginal ? 'o' : 'n'}` }
+                ));
+              } else {
+                segs.forEach((seg, segIdx) => {
+                  const segFirst = seg?.[0];
+                  if (!segFirst) return;
+                  const segPmNode = state.doc.nodeAt(segFirst.from);
+                  const anchorPos = Math.max(0, Math.min(segFirst.from, state.doc.content.size));
+                  const isAtPageStart = anchorPos === 0 || Boolean(softBreakFroms?.has(anchorPos));
+                  const firstTopPt = (!isAtPageStart && segPmNode) ? getEffectiveBlockMarginsPt(segPmNode).before : 0;
+                  const barTopPx = Math.max(-2, Math.round(firstTopPt * (96 / 72)) - 2);
+                  decorations.push(Decoration.widget(
+                    anchorPos,
+                    () => createBlockReviewWidget({
+                      id: cluster.id,
+                      label: metaText,
+                      barTopPx,
+                      isPointDelete: false,
+                      isSecondary: segIdx > 0,
+                      streaming: cluster.streaming,
+                      isActive,
+                      kind: cluster.kind,
+                      canCompare: cluster.canCompare,
+                      previewOriginal: cluster.previewOriginal,
+                      options,
+                    }),
+                    { side: 0, key: `ai-cluster-${cluster.id}-seg${segIdx}-${cluster.streaming ? 's' : 'r'}-${isActive ? 'a' : 'i'}-${cluster.previewOriginal ? 'o' : 'n'}-${cluster.blockCount}-${barTopPx}` }
+                  ));
+                });
+              }
             }
 
             return DecorationSet.create(state.doc, decorations);

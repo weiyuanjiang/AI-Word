@@ -621,7 +621,9 @@ try {
   await page.locator('.document').waitFor();
 
   /// 配置 SK 与模型（并验证继承的旧版 SK 已自动激活底部模型选择器）
-  await page.locator('#ai-toggle-btn').click();
+  if (await page.locator('#ai-sidebar').isHidden()) {
+    await page.locator('#ai-toggle-btn').click();
+  }
   await page.locator('#ai-sidebar:not([hidden])').waitFor();
   assert.ok((await page.locator('#ai-model-trigger').textContent()).includes('deepseek-chat'), '继承的历史模型应直接显示在模型触发器上');
   await page.locator('#ai-sidebar [data-ai-cmd="openSettings"]').first().click();

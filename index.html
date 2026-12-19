@@ -47,7 +47,7 @@
       <div class="tab-strip">
         <nav id="tabs" role="tablist" aria-label="功能区"></nav>
         <div class="collaboration">
-          <button type="button" id="ai-toggle-btn" class="ai-entry-btn" title="打开/收起 AI 助手 (Alt+L)" aria-pressed="false"><i data-icon="Sparkles"></i><span>AI 助手</span><span id="ai-toggle-badge" class="ai-entry-badge" hidden>0</span></button>
+          <button type="button" id="ai-toggle-btn" class="ai-entry-btn is-active" title="打开/收起 AI 助手 (Alt+L)" aria-pressed="true"><i data-icon="Sparkles"></i><span>AI 助手</span><span id="ai-toggle-badge" class="ai-entry-badge" hidden>0</span></button>
           <button data-action="comments"><i data-icon="MessageSquare"></i>批注</button>
           <button data-menu="editingMode"><i data-icon="Pencil"></i><span id="edit-mode-label">编辑</span><i class="chevron" data-icon="ChevronDown"></i></button>
         </div>
@@ -113,9 +113,9 @@
         <aside id="side-pane" class="side-pane" aria-label="任务窗格" hidden></aside>
         <!-- @brief 合并结果的原文档和修订文档并排显示。 -->
         <aside id="comparison-sources" aria-label="源文档" hidden></aside>
-        <!-- @brief Cursor 风格右侧独立 AI 协作侧边栏，支持拖拽宽度且不干扰 Word 原生任务窗格。 -->
-        <div id="ai-resizer" class="ai-resizer" role="separator" aria-label="调整 AI 侧边栏宽度" aria-orientation="vertical" hidden></div>
-        <aside id="ai-sidebar" class="ai-sidebar" aria-label="AI 助手" hidden></aside>
+        <!-- @brief Cursor 风格右侧独立 AI 协作侧边栏，软件打开默认展开显示，支持拖拽宽度且不干扰 Word 原生任务窗格。 -->
+        <div id="ai-resizer" class="ai-resizer" role="separator" aria-label="调整 AI 侧边栏宽度" aria-orientation="vertical"></div>
+        <aside id="ai-sidebar" class="ai-sidebar" aria-label="AI 助手"></aside>
       </div>
       <footer class="status-bar" aria-label="状态栏">
         <div class="status-left">

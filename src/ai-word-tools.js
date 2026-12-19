@@ -3741,7 +3741,7 @@ export const WORD_MCP_TOOLS = [
       type: 'object',
       required: ['title'],
       properties: {
-        title: { type: 'string', description: '配图主题名称与无障碍描述，如「智能仓储 AGV 调度中心场景插图」' },
+        title: { type: 'string', description: '配图主题名称与无障碍描述，如「系统总体场景示意图」' },
         prompt: { type: 'string', description: '详细的视觉画面构图描述词（用于生图模型或自动构图参考）' },
         svgIllustration: {
           type: 'string',
@@ -6299,7 +6299,7 @@ export const WORD_MCP_TOOLS = [
       type: 'object',
       required: ['templateName'],
       properties: {
-        templateName: { type: 'string', description: '要保存到系统模版库的自定义模版名称，如 "AGV软件自测报告模版" 或 "公司标准技术方案"' },
+        templateName: { type: 'string', description: '要保存到系统模版库的自定义模版名称，如 "公司标准技术方案"' },
         badge: { type: 'string', description: '可选：4~6 字简短分类标签，如 "测试报告"、"技术规范"、"正式公文"' },
         description: { type: 'string', description: '可选：一句话版式摘要说明' },
         defaultOpenMode: {
@@ -6377,20 +6377,65 @@ export const WORD_MCP_TOOLS = [
 
 const FINAL_REPLY_SCHEMA_PROP = {
   type: 'string',
-  description: '可选（单步极速完成）：若本次工具调用（或本轮并行工具调用）已完整达成用户诉求、无需后续工具步骤，可直接在此填写给用户的 1-2 句简短完成说明，系统将立即结束本轮任务，省去二次往返等待；若还需继续调用其他工具则留空。',
+  description: '单轮完结时填1-2句中文总结；需多轮核验则留空',
 };
 
+function compactDescriptionText(raw, maxLen) {
+  let s = String(raw || '')
+    .replace(/\s+/g, ' ')
+    // 剔除冗长的括号举例与枚举复述，保留核心字段语义、单位与约束
+    .replace(/（(?:例如|如[：:\s]|可选[：:\s]|比如|示例)[^）]*）/g, '')
+    .replace(/\((?:e\.g\.|for example)[^)]*\)/gi, '')
+    .trim();
+  if (!s || s.length <= maxLen) return s;
+  const firstClause = s.split(/[。；]/)[0]?.trim() || s;
+  if (firstClause.length >= 6 && firstClause.length <= maxLen + 6) {
+    return firstClause;
+  }
+  const cutSlice = s.slice(0, maxLen);
+  const punctIdx = Math.max(cutSlice.lastIndexOf('，'), cutSlice.lastIndexOf('、'), cutSlice.lastIndexOf(' '));
+  if (punctIdx >= Math.floor(maxLen * 0.55)) {
+    return cutSlice.slice(0, punctIdx).trim();
+  }
+  return cutSlice.trim();
+}
+
+function compactSchemaForWire(node, depth = 0) {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(item => compactSchemaForWire(item, depth));
+  const out = {};
+  const hasEnum = Array.isArray(node.enum) && node.enum.length > 0;
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'description' && typeof v === 'string') {
+      const limit = hasEnum ? 18 : (depth <= 1 ? 34 : 24);
+      const trimmed = compactDescriptionText(v, limit);
+      if (trimmed) out.description = trimmed;
+    } else if (k === 'properties' && v && typeof v === 'object') {
+      const props = {};
+      for (const [pk, pv] of Object.entries(v)) {
+        props[pk] = compactSchemaForWire(pv, depth + 1);
+      }
+      out.properties = props;
+    } else if (k === 'items' && v && typeof v === 'object') {
+      out.items = compactSchemaForWire(v, depth + 1);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 /**
- * @brief 导出提供给大模型的标准 MCP Tool Schema 数组（支持按只读模式筛选、简单任务自动轻量工具集筛选、自动注入单轮收尾参数 finalReply 与外部 MCP 工具合并）。
+ * @brief 导出提供给大模型的标准 MCP Tool Schema 数组（自动执行无损紧凑化，大幅降低首字 TTFT 预填充耗时）。
  */
-export function getWordToolSchemas(extraTools = [], { readOnlyOnly = false, leanToolNames = null, enableFinalReplyShortcut = false } = {}) {
+export function getWordToolSchemas(extraTools = [], { readOnlyOnly = false, leanToolNames = null, enableFinalReplyShortcut = false, compact = true } = {}) {
   const all = [...WORD_MCP_TOOLS, ...extraTools];
   let filtered = readOnlyOnly ? all.filter(t => t.readOnly === true) : all;
   if (!readOnlyOnly && leanToolNames instanceof Set && leanToolNames.size > 0) {
     filtered = filtered.filter(t => leanToolNames.has(t.name) || extraTools.includes(t));
   }
   return filtered.map(t => {
-    let schema = t.inputSchema;
+    let schema = compact ? compactSchemaForWire(t.inputSchema, 0) : t.inputSchema;
     if (enableFinalReplyShortcut && !t.readOnly && schema && schema.type === 'object') {
       schema = {
         ...schema,
@@ -6402,7 +6447,7 @@ export function getWordToolSchemas(extraTools = [], { readOnlyOnly = false, lean
     }
     return {
       name: t.name,
-      description: t.description,
+      description: compact ? compactDescriptionText(t.description, 58) : t.description,
       inputSchema: schema,
     };
   });

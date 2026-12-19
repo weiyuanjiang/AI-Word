@@ -988,10 +988,27 @@ const PageSpacers = Extension.create({
     return [new Plugin({
       key: pageKey,
       state: {
-        init: () => ({ key:'', decorations:DecorationSet.empty }),
+        init: () => ({ key:'', decorations:DecorationSet.empty, blockBreakFroms: new Set() }),
         apply(transaction, previous) {
           const layout = transaction.getMeta(pageKey);
-          if (!layout) return { key:transaction.docChanged ? '' : previous.key, decorations:previous.decorations.map(transaction.mapping,transaction.doc) };
+          if (!layout) {
+            const prevBreaks = previous.blockBreakFroms || new Set();
+            let nextBreaks = prevBreaks;
+            if (transaction.docChanged && prevBreaks.size) {
+              nextBreaks = new Set();
+              const maxPos = transaction.doc.content.size;
+              for (const pos of prevBreaks) {
+                nextBreaks.add(Math.max(0, Math.min(transaction.mapping.map(pos, 1), maxPos)));
+              }
+            }
+            return { key:transaction.docChanged ? '' : previous.key, decorations:previous.decorations.map(transaction.mapping,transaction.doc), blockBreakFroms: nextBreaks };
+          }
+          const blockBreakFroms = new Set();
+          for (const g of layout.gaps) {
+            if (!g.columns && !g.cellSplit && !g.inlineSpacer && !g.listSpacer && !g.to) {
+              blockBreakFroms.add(g.from);
+            }
+          }
           const decorations = layout.gaps.flatMap(({ from, to, height, columns, headers = [], cellSplit, inlineSpacer, listSpacer }) => {
             if (inlineSpacer || listSpacer) {
               return [Decoration.widget(from, () => {
@@ -1046,7 +1063,7 @@ const PageSpacers = Extension.create({
             decorations.push(Decoration.node(from,to,{'data-word-section-flow':'vertical',style:`writing-mode:${writingMode};text-orientation:${textOrientation}`}));
           }
           for (const [from,to,style] of layout.inlineRuns) decorations.push(Decoration.inline(from,to,{class:style}));
-          return { key:layout.key,decorations:DecorationSet.create(transaction.doc,decorations) };
+          return { key:layout.key,decorations:DecorationSet.create(transaction.doc,decorations), blockBreakFroms };
         },
       },
       props: { decorations: state => pageKey.getState(state).decorations },
@@ -1311,7 +1328,7 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
       blocks.push({ node,start,isBreak,isFloatedBlock,floatHeight,inside,topMargin,bottomMargin,bodyAndBottom,blockSize,table,fnHeight,slices });
     });
     const addGap = (from,to=null,columns=null,headers=[],extraFlags=null) => {
-      const size = Math.round((remaining+pageFnReserved+pageHeight-height+gap)*100)/100;
+      const size = Math.max(0, Math.round((remaining+pageFnReserved+pageHeight-height+gap)*100)/100);
       gaps.push({ from,to,height:size,columns,headers,...(extraFlags||{}) });
       pages++;
       pageHasFootnotes = false;
@@ -1328,24 +1345,30 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
         const {groups:rows,headers,firstBodyGroup}=table;
         if (rows.some(row => !row.splittable && row.size > height + 4)) { continuous=true; break; }
         const headerSize = headers.reduce((sum,row)=>sum+row.size,0);
-        if (headers.length && remaining<height-1) {
-          const firstSize = rows.slice(0,firstBodyGroup+1).reduce((sum,row)=>sum+row.size,0);
-          if (firstSize<=height && firstSize>remaining+1) addGap(start);
-        }
-        for (const [offset,row] of rows.entries()) {
-          if (remaining+1<row.size) {
-            const sp = row.splittable;
-            const firstBlockNeeded = sp
-              ? Math.max(sp.padTop + sp.blocks[0].size, sp.otherMaxH)
-              : Infinity;
-            if (!sp || firstBlockNeeded > remaining + 1) {
-              if (offset) {
-                const repeat = offset>=firstBodyGroup && (sp ? firstBlockNeeded : row.size)+headerSize<=height+1 ? headers : [];
-                addGap(row.from,null,row.columns,repeat);
-              } else {
-                addGap(start);
+          if (remaining < height - 1 && topMargin > 0) {
+            const firstSize = topMargin + rows.slice(0,firstBodyGroup+1).reduce((sum,row)=>sum+row.size,0);
+            if (headers.length && firstSize<=height && firstSize>remaining+1) addGap(start);
+          } else if (headers.length && remaining<height-1) {
+            const firstSize = rows.slice(0,firstBodyGroup+1).reduce((sum,row)=>sum+row.size,0);
+            if (firstSize<=height && firstSize>remaining+1) addGap(start);
+          }
+          let tableTopConsumed = remaining >= height - 1 || topMargin <= 0;
+          for (const [offset,row] of rows.entries()) {
+            const rowEffective = (!tableTopConsumed && offset === 0) ? (row.size + topMargin) : row.size;
+            if (remaining+1<rowEffective) {
+              const sp = row.splittable;
+              const firstBlockNeeded = sp
+                ? ((!tableTopConsumed && offset === 0 ? topMargin : 0) + Math.max(sp.padTop + sp.blocks[0].size, sp.otherMaxH))
+                : Infinity;
+              if (!sp || firstBlockNeeded > remaining + 1) {
+                if (offset) {
+                  const repeat = offset>=firstBodyGroup && (sp ? firstBlockNeeded : row.size)+headerSize<=height+1 ? headers : [];
+                  addGap(row.from,null,row.columns,repeat);
+                } else {
+                  addGap(start);
+                  tableTopConsumed = true;
+                }
               }
-            }
             if (remaining + 1 < row.size) {
               if (!sp) { continuous = true; break; }
               let sliceUsed = sp.padTop;
@@ -1392,6 +1415,10 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
               continue;
             }
           }
+          if (!tableTopConsumed) {
+            remaining -= topMargin;
+            tableTopConsumed = true;
+          }
           remaining -= row.size;
         }
         if (continuous) break;
@@ -1411,9 +1438,9 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
           if (si > 0 && remaining + 1 < sl.size) {
             addGap(sl.from, null, null, [], sl.listSpacer ? { listSpacer: true } : { inlineSpacer: true });
           }
-          remaining = Math.max(0, remaining - (preTop + slCost));
+          remaining -= (preTop + slCost);
         }
-        remaining = Math.max(0, remaining - bottomMargin);
+        remaining -= bottomMargin;
         continue;
       }
       const effectiveSelf = atPageTop ? bodyAndBottom : blockSize;
@@ -1447,10 +1474,10 @@ export function paginateEditor(editor, metrics, snapCharacters = false, sectionD
         const appliedFn = (pageHasFootnotes ? 0 : 18) + fnHeight;
         pageHasFootnotes = true;
         pageFnReserved += appliedFn;
-        remaining = Math.max(0, remaining - appliedFn);
+        remaining -= appliedFn;
       }
       const nowAtPageTop = remaining >= height - 1;
-      remaining = Math.max(0, remaining - (nowAtPageTop ? bodyAndBottom : blockSize));
+      remaining -= (nowAtPageTop ? bodyAndBottom : blockSize);
     }
   }
   if (continuous) {
@@ -1675,7 +1702,7 @@ export function createEditor(element, content, callbacks) {
     extensions: [StarterKit.configure({ underline: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
       TextStyleKit.configure({ lineHeight: false, fontFamily: false }), WordRunFont, TextAlign.configure({ types: ['heading', 'paragraph'] }), Highlight.configure({ multicolor: true }),
       WordImage.configure({ inline: true, allowBase64: true }), WordTextBox, WordGroup, WordSmartArt, WordOle, WordChart, WordModel3D, WordInk, TableKit.configure({ table: { resizable: true, View: WordTableView } }),
-      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordParagraphBorderMerge, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, AiChange, AiDiffDecorations.configure({ onAcceptHunk: callbacks.onAcceptAiHunk, onRejectHunk: callbacks.onRejectAiHunk, onCompareHunk: callbacks.onCompareAiHunk, onFocusHunk: callbacks.onFocusAiHunk }), WordBlockRevisions, WordSectionLayout, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents.configure({pageAt:callbacks.pageAt}), WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
+      Subscript, Superscript, WordUnderline, WordTextEffects, WordParagraph, WordParagraphBorderMerge, WordCharacterSpacing, WordCharacterBorder, WordNumbering, TableFormatting, PageBreak, CommentAnchor, Revision, AiChange, AiDiffDecorations.configure({ onAcceptHunk: callbacks.onAcceptAiHunk, onRejectHunk: callbacks.onRejectAiHunk, onCompareHunk: callbacks.onCompareAiHunk, onFocusHunk: callbacks.onFocusAiHunk, pagePluginKey: pageKey }), WordBlockRevisions, WordSectionLayout, Bookmark, Footnote, MergeField, WordField, WordEquation, WordContentControl, TableOfContents.configure({pageAt:callbacks.pageAt}), WordTocTab, SearchDecoration, RibbonPreview, FormattingMarks, PageSpacers, WordColumns,
       TrackTyping.configure({ enabled:callbacks.trackTyping, formatting:callbacks.trackFormatting||(()=>true),author:callbacks.revisionAuthor || (()=>'作者') }), WordObjectLayout],
     editorProps: {
       attributes: { class: 'document', 'aria-label': '文档正文', spellcheck: 'true' },

@@ -1346,6 +1346,20 @@ fn is_temperature_rejected_error(status: u16, err_text: &str) -> bool {
             || lower.contains("not allowed"))
 }
 
+/// 判断上游 HTTP 400/422 错误文本是否因 `cache_control` 或 `system` 缓存块格式不被老旧中转支持导致。
+fn is_prompt_cache_rejected_error(status: u16, err_text: &str) -> bool {
+    if status != 400 && status != 422 {
+        return false;
+    }
+    let lower = err_text.to_ascii_lowercase();
+    lower.contains("cache_control")
+        || lower.contains("ephemeral")
+        || (lower.contains("system")
+            && (lower.contains("expected a string")
+                || lower.contains("must be a string")
+                || lower.contains("cannot unmarshal array")))
+}
+
 #[derive(Debug, Clone)]
 struct ThinkingSlot {
     block_type: String,
@@ -1363,6 +1377,7 @@ async fn send_ai_protocol_request(
     model: &str,
     temperature: Option<f64>,
     fast_mode: bool,
+    use_prompt_cache: bool,
     messages: &[Value],
     tools: &[Value],
     tool_choice: &Value,
@@ -1568,25 +1583,39 @@ async fn send_ai_protocol_request(
             body["temperature"] = json!(temp);
         }
         if !system_text.is_empty() {
-            body["system"] = Value::String(system_text);
+            if use_prompt_cache {
+                body["system"] = json!([{
+                    "type": "text",
+                    "text": system_text,
+                    "cache_control": { "type": "ephemeral" }
+                }]);
+            } else {
+                body["system"] = Value::String(system_text);
+            }
         }
         if !tools.is_empty() {
-            body["tools"] = Value::Array(
-                tools
-                    .iter()
-                    .map(|t| {
-                        let raw_schema = t
-                            .get("inputSchema")
-                            .cloned()
-                            .unwrap_or_else(|| json!({"type":"object","properties":{}}));
-                        json!({
-                            "name": t.get("name").and_then(Value::as_str).unwrap_or(""),
-                            "description": t.get("description").and_then(Value::as_str).unwrap_or(""),
-                            "input_schema": sanitize_standard_json_schema(&raw_schema),
-                        })
+            let mut tool_defs: Vec<Value> = tools
+                .iter()
+                .map(|t| {
+                    let raw_schema = t
+                        .get("inputSchema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+                    json!({
+                        "name": t.get("name").and_then(Value::as_str).unwrap_or(""),
+                        "description": t.get("description").and_then(Value::as_str).unwrap_or(""),
+                        "input_schema": sanitize_standard_json_schema(&raw_schema),
                     })
-                    .collect(),
-            );
+                })
+                .collect();
+            if use_prompt_cache {
+                if let Some(last_tool) = tool_defs.last_mut() {
+                    if let Some(obj) = last_tool.as_object_mut() {
+                        obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                    }
+                }
+            }
+            body["tools"] = Value::Array(tool_defs);
         }
 
         state
@@ -1958,6 +1987,20 @@ async fn run_ai_stream_task(
     } else {
         Some(temperature)
     };
+    let initial_prompt_cache = proto == "anthropic";
+
+    state.emit_to_window(
+        window_id,
+        "ai:stream-event",
+        &json!({
+            "requestId": request_id,
+            "type": "phase",
+            "phase": "connecting",
+            "proto": proto,
+            "model": model,
+            "toolCount": tools.len(),
+        }),
+    );
 
     let first_res = send_ai_protocol_request(
         state,
@@ -1967,6 +2010,7 @@ async fn run_ai_stream_task(
         model,
         initial_temp,
         fast_mode,
+        initial_prompt_cache,
         messages,
         tools,
         tool_choice,
@@ -1981,16 +2025,33 @@ async fn run_ai_stream_task(
             && err_text.to_ascii_lowercase().contains("thinking");
         let has_images = messages.iter().any(|m| !extract_message_images(m).is_empty());
         let vision_rejected = has_images && is_vision_unsupported_error(status, &err_text);
+        let cache_rejected =
+            initial_prompt_cache && is_prompt_cache_rejected_error(status, &err_text);
 
-        // 若中转站或新模型因不支持/已弃用 `temperature`、`thinkingConfig` 或纯文本模型不支持视觉块返回 400/422，自动剔除可选字段透明重试一次！
+        // 若中转站或新模型因不支持/已弃用 `temperature`、`thinkingConfig`、`cache_control` 或纯文本模型不支持视觉块返回 400/422，自动剔除可选字段透明重试一次！
         if (initial_temp.is_some() && is_temperature_rejected_error(status, &err_text))
             || thinking_cfg_rejected
             || vision_rejected
+            || cache_rejected
         {
+            state.emit_to_window(
+                window_id,
+                "ai:stream-event",
+                &json!({
+                    "requestId": request_id,
+                    "type": "phase",
+                    "phase": "retrying",
+                }),
+            );
             let retry_temp = if is_temperature_rejected_error(status, &err_text) {
                 None
             } else {
                 initial_temp
+            };
+            let retry_cache = if cache_rejected {
+                false
+            } else {
+                initial_prompt_cache
             };
             let stripped_msgs: Vec<Value>;
             let retry_msgs: &[Value] = if vision_rejected {
@@ -2016,6 +2077,7 @@ async fn run_ai_stream_task(
                 model,
                 retry_temp,
                 false,
+                retry_cache,
                 retry_msgs,
                 tools,
                 tool_choice,
@@ -2057,6 +2119,16 @@ async fn run_ai_stream_task(
         first_res
     };
 
+    state.emit_to_window(
+        window_id,
+        "ai:stream-event",
+        &json!({
+            "requestId": request_id,
+            "type": "phase",
+            "phase": "connected",
+        }),
+    );
+
     let mut full_text = String::new();
     let mut full_reasoning = String::new();
     let mut finish_reason = "stop".to_string();
@@ -2064,6 +2136,9 @@ async fn run_ai_stream_task(
     let mut thinking_slots: BTreeMap<usize, ThinkingSlot> = BTreeMap::new();
     let mut gemini_calls: Vec<Value> = Vec::new();
     let mut last_progress_at: HashMap<usize, Instant> = HashMap::new();
+    let mut has_emitted_token = false;
+    let mut last_heartbeat_at = Instant::now();
+    let mut heartbeat_count: u32 = 0;
 
     let mut emit_tool_progress = |idx: usize, id: &str, name: &str, raw_args: &str, force: bool| {
         if name.is_empty() {
@@ -2072,7 +2147,7 @@ async fn run_ai_stream_task(
         let now = Instant::now();
         if !force {
             if let Some(prev) = last_progress_at.get(&idx) {
-                if now.duration_since(*prev) < Duration::from_millis(65) {
+                if now.duration_since(*prev) < Duration::from_millis(40) {
                     return;
                 }
             }
@@ -2131,7 +2206,27 @@ async fn run_ai_stream_task(
             let raw_line = line_buffer[..nl_pos].trim().to_string();
             line_buffer.drain(..=nl_pos);
 
-            if raw_line.is_empty() || !raw_line.starts_with("data:") {
+            if raw_line.is_empty() {
+                continue;
+            }
+            if !raw_line.starts_with("data:") {
+                if !has_emitted_token
+                    && (raw_line.starts_with(':') || raw_line.starts_with("event:"))
+                    && last_heartbeat_at.elapsed() >= Duration::from_millis(750)
+                {
+                    last_heartbeat_at = Instant::now();
+                    heartbeat_count = heartbeat_count.saturating_add(1);
+                    state.emit_to_window(
+                        window_id,
+                        "ai:stream-event",
+                        &json!({
+                            "requestId": request_id,
+                            "type": "phase",
+                            "phase": "heartbeat",
+                            "beat": heartbeat_count,
+                        }),
+                    );
+                }
                 continue;
             }
             let data = raw_line[5..].trim();
@@ -2177,6 +2272,26 @@ async fn run_ai_stream_task(
 
             if proto == "anthropic" {
                 let ev_type = parsed.get("type").and_then(Value::as_str).unwrap_or("");
+                if ev_type == "message_start" || ev_type == "ping" {
+                    if !has_emitted_token
+                        && (ev_type == "message_start"
+                            || last_heartbeat_at.elapsed() >= Duration::from_millis(750))
+                    {
+                        last_heartbeat_at = Instant::now();
+                        heartbeat_count = heartbeat_count.saturating_add(1);
+                        state.emit_to_window(
+                            window_id,
+                            "ai:stream-event",
+                            &json!({
+                                "requestId": request_id,
+                                "type": "phase",
+                                "phase": "heartbeat",
+                                "beat": heartbeat_count,
+                            }),
+                        );
+                    }
+                    continue;
+                }
                 if ev_type == "content_block_start" {
                     if let Some(cb) = parsed.get("content_block") {
                         let cb_type = cb.get("type").and_then(Value::as_str).unwrap_or("");
@@ -2199,6 +2314,7 @@ async fn run_ai_stream_task(
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
+                            has_emitted_token = true;
                             emit_tool_progress(idx, &id, &name, "", true);
                             tool_slots.insert(
                                 idx,
@@ -2232,6 +2348,7 @@ async fn run_ai_stream_task(
                                 .unwrap_or("")
                                 .to_string();
                             if !init_thinking.is_empty() {
+                                has_emitted_token = true;
                                 full_reasoning.push_str(&init_thinking);
                                 state.emit_to_window(
                                     window_id,
@@ -2270,6 +2387,7 @@ async fn run_ai_stream_task(
                                         .and_then(Value::as_str)
                                         .unwrap_or(""),
                                 );
+                                has_emitted_token = true;
                                 emit_tool_progress(
                                     idx,
                                     &slot.id,
@@ -2288,6 +2406,7 @@ async fn run_ai_stream_task(
                                     }
                                 }
                                 if !thinking.is_empty() {
+                                    has_emitted_token = true;
                                     full_reasoning.push_str(thinking);
                                     state.emit_to_window(
                                         window_id,
@@ -2311,6 +2430,7 @@ async fn run_ai_stream_task(
                             }
                         } else if let Some(text) = delta.get("text").and_then(Value::as_str) {
                             if !text.is_empty() {
+                                has_emitted_token = true;
                                 full_text.push_str(text);
                                 state.emit_to_window(
                                     window_id,
@@ -2410,6 +2530,7 @@ async fn run_ai_stream_task(
                             }
                             if let Some(text) = part.get("text").and_then(Value::as_str) {
                                 if !text.is_empty() {
+                                    has_emitted_token = true;
                                     if is_thought {
                                         full_reasoning.push_str(text);
                                         state.emit_to_window(
@@ -2445,6 +2566,7 @@ async fn run_ai_stream_task(
                                         let id =
                                             format!("call_{}", &Uuid::new_v4().to_string()[..8]);
                                         let idx = gemini_calls.len();
+                                        has_emitted_token = true;
                                         emit_tool_progress(idx, &id, name, &raw_args, true);
                                         let mut call_obj = json!({
                                             "id": id,
@@ -2474,9 +2596,12 @@ async fn run_ai_stream_task(
                     let reasoning = delta
                         .get("reasoning_content")
                         .or_else(|| delta.get("reasoning"))
+                        .or_else(|| delta.get("thinking"))
+                        .or_else(|| delta.get("thought"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if !reasoning.is_empty() {
+                        has_emitted_token = true;
                         full_reasoning.push_str(reasoning);
                         state.emit_to_window(
                             window_id,
@@ -2490,6 +2615,7 @@ async fn run_ai_stream_task(
                     }
                     if let Some(content) = delta.get("content").and_then(Value::as_str) {
                         if !content.is_empty() {
+                            has_emitted_token = true;
                             full_text.push_str(content);
                             state.emit_to_window(
                                 window_id,
@@ -2517,6 +2643,7 @@ async fn run_ai_stream_task(
                                 extra_content: None,
                                 thought_signature: None,
                             });
+                            let prev_name_empty = slot.name.is_empty();
                             if let Some(id) = tc.get("id").and_then(Value::as_str) {
                                 if !id.is_empty() {
                                     slot.id = id.to_string();
@@ -2543,12 +2670,15 @@ async fn run_ai_stream_task(
                                     slot.raw_arguments.push_str(a);
                                 }
                             }
+                            if !slot.name.is_empty() {
+                                has_emitted_token = true;
+                            }
                             emit_tool_progress(
                                 idx,
                                 &slot.id,
                                 &slot.name,
                                 &slot.raw_arguments,
-                                is_new,
+                                is_new || (prev_name_empty && !slot.name.is_empty()),
                             );
                         }
                     }
@@ -2741,5 +2871,19 @@ mod tests {
             r#"{"error":"unknown variant `image_url`, expected a string"}"#
         ));
         assert!(!is_vision_unsupported_error(400, "invalid api key"));
+    }
+
+    #[test]
+    fn test_prompt_cache_rejected_error_detection() {
+        assert!(is_prompt_cache_rejected_error(
+            400,
+            r#"{"error":{"message":"Extra inputs are not permitted: cache_control"}}"#
+        ));
+        assert!(is_prompt_cache_rejected_error(
+            422,
+            r#"{"error":{"message":"system: expected a string, got array"}}"#
+        ));
+        assert!(!is_prompt_cache_rejected_error(401, "cache_control"));
+        assert!(!is_prompt_cache_rejected_error(400, "invalid api key"));
     }
 }

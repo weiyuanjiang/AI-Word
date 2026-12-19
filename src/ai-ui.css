@@ -145,7 +145,9 @@ body.dark .collaboration .ai-entry-btn:not(.is-active) {
 /* ------------------------------------------------------------------ */
 /* 2. 文档内柔和连续块底纹与块级审阅栏（无红绿字符删除线干扰，确认后完全消隐） */
 /* ------------------------------------------------------------------ */
-.document {
+.page > .document {
+  position: relative;
+  z-index: 1;
   isolation: isolate;
 }
 .document span[data-ai-change] {
@@ -155,14 +157,56 @@ body.dark .collaboration .ai-entry-btn:not(.is-active) {
   animation: ai-stream-pulse 1.15s ease-in-out infinite;
 }
 
-/* 同属一个变动块的连续段落通过 ::before 在段落间距（margin）上无缝桥接为同一块极淡柔和底色，确认接受后完全消失，且 0px 影响 Word A4 分页计算 */
+/* 跨页拆分的待审阅块（含跨页表格、跨页列表、跨页长段落）立即关闭整块贯穿伪元素，改由页级切片层 .ai-split-diff-overlay 在每一页正文区内独立绘制圆角柔和底纹，绝不越过页脚页码、灰色页隙与下一页页眉 */
+.canvas.page-flow .document .ai-diff-block:has(.word-table-page-gap, .word-cell-page-gap, .word-list-page-gap, .word-inline-page-spacer)::before {
+  display: none !important;
+}
+.page > .ai-split-diff-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+.page > .ai-split-diff-overlay > .ai-split-diff-slice {
+  position: absolute;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--page-color, #ffffff) 96.8%, #64748b 3.2%);
+  border-left: 2px solid color-mix(in srgb, var(--page-color, #ffffff) 74%, #6366f1 26%);
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.page > .ai-split-diff-overlay > .ai-split-diff-slice.is-active {
+  background: color-mix(in srgb, var(--page-color, #ffffff) 95.2%, #6366f1 4.8%);
+  border-left-color: color-mix(in srgb, var(--page-color, #ffffff) 48%, #6366f1 52%);
+}
+.page > .ai-split-diff-overlay > .ai-split-diff-slice.is-comparing {
+  background: color-mix(in srgb, var(--page-color, #ffffff) 93.8%, #64748b 6.2%);
+  border-left-color: #64748b;
+}
+.page > .ai-split-diff-overlay > .ai-split-diff-slice.is-delete {
+  background: color-mix(in srgb, var(--page-color, #ffffff) 94%, #94a3b8 6%);
+  border-left-color: #94a3b8;
+}
+body.dark .page > .ai-split-diff-overlay > .ai-split-diff-slice {
+  background: color-mix(in srgb, var(--page-color, #1e1e1e) 94%, #818cf8 6%);
+  border-left-color: color-mix(in srgb, var(--page-color, #1e1e1e) 58%, #818cf8 42%);
+}
+body.dark .page > .ai-split-diff-overlay > .ai-split-diff-slice.is-active {
+  background: color-mix(in srgb, var(--page-color, #1e1e1e) 91%, #818cf8 9%);
+  border-left-color: #818cf8;
+}
+
+/* 同属一个变动块的同页连续段落通过 ::before 在段落间距（margin）上无缝桥接为同一块极淡柔和底色，确认接受后完全消失，且 0px 影响 Word A4 分页计算 */
 .document .tableWrapper.ai-diff-block {
   overflow: visible;
 }
 .document .ai-diff-block {
   position: relative;
-  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 96.4%, #64748b 3.6%);
-  --ai-pending-bar: color-mix(in srgb, var(--page-color, #ffffff) 72%, #6366f1 28%);
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 96.8%, #64748b 3.2%);
+  --ai-pending-bar: color-mix(in srgb, var(--page-color, #ffffff) 74%, #6366f1 26%);
 }
 .document .ai-diff-block::before {
   content: '';
@@ -189,20 +233,22 @@ body.dark .collaboration .ai-entry-btn:not(.is-active) {
 .document .ai-diff-block-single::before {
   border-radius: 5px;
 }
-.document .ai-diff-block-active {
-  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 94.8%, #6366f1 5.2%);
+.document .ai-diff-block-active,
+.document .ai-diff-block:hover {
+  --ai-pending-tint: color-mix(in srgb, var(--page-color, #ffffff) 95.2%, #6366f1 4.8%);
   --ai-pending-bar: color-mix(in srgb, var(--page-color, #ffffff) 48%, #6366f1 52%);
 }
 body.dark .document .ai-diff-block {
   --ai-pending-tint: color-mix(in srgb, var(--page-color, #1e1e1e) 94%, #818cf8 6%);
   --ai-pending-bar: color-mix(in srgb, var(--page-color, #1e1e1e) 58%, #818cf8 42%);
 }
-body.dark .document .ai-diff-block-active {
+body.dark .document .ai-diff-block-active,
+body.dark .document .ai-diff-block:hover {
   --ai-pending-tint: color-mix(in srgb, var(--page-color, #1e1e1e) 91%, #818cf8 9%);
   --ai-pending-bar: #818cf8;
 }
 
-/* 零占位高度（height: 0）且外置于 A4 右页边距空白区的轻量审阅胶囊：绝不遮挡正文任何一行一字，0px 影响 Word 分页计算 */
+/* 零占位高度（height: 0）且内敛停靠在变动块右上角边缘的精巧审阅胶囊：绝不越出窄页边距 A4 纸边界，0px 影响 Word 分页计算 */
 .document .ai-block-bar {
   position: relative;
   display: block;
@@ -228,34 +274,55 @@ body.dark .document .ai-diff-block-active {
 }
 .document .ai-block-bar-inner {
   position: absolute;
-  left: calc(100% + 10px);
-  top: var(--ai-bar-top, 0px);
+  left: auto;
+  right: calc(-1 * min(96px, max(6px, calc(var(--margin-right, 31.8mm) - 8px))));
+  top: calc(var(--ai-bar-top, 0px) - 8px);
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding: 2px;
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(8px);
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
-  transition: box-shadow 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+  border: 1px solid rgba(15, 23, 42, 0.11);
+  box-shadow: 0 2px 7px rgba(15, 23, 42, 0.07), 0 1px 2px rgba(15, 23, 42, 0.03);
+  opacity: 0.92;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+}
+body.dark .document .ai-block-bar-inner {
+  background: rgba(31, 34, 42, 0.95);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+/* 跨页批量修改的非首段分块（如第 4 页的「4. 常用命令速查」）：静默时隐藏重复按钮保持版面清爽，鼠标移入该块或胶囊时即刻浮现就地操作！ */
+.document .ai-block-bar.is-secondary:not(.is-active):not(:hover):not(:has(+ .ai-diff-block:hover)) .ai-block-bar-inner {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
 }
 .canvas:is(.web-mode, .draft-mode, .outline-mode) .document .ai-block-bar-inner {
   left: auto;
   right: 2px;
-  top: calc(var(--ai-bar-top, 0px) - 26px);
+  top: calc(var(--ai-bar-top, 0px) - 22px);
 }
 .document .ai-block-bar:hover,
-.document .ai-block-bar.is-active {
+.document .ai-block-bar.is-active,
+.document .ai-block-bar:has(+ .ai-diff-block:hover) {
   z-index: 12;
 }
 .document .ai-block-bar.is-active .ai-block-bar-inner,
-.document .ai-block-bar:hover .ai-block-bar-inner {
+.document .ai-block-bar:hover .ai-block-bar-inner,
+.document .ai-block-bar:has(+ .ai-diff-block:hover) .ai-block-bar-inner {
+  opacity: 1;
   background: #ffffff;
   border-color: rgba(79, 70, 229, 0.34);
   box-shadow: 0 4px 12px rgba(79, 70, 229, 0.14);
+}
+body.dark .document .ai-block-bar.is-active .ai-block-bar-inner,
+body.dark .document .ai-block-bar:hover .ai-block-bar-inner,
+body.dark .document .ai-block-bar:has(+ .ai-diff-block:hover) .ai-block-bar-inner {
+  background: #272b35;
+  border-color: rgba(129, 140, 248, 0.45);
 }
 .document .ai-block-bar.is-streaming .ai-block-bar-inner {
   padding: 4px 8px;
@@ -1727,29 +1794,101 @@ body.ai-sidebar-open .toast {
 .ai-thought-body::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(100, 116, 139, 0.24); }
 
 .ai-live-stream {
-  border-radius: 9px;
+  border-radius: 10px;
   border: 1px solid var(--ai-accent-border);
   background: var(--ai-surface);
   overflow: hidden;
   box-shadow: var(--ai-shadow-sm);
 }
+.ai-live-context-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--ai-ink-3);
+  background: var(--ai-surface-2);
+  border-bottom: 1px solid var(--ai-border);
+}
+.ai-live-context-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ai-live-stream-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 7px 10px;
   background: var(--ai-accent-soft);
   font-size: 11.5px;
   font-weight: 600;
   color: var(--ai-accent);
 }
+.ai-live-phase-tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(79, 70, 229, 0.14);
+  color: var(--ai-accent);
+}
 .ai-live-stream-title {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ai-live-elapsed {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: Consolas, "SFMono-Regular", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ai-ink-3);
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(99, 102, 241, 0.16);
+}
+.theme-dark .ai-live-elapsed {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: rgba(129, 140, 248, 0.22);
+}
+.ai-live-progress-track {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  background: rgba(99, 102, 241, 0.12);
+  overflow: hidden;
+}
+.ai-live-progress-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 42%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent 0%, var(--ai-accent) 55%, rgba(129, 140, 248, 0.85) 100%);
+  animation: ai-live-shimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes ai-live-shimmer {
+  0% { transform: translateX(-105%); }
+  100% { transform: translateX(250%); }
+}
+.ai-live-hint {
+  padding: 5px 10px 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ai-ink-3);
+  background: var(--ai-surface);
+  border-top: 1px dashed var(--ai-border);
+}
 .ai-live-stream-body {
-  max-height: 112px;
+  max-height: 120px;
   overflow-y: auto;
   padding: 7px 10px;
   font-size: 11.5px;
@@ -1758,6 +1897,9 @@ body.ai-sidebar-open .toast {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   background: linear-gradient(180deg, rgba(249, 250, 251, 0.7) 0%, var(--ai-surface) 22%);
+}
+.theme-dark .ai-live-stream-body {
+  background: var(--ai-surface);
 }
 .ai-live-stream-body::-webkit-scrollbar { width: 4px; }
 .ai-live-stream-body::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(100, 116, 139, 0.25); }
@@ -2486,71 +2628,96 @@ body.ai-sidebar-open .toast {
   display: block;
 }
 
-.ai-showcase-section {
-  width: 100%;
+.ai-welcome-sub {
+  margin: -2px 0 4px;
+  font-size: 12px;
+  color: var(--ai-ink-3);
+}
+
+/* ---------------- 模型厂商（哪家）→ 具体模型（哪一款）两级分类选择器 ---------------- */
+.ai-settings-nav-title.is-sub {
   margin-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  text-align: left;
+  padding-top: 10px;
+  border-top: 1px solid var(--ai-border);
 }
-.ai-showcase-head {
+
+.ai-model-vendor-bar,
+.ai-cfg-vendor-pills {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--ai-ink-2);
-  padding: 0 2px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ai-border);
+  background: var(--ai-surface-2);
 }
-.ai-showcase-head .icon { width: 13px; height: 13px; color: var(--ai-accent); }
-.ai-showcase-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.ai-cfg-vendor-pills {
+  padding: 6px 8px;
+  border: 1px solid var(--ai-border);
+  border-radius: 8px;
+  margin-bottom: 6px;
 }
-.ai-showcase-card {
-  width: 100%;
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: 9px;
+
+.ai-vendor-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
   border: 1px solid var(--ai-border);
   background: var(--ai-surface);
+  color: var(--ai-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: all 0.12s ease;
+}
+.ai-vendor-pill:hover {
+  border-color: var(--ai-accent-border);
+  color: var(--ai-accent);
+  background: var(--ai-surface-hover) !important;
+}
+.ai-vendor-pill.is-active {
+  border-color: var(--ai-accent);
+  background: var(--ai-accent-soft) !important;
+  color: var(--ai-accent);
+  font-weight: 600;
+}
+.ai-vendor-pill small {
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+.ai-model-cascade-grid {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.85fr) minmax(190px, 1.15fr);
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.ai-cascade-col {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
-}
-.ai-showcase-card:hover {
-  border-color: var(--ai-accent);
-  background: var(--ai-surface-hover);
-}
-.ai-showcase-card-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
-.ai-showcase-badge {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--ai-accent-soft);
-  color: var(--ai-accent);
-  font-size: 10px;
-  font-weight: 600;
-}
-.ai-showcase-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ai-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ai-showcase-desc {
+.ai-cascade-sublabel {
   font-size: 11px;
-  line-height: 1.42;
+  font-weight: 600;
   color: var(--ai-ink-3);
+}
+
+.ai-model-option-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.ai-model-source-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--ai-surface-2);
+  border: 1px solid var(--ai-border);
+  color: var(--ai-ink-3);
+  font-size: 10px;
+  font-weight: 500;
 }

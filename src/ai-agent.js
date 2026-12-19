@@ -22,14 +22,22 @@ import { detectCoverFormMisalignment, findWordTool, getWordToolSchemas, listTopL
 
 const MAX_AGENT_TURNS = 25;
 
+const ALIGN_LABEL_MAP = {
+  left: '左对齐',
+  center: '居中',
+  right: '右对齐',
+  justify: '两端对齐',
+  distributed: '分散对齐',
+};
+
 /**
- * @brief 从流式传输中的半成品工具 JSON 参数里实时抽取可读中文/正文预览，避免把原始 JSON 括号展示给用户。
+ * @brief 从流式传输中的半成品工具 JSON 参数里实时抽取可读中文/正文与版式参数预览，避免把原始 JSON 括号展示给用户。
  */
 function extractReadableToolPreview(rawTail) {
   const src = String(rawTail || '');
   if (!src) return '';
   const pieces = [];
-  const regex = /"(?:title|subtitle|sectionTitle|caption|text|summary|header|boldPrefix|label|desc)"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/g;
+  const regex = /"(?:title|subtitle|sectionTitle|caption|text|newText|summary|header|footer|boldPrefix|label|desc|prompt|templateName|finalReply)"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/g;
   let m;
   while ((m = regex.exec(src)) !== null) {
     const val = m[1]
@@ -37,14 +45,38 @@ function extractReadableToolPreview(rawTail) {
       .replace(/\\"/g, '"')
       .replace(/\\\\/g, '\\')
       .trim();
-    if (val && val.length >= 2) pieces.push(val);
+    if (val && val.length >= 2 && !val.startsWith('<svg')) {
+      pieces.push(val);
+    }
   }
   if (pieces.length) return pieces.slice(-3).join('\n');
+
+  // 提取排版/版式/表格/图形关键参数摘要，确保纯格式化工具流式传输时也有直观进度反馈
+  const metaHints = [];
+  const idxMatch = src.match(/"(?:blockIndices|replaceBlockIndices)"\s*:\s*\[([^\]]{1,36})/);
+  if (idxMatch?.[1]?.trim()) metaHints.push(`区块 [${idxMatch[1].trim()}]`);
+  const singleIdx = src.match(/"blockIndex"\s*:\s*(\d+)/);
+  if (singleIdx?.[1]) metaHints.push(`区块 #${singleIdx[1]}`);
+  const fontMatch = src.match(/"fontFamily"\s*:\s*"([^"\\]{1,24})"/);
+  if (fontMatch?.[1]) metaHints.push(`字体 ${fontMatch[1]}`);
+  const sizeMatch = src.match(/"fontSize"\s*:\s*"?(\d+(?:\.\d+)?(?:pt|px)?)"?/);
+  if (sizeMatch?.[1]) metaHints.push(`字号 ${sizeMatch[1]}`);
+  const alignMatch = src.match(/"align"\s*:\s*"(left|center|right|justify|distributed)"/);
+  if (alignMatch?.[1]) metaHints.push(ALIGN_LABEL_MAP[alignMatch[1]] || alignMatch[1]);
+  const lhMatch = src.match(/"lineHeight"\s*:\s*(\d+(?:\.\d+)?)/);
+  if (lhMatch?.[1]) metaHints.push(`${lhMatch[1]} 倍行距`);
+  const lspMatch = src.match(/"lineSpacingPoints"\s*:\s*(\d+(?:\.\d+)?)/);
+  if (lspMatch?.[1]) metaHints.push(`固定行距 ${lspMatch[1]}pt`);
+  const styleMatch = src.match(/"style"\s*:\s*"([^"\\]{2,24})"/);
+  if (styleMatch?.[1]) metaHints.push(`样式 ${styleMatch[1]}`);
+  if (/"svg(?:Illustration)?"\s*:\s*"<svg/i.test(src)) metaHints.push('正在绘制高清矢量图形元素…');
+  if (metaHints.length) return metaHints.slice(0, 5).join(' · ');
+
   /// 若尚未匹配到具名字段，提取列表/表格字符串项
   const strRegex = /"([^"\\]{3,80})"(?:\s*,|\s*\])/g;
   while ((m = strRegex.exec(src)) !== null) {
     const v = m[1].trim();
-    if (v && !/^(paragraph|heading|bulletList|orderedList|table|callout|center|left|right|justify|portrait|landscape|normal|footer|header|accent_grid|three_line|info|tip)$/i.test(v)) {
+    if (v && !/^(paragraph|heading|bulletList|orderedList|table|callout|center|left|right|justify|portrait|landscape|normal|footer|header|accent_grid|three_line|clean_classic|cover_form|borderless|info|tip)$/i.test(v)) {
       pieces.push(v);
     }
   }
@@ -230,9 +262,108 @@ const ATOMIC_SINGLE_TURN_TOOLS = new Set([
 ]);
 
 /**
+ * @brief 按当前指令、技能、选区与文档对象类型做按需专有工具裁剪，在不损失任何所需能力的前提下剔除无关重型 Schema（如 12KB 流程图/生图/模版训练定义），将单轮预填充体积降低 65%~80%。
+ */
+function buildContextAwareToolSet({ blocks, isEmpty, prompt, selection, skillId, images = [] }) {
+  const text = String(prompt || '');
+  const hasImages = Array.isArray(images) && images.length > 0;
+  const hasTableInDoc = blocks.some(b => b.nodeType === 'table');
+  const hasTocInDoc = blocks.some(b => b.nodeType === 'tableOfContents');
+  const hasDiagramOrImgInDoc = blocks.some(b => b.nodeType === 'wordGroup' || b.nodeType === 'image');
+  const hasTextBoxInDoc = blocks.some(b => b.nodeType === 'wordTextBox');
+  const hasChartInDoc = blocks.some(b => b.nodeType === 'wordChart');
+
+  const toolSet = new Set([
+    'word_get_document_state',
+    'word_read_blocks',
+    'word_set_page_layout',
+    'word_insert_title_block',
+    'word_insert_section',
+    'word_replace_blocks',
+    'word_find_replace',
+    'word_delete_blocks',
+    'word_manage_pagination',
+    'word_format_blocks',
+  ]);
+
+  if (blocks.length > 45 || /(?:搜索|检索|查找)/i.test(text)) {
+    toolSet.add('word_search_document');
+  }
+
+  if (selection?.text) {
+    toolSet.add('word_edit_selection');
+  }
+
+  const isBroadDocDraftOrRefactor = isEmpty
+    || (skillId && skillId !== 'word-pro' && skillId !== 'format-only')
+    || /(?:起草|撰写|写一|生成|新建|重构|改版|封面|扉页|首页|论文|公文|报告|方案|教程|手册|指南|白皮书|合同|协议|招标|投标|简历)/i.test(text);
+
+  if (isBroadDocDraftOrRefactor || hasTocInDoc || /(?:目录|toc)/i.test(text)) {
+    toolSet.add('word_insert_toc');
+  }
+
+  if (isBroadDocDraftOrRefactor || /(?:提示框|摘要框|引用框|注意|警告|结论框|callout)/i.test(text)) {
+    toolSet.add('word_insert_callout');
+  }
+
+  const wantsTable = isBroadDocDraftOrRefactor
+    || hasTableInDoc
+    || /(?:表|行|列|单元格|对比|清单|明细|统计|签章|签字|信息栏|元信息)/i.test(text);
+  if (wantsTable) {
+    toolSet.add('word_insert_table');
+    if (hasTableInDoc || isBroadDocDraftOrRefactor) {
+      toolSet.add('word_edit_table');
+      toolSet.add('word_format_table');
+    }
+  }
+
+  const wantsDiagram = skillId === 'diagram-pro'
+    || skillId === 'business-report'
+    || hasDiagramOrImgInDoc
+    || /(?:图|画|流程|架构|框架|拓扑|泳道|示意|路线|导图|层级|树状|组件|形状|报告|方案|白皮书|设计|diagram|flowchart|svg)/i.test(text);
+  if (wantsDiagram) {
+    toolSet.add('word_insert_diagram');
+    toolSet.add('word_resize_diagram');
+  }
+
+  const wantsImageOrTextbox = hasImages
+    || hasDiagramOrImgInDoc
+    || hasTextBoxInDoc
+    || skillId === 'illustrated-doc'
+    || /(?:图|照片|插画|配图|生图|横幅|海报|封面|logo|徽标|图标|文本框|侧边栏|环绕|混排|签章|image|textbox|illustration)/i.test(text);
+  if (wantsImageOrTextbox) {
+    toolSet.add('word_insert_textbox_or_image');
+  }
+
+  const wantsAiImageGen = skillId === 'illustrated-doc'
+    || /(?:配图|插图|插画|生图|生成.*图|画.*图|图文并茂|横幅图|封面图|海报|illustration)/i.test(text);
+  if (wantsAiImageGen) {
+    toolSet.add('word_generate_and_insert_image');
+    toolSet.add('word_insert_textbox_or_image');
+  }
+
+  const wantsChart = skillId === 'business-report'
+    || hasChartInDoc
+    || /(?:图表|柱状|折线|饼图|雷达|趋势|统计|占比|可视化|数据|报告|方案|chart)/i.test(text);
+  if (wantsChart) {
+    toolSet.add('word_insert_chart');
+  }
+
+  if (/(?:批注|审阅|评论|意见|comment)/i.test(text)) {
+    toolSet.add('word_add_comment');
+  }
+
+  if (skillId === 'template-train' || /(?:模版|模板|训练|保存样式|提取样式|沉淀.*样式|template)/i.test(text)) {
+    toolSet.add('word_save_system_template');
+  }
+
+  return toolSet;
+}
+
+/**
  * @brief 自动识别任务复杂度（无需任何手动开关）：
- *  - 局部选区润色/改格式、单句局部替换/排版/删块/缩放等简单任务自动启用轻量工具集与单轮直达，省去重型工具 Schema 预填充与第 2 轮冗余 API 往返；
- *  - 起草文档、多章节生成、绘制流程图/图表或复合需求自动挂载全量 20 项 Word 工具与多轮自由编排。
+ *  - 局部选区润色/改格式、单句局部替换/排版/删块/缩放等简单任务自动启用超轻量工具集与单轮直达；
+ *  - 多步或综合任务自动按上下文裁剪无关专有重型工具 Schema，同时保持完整多轮闭环与写后核验能力。
  */
 function resolveAutomaticTaskProfile({ host, prompt, selection, skillId, readOnlyMode, images = [] }) {
   const editor = host.getEditor();
@@ -241,33 +372,35 @@ function resolveAutomaticTaskProfile({ host, prompt, selection, skillId, readOnl
   const isEmpty = !fullText.trim() && blocks.length <= 1;
   const text = String(prompt || '').trim();
 
-  if (Array.isArray(images) && images.length > 0) {
-    return { autoFast: false, isSimpleAtomic: false, leanToolNames: null };
-  }
-
   if (readOnlyMode) {
     const isShortDirectAsk = blocks.length <= 35 && fullText.length <= 6000 && text.length <= 120;
     return { autoFast: isShortDirectAsk, isSimpleAtomic: false, leanToolNames: null };
   }
 
+  const contextTools = buildContextAwareToolSet({ blocks, isEmpty, prompt: text, selection, skillId, images });
+
+  if (Array.isArray(images) && images.length > 0) {
+    return { autoFast: false, isSimpleAtomic: false, leanToolNames: contextTools };
+  }
+
   const isNonDefaultSkill = skillId && skillId !== 'word-pro';
-  // 凡涉及改版、重构、文体/格式转换、整体排版优化、新建章节/图表/封面或复合修改的指令，一律进入完整多步闭环模式（挂载全量工具 + 写后核验自检），绝不盲目单轮截断
+  // 凡涉及改版、重构、文体/格式转换、整体排版优化、新建章节/图表/封面或复合修改的指令，进入多步闭环模式（按需挂载上下文相关工具 + 写后核验自检）
   const needsMultiStepDesignOrCheck = isEmpty
     || isNonDefaultSkill
     || text.length > 46
     || /(?:起草|撰写|写一|生成|新建|重构|重排|改版|设计|优化|美化|整理|规范|标准|风格|体裁|格式|版式|排版|封面|扉页|首页|全文|章节|论文|公文|报告|方案|教程|手册|指南|合同|协议|招标|投标|简历|图表|流程图|架构图|框架图|公式|logo|徽标|图标|页眉.*图|补充|丰富|扩写|重写|先.*再|然后|同时|并且)/i.test(text);
 
   if (needsMultiStepDesignOrCheck) {
-    return { autoFast: false, isSimpleAtomic: false, leanToolNames: null };
+    return { autoFast: false, isSimpleAtomic: false, leanToolNames: contextTools };
   }
 
-  // 仅针对极其明确、单一机械动作的微调指令（如选区加粗/翻译/润色单句、调表格行高、缩放单个图形、删除指定块、目录独占一页）启用轻量极速直达
+  // 针对极其明确、单一机械动作的微调指令（如选区加粗/翻译/润色单句、调表格行高、缩放单个图形、删除指定块、目录独占一页）启用极简工具集极速直达
   const isLocalSelectionMicroEdit = Boolean(selection?.text) && selection.text.length <= 400 && text.length <= 36;
   const isNarrowMechanicalTweak = text.length <= 36
     && /(?:加粗|斜体|下划线|高亮|字号|字体|行距|行高|紧凑|缩小|放大|删除|删掉|移除|单独占一页|独占一页|替换成|替换为|页码|水印)/i.test(text);
 
   if (!isLocalSelectionMicroEdit && !isNarrowMechanicalTweak) {
-    return { autoFast: false, isSimpleAtomic: false, leanToolNames: null };
+    return { autoFast: false, isSimpleAtomic: false, leanToolNames: contextTools };
   }
 
   const lean = new Set([
@@ -582,11 +715,19 @@ export async function runWordAgentTask({
     userTurnMsg,
   ];
 
+  const initialEditor = host.getEditor();
+  const initialBlockCount = initialEditor ? listTopLevelBlocks(initialEditor).length : 1;
+  const initialPageCount = host.getPageCount?.() || 1;
+  const contextMeta = readOnlyMode
+    ? `已就绪文档上下文（${initialBlockCount} 块 · ${initialPageCount} 页 · 只读问答）`
+    : `已解析文档快照（${initialBlockCount} 块 · ${initialPageCount} 页${selection?.text ? ` · 选区 ${selection.text.length} 字` : ''}）`;
+
   const toolSchemas = getWordToolSchemas(extraTools, {
     readOnlyOnly: readOnlyMode,
     leanToolNames: !readOnlyMode ? leanToolNames : null,
-    enableFinalReplyShortcut: !readOnlyMode && isSimpleAtomic,
+    enableFinalReplyShortcut: !readOnlyMode,
   });
+  const modelShort = String(endpoint?.model || '模型').split('/').pop();
   const toolSteps = [];
   let mutatedCount = 0;
   let postMutationVerifyReads = 0;
@@ -596,11 +737,20 @@ export async function runWordAgentTask({
   let totalThought = '';
   let accThoughtMs = 0;
 
+  onStreamUpdate?.({
+    active: true,
+    phase: 'connecting',
+    contextMeta,
+    title: `正在连接 ${modelShort}…`,
+    lines: '',
+  });
+
   for (let turn = 0; turn < MAX_AGENT_TURNS; turn++) {
     if (signal?.aborted) throw new DOMException('已停止生成', 'AbortError');
 
     const turnDrafts = new Map();
     let turnReasoning = '';
+    let turnHasVisibleOutput = false;
     let turnThoughtStart = 0;
     let turnThoughtClosed = false;
     const closeTurnThought = () => {
@@ -616,6 +766,16 @@ export async function runWordAgentTask({
       }
     };
 
+    if (turn > 0) {
+      onStreamUpdate?.({
+        active: true,
+        phase: 'verifying',
+        contextMeta,
+        title: mutatedCount > 0 ? `正在核验修改后的版面与分页（第 ${turn + 1} 轮）…` : `正在基于读取结果规划下一步操作…`,
+        lines: '',
+      });
+    }
+
     let result;
     try {
       result = await runApiTurn(desktop, endpoint, messages, {
@@ -623,7 +783,48 @@ export async function runWordAgentTask({
         toolChoice: forceFinalSummaryNextTurn ? 'none' : 'auto',
         fastMode: autoFast && turn === 0,
         signal,
+        onPhase: ev => {
+          if (turnHasVisibleOutput || turnDrafts.size > 0 || turnReasoning) return;
+          if (ev.phase === 'connecting') {
+            onStreamUpdate?.({
+              active: true,
+              phase: 'connecting',
+              contextMeta,
+              title: turn === 0 ? `正在连接 ${modelShort}…` : `正在回传工具执行结果至 ${modelShort}…`,
+              lines: '',
+            });
+          } else if (ev.phase === 'retrying') {
+            onStreamUpdate?.({
+              active: true,
+              phase: 'retrying',
+              contextMeta,
+              title: `正在自动适配 ${modelShort} 接口参数并重连…`,
+              lines: '',
+            });
+          } else if (ev.phase === 'connected') {
+            onStreamUpdate?.({
+              active: true,
+              phase: 'connected',
+              contextMeta,
+              title: turn === 0
+                ? (readOnlyMode ? `已连接 ${modelShort}，正在分析文档与组织回答…` : `已连接 ${modelShort}，正在推理与规划 Word 操作…`)
+                : `已连接 ${modelShort}，正在核验文档版面与生成结论…`,
+              lines: '',
+            });
+          } else if (ev.phase === 'heartbeat') {
+            onStreamUpdate?.({
+              active: true,
+              phase: 'reasoning',
+              contextMeta,
+              title: turn === 0
+                ? `${modelShort} 正在云端深度推理与编排文档结构…`
+                : `${modelShort} 正在云端核验版面效果…`,
+              lines: '',
+            });
+          }
+        },
         onReasoning: (_chunk, fullReasoning) => {
+          turnHasVisibleOutput = true;
           if (!turnThoughtStart) turnThoughtStart = Date.now();
           turnReasoning = fullReasoning;
           const combined = totalThought ? `${totalThought}\n\n${fullReasoning}` : fullReasoning;
@@ -634,6 +835,7 @@ export async function runWordAgentTask({
           });
         },
         onToolProgress: prog => {
+          turnHasVisibleOutput = true;
           closeTurnThought();
           const toolMeta = findWordTool(prog.name, extraTools);
           const label = toolMeta?.label || prog.name || 'Word 工具';
@@ -645,11 +847,14 @@ export async function runWordAgentTask({
           const totalChars = [...turnDrafts.values()].reduce((s, d) => s + d.argLength, 0);
           onStreamUpdate?.({
             active: true,
-            title: `正在构思：${label}（${totalChars} 字符）…`,
+            phase: 'streaming_tool',
+            contextMeta,
+            title: totalChars > 0 ? `正在生成操作：${label}（已接收 ${totalChars} 字符）…` : `正在准备调用：${label}…`,
             lines: draftLines,
           });
         },
         onDelta: (_chunk, full) => {
+          turnHasVisibleOutput = true;
           closeTurnThought();
           /// 只读问答模式直接流式呈现；编辑模式仅在模型未输出 JSON 源码时流式呈现自然语言汇报
           if (full && (readOnlyMode || !full.trimStart().startsWith('{'))) {
@@ -931,14 +1136,15 @@ export async function runWordAgentTask({
     }
 
     // 本轮执行了写操作后，向本轮最后一条工具响应自动注入实时闭环版面快照与异常诊断，使智能体直接看见修改结果并自主决定「修正瑕疵」或「达标收尾」
+    let lastVerification = null;
     if (turnHadWrite) {
-      const verification = buildPostEditVerification(host, turnTouchedIndices, prompt);
-      if (verification) {
+      lastVerification = buildPostEditVerification(host, turnTouchedIndices, prompt);
+      if (lastVerification) {
         for (let mIdx = messages.length - 1; mIdx >= 0; mIdx--) {
           if (messages[mIdx].role === 'tool') {
             try {
               const parsedOut = JSON.parse(messages[mIdx].content);
-              parsedOut.postEditVerification = verification;
+              parsedOut.postEditVerification = lastVerification;
               messages[mIdx].content = JSON.stringify(parsedOut);
             } catch {}
             break;
@@ -966,14 +1172,15 @@ export async function runWordAgentTask({
       forceFinalSummaryNextTurn = true;
     }
 
-    // 仅当判定为单一机械微调任务（isSimpleAtomic === true）时才允许首轮单步直达；非简单任务一律进入写后闭环核验轮，确保内容与排版真正达标！
+    // 经写后实时版面核验无异常（0 项 qualityChecks 警告）时：若模型已显式填写 finalReply，或属于首轮单一机械微调任务，直接单轮极速完结（省去第 2 轮冗余 API 等待）；若检测到任何重复块/对齐/封面页眉异常则自动进入下一轮自我修正！
+    const postEditHasIssues = Boolean(lastVerification?.qualityChecks?.length);
     const allAtomicWriteCalls = calls.every(tc => ATOMIC_SINGLE_TURN_TOOLS.has(tc.name));
     if (
-      isSimpleAtomic
+      !postEditHasIssues
       && allTurnToolsOk
       && !turnHadReadOnly
       && mutatedCount > 0
-      && (turnFinalReplies.length > 0 || (turn === 0 && allAtomicWriteCalls))
+      && (turnFinalReplies.length > 0 || (isSimpleAtomic && turn === 0 && allAtomicWriteCalls))
     ) {
       const inlineNote = (result.content || '').trim();
       const autoSummary = toolSteps

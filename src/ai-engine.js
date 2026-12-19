@@ -4,17 +4,68 @@
  */
 
 export const AI_PROVIDERS = [
-  { id: 'deepseek', name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', keyPlaceholder: 'sk-...' },
-  { id: 'kimi', name: 'Kimi', protocol: 'openai', baseUrl: 'https://api.moonshot.cn/v1', keyPlaceholder: 'sk-...' },
-  { id: 'openai', name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', keyPlaceholder: 'sk-...' },
-  { id: 'claude', name: 'Claude', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', keyPlaceholder: 'sk-ant-...' },
-  { id: 'gemini', name: 'Gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', keyPlaceholder: 'AIza...' },
-  { id: 'openrouter', name: 'OpenRouter', protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1', keyPlaceholder: 'sk-or-...' },
-  { id: 'siliconflow', name: '硅基流动', protocol: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', keyPlaceholder: 'sk-...' },
-  { id: 'qwen', name: '通义千问', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', keyPlaceholder: 'sk-...' },
-  { id: 'zhipu', name: '智谱 GLM', protocol: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', keyPlaceholder: '填写 API Key' },
-  { id: 'custom', name: '自定义 API', protocol: 'openai', baseUrl: '', keyPlaceholder: 'sk-...' },
+  { id: 'deepseek', name: 'DeepSeek', group: 'direct', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', keyPlaceholder: 'sk-...' },
+  { id: 'kimi', name: 'Kimi', group: 'direct', protocol: 'openai', baseUrl: 'https://api.moonshot.cn/v1', keyPlaceholder: 'sk-...' },
+  { id: 'openai', name: 'OpenAI', group: 'direct', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', keyPlaceholder: 'sk-...' },
+  { id: 'claude', name: 'Claude', group: 'direct', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', keyPlaceholder: 'sk-ant-...' },
+  { id: 'gemini', name: 'Gemini', group: 'direct', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', keyPlaceholder: 'AIza...' },
+  { id: 'qwen', name: '通义千问', group: 'direct', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', keyPlaceholder: 'sk-...' },
+  { id: 'zhipu', name: '智谱 GLM', group: 'direct', protocol: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', keyPlaceholder: '填写 API Key' },
+  { id: 'openrouter', name: 'OpenRouter', group: 'aggregator', protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1', keyPlaceholder: 'sk-or-...' },
+  { id: 'siliconflow', name: '硅基流动', group: 'aggregator', protocol: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', keyPlaceholder: 'sk-...' },
+  { id: 'custom', name: '自定义 / 中转 API', group: 'aggregator', protocol: 'openai', baseUrl: '', keyPlaceholder: 'sk-...' },
 ];
+
+export const MODEL_VENDORS = [
+  { id: 'claude', name: 'Claude (Anthropic)', shortName: 'Claude', match: m => /claude|anthropic/i.test(m) },
+  { id: 'openai', name: 'OpenAI (GPT / o系列)', shortName: 'OpenAI', match: m => /(?:^|\/)(?:openai\/|gpt-|chatgpt-|codex|o1(?:[-.]|$)|o3(?:[-.]|$)|o4(?:[-.]|$)|o5(?:[-.]|$))/i.test(m) },
+  { id: 'deepseek', name: 'DeepSeek (深度求索)', shortName: 'DeepSeek', match: m => /deepseek/i.test(m) },
+  { id: 'gemini', name: 'Gemini (Google)', shortName: 'Gemini', match: m => /gemini|gemma|learnlm|google\//i.test(m) },
+  { id: 'kimi', name: 'Kimi (月之暗面)', shortName: 'Kimi', match: m => /kimi|moonshot/i.test(m) },
+  { id: 'qwen', name: '通义千问 (Qwen)', shortName: '通义千问', match: m => /qwen|qwq|qvq|tongyi|alibaba/i.test(m) },
+  { id: 'zhipu', name: '智谱 (GLM)', shortName: '智谱 GLM', match: m => /glm|chatglm|codegeex|zhipu|charglm|thudm/i.test(m) },
+  { id: 'grok', name: 'Grok (xAI)', shortName: 'Grok', match: m => /grok|x-ai\//i.test(m) },
+  { id: 'doubao', name: '豆包 (字节跳动)', shortName: '豆包', match: m => /doubao|bytedance/i.test(m) },
+  { id: 'minimax', name: 'MiniMax', shortName: 'MiniMax', match: m => /minimax|abab/i.test(m) },
+  { id: 'llama', name: 'Llama (Meta)', shortName: 'Llama', match: m => /llama|meta-llama/i.test(m) },
+  { id: 'mistral', name: 'Mistral', shortName: 'Mistral', match: m => /mistral|mixtral|codestral|pixtral/i.test(m) },
+  { id: 'yi', name: '零一万物 (Yi)', shortName: '零一万物', match: m => /(?:^|\/)yi-|01-ai/i.test(m) },
+];
+
+const FALLBACK_VENDOR = { id: 'other', name: '其他厂商模型', shortName: '其他' };
+
+/**
+ * @brief 根据模型 ID 自动识别其所属的模型厂商分类（如 Claude / OpenAI / DeepSeek / Gemini / Kimi / 通义千问 / 智谱等）。
+ */
+export function classifyModelVendor(modelId, fallbackProviderId = '') {
+  const m = String(modelId || '').trim().toLowerCase();
+  for (const v of MODEL_VENDORS) {
+    if (v.match(m)) return { id: v.id, name: v.name, shortName: v.shortName };
+  }
+  const byProvider = MODEL_VENDORS.find(v => v.id === fallbackProviderId);
+  if (byProvider) return { id: byProvider.id, name: byProvider.name, shortName: byProvider.shortName };
+  return FALLBACK_VENDOR;
+}
+
+/**
+ * @brief 将同一接口下的模型列表按「哪家模型厂商」分组，实现「先选哪家厂商 → 再选哪一款模型」的两级分类选择。
+ */
+export function groupModelsByVendor(models = [], fallbackProviderId = '') {
+  const buckets = new Map();
+  for (const raw of (Array.isArray(models) ? models : [])) {
+    const id = String(raw || '').trim();
+    if (!id) continue;
+    const vendor = classifyModelVendor(id, fallbackProviderId);
+    let group = buckets.get(vendor.id);
+    if (!group) {
+      group = { vendorId: vendor.id, vendorName: vendor.name, shortName: vendor.shortName, models: [] };
+      buckets.set(vendor.id, group);
+    }
+    if (!group.models.includes(id)) group.models.push(id);
+  }
+  const order = [...MODEL_VENDORS.map(v => v.id), 'other'];
+  return [...buckets.values()].sort((a, b) => order.indexOf(a.vendorId) - order.indexOf(b.vendorId));
+}
 
 export function providerById(id) {
   return AI_PROVIDERS.find(item => item.id === id) || AI_PROVIDERS[0];
@@ -153,6 +204,36 @@ export function getConfiguredModelGroups(config) {
 }
 
 /**
+ * @brief 将所有已配置 SK 的可用模型统一按「模型厂商（哪家）」聚合分组，用于左下角两级分类选模型面板。
+ */
+export function getConfiguredVendorGroups(config) {
+  const providerGroups = getConfiguredModelGroups(config);
+  const buckets = new Map();
+  for (const pg of providerGroups) {
+    for (const modelId of pg.models) {
+      const vendor = classifyModelVendor(modelId, pg.providerId);
+      let bucket = buckets.get(vendor.id);
+      if (!bucket) {
+        bucket = {
+          vendorId: vendor.id,
+          vendorName: vendor.name,
+          shortName: vendor.shortName,
+          items: [],
+        };
+        buckets.set(vendor.id, bucket);
+      }
+      bucket.items.push({
+        providerId: pg.providerId,
+        providerName: pg.providerName,
+        modelId,
+      });
+    }
+  }
+  const order = [...MODEL_VENDORS.map(v => v.id), 'other'];
+  return [...buckets.values()].sort((a, b) => order.indexOf(a.vendorId) - order.indexOf(b.vendorId));
+}
+
+/**
  * @brief 判断是否已有可用的已配置模型（必须同时具备有效 SK 与已选模型）。
  */
 export function getActiveEndpoint(config) {
@@ -190,13 +271,45 @@ export function bindAiStreamEvents(desktop) {
 }
 
 /**
- * @brief 通过 Electron 主进程发起多协议流式请求（支持原生 Tool Calling），返回完整文本与工具调用列表。
+ * @brief 实时拆分部分中转接口内嵌在普通 delta 文本流开头的 `<think>...</think>` 思考块，避免前端长时间假死或将 `<think>` 原文吐入对话气泡。
  */
-export function runApiTurn(desktop, endpoint, messages, { tools = null, toolChoice = 'auto', fastMode = false, signal, onDelta, onReasoning, onToolProgress } = {}) {
+function extractInlineThinkParts(rawText) {
+  const src = String(rawText || '');
+  if (!src) return { inlineThink: '', visibleText: '', isThinkingPrefix: false };
+  const trimmed = src.trimStart();
+  if (!trimmed.startsWith('<')) {
+    return { inlineThink: '', visibleText: src, isThinkingPrefix: false };
+  }
+  const lower = trimmed.toLowerCase();
+  if ('<think>'.startsWith(lower)) {
+    return { inlineThink: '', visibleText: '', isThinkingPrefix: true };
+  }
+  if (!lower.startsWith('<think>')) {
+    return { inlineThink: '', visibleText: src, isThinkingPrefix: false };
+  }
+  const closeIdx = lower.indexOf('</think>', 7);
+  if (closeIdx === -1) {
+    // 剥离末尾尚未拼完整的半截 `</thi` 标签，防止闪烁到思考流中
+    const body = trimmed.slice(7).replace(/<\/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i, '');
+    return { inlineThink: body, visibleText: '', isThinkingPrefix: false };
+  }
+  return {
+    inlineThink: trimmed.slice(7, closeIdx),
+    visibleText: trimmed.slice(closeIdx + 8).replace(/^\s+/, ''),
+    isThinkingPrefix: false,
+  };
+}
+
+/**
+ * @brief 通过原生桌面网关发起多协议流式请求（支持原生 Tool Calling、阶段状态推送与内联 `<think>` 实时分流），返回完整文本与工具调用列表。
+ */
+export function runApiTurn(desktop, endpoint, messages, { tools = null, toolChoice = 'auto', fastMode = false, signal, onPhase, onDelta, onReasoning, onToolProgress } = {}) {
   return new Promise((resolve, reject) => {
     const requestId = crypto.randomUUID();
-    let full = '';
-    let fullReasoning = '';
+    let rawFull = '';
+    let prevVisibleText = '';
+    let prevInlineThink = '';
+    let nativeReasoning = '';
     let settled = false;
 
     const cleanup = () => {
@@ -218,23 +331,52 @@ export function runApiTurn(desktop, endpoint, messages, { tools = null, toolChoi
     }
     signal?.addEventListener('abort', onAbort, { once: true });
 
+    const combineReasoning = inlinePart => {
+      if (!inlinePart) return nativeReasoning;
+      return nativeReasoning ? `${nativeReasoning}\n${inlinePart}` : inlinePart;
+    };
+
     activeStreamListeners.set(requestId, event => {
       if (settled) return;
-      if (event.type === 'delta') {
-        full += event.content;
-        onDelta?.(event.content, full);
+      if (event.type === 'phase') {
+        onPhase?.(event);
+      } else if (event.type === 'delta') {
+        rawFull += event.content || '';
+        const { inlineThink, visibleText, isThinkingPrefix } = extractInlineThinkParts(rawFull);
+        if (inlineThink.length > prevInlineThink.length) {
+          const thinkChunk = inlineThink.slice(prevInlineThink.length);
+          prevInlineThink = inlineThink;
+          onReasoning?.(thinkChunk, combineReasoning(inlineThink));
+        }
+        if (!isThinkingPrefix && visibleText !== prevVisibleText) {
+          const deltaChunk = visibleText.slice(prevVisibleText.length);
+          prevVisibleText = visibleText;
+          onDelta?.(deltaChunk, visibleText);
+        }
       } else if (event.type === 'reasoning') {
-        fullReasoning += event.content || '';
-        onReasoning?.(event.content || '', fullReasoning);
+        const chunk = event.content || '';
+        nativeReasoning += chunk;
+        onReasoning?.(chunk, combineReasoning(prevInlineThink));
       } else if (event.type === 'tool_progress') {
         onToolProgress?.(event);
       } else if (event.type === 'done') {
         settled = true;
         activeStreamListeners.delete(requestId);
         cleanup();
+        const rawFinal = typeof event.content === 'string' && event.content.length >= rawFull.length
+          ? event.content
+          : rawFull;
+        const finalSplit = extractInlineThinkParts(rawFinal);
+        const finalContent = finalSplit.isThinkingPrefix ? '' : finalSplit.visibleText;
+        const baseNative = typeof event.reasoning === 'string' && event.reasoning.length >= nativeReasoning.length
+          ? event.reasoning
+          : nativeReasoning;
+        const finalReasoning = finalSplit.inlineThink
+          ? (baseNative ? `${baseNative}\n${finalSplit.inlineThink}` : finalSplit.inlineThink)
+          : baseNative;
         resolve({
-          content: typeof event.content === 'string' && event.content.length >= full.length ? event.content : full,
-          reasoning: typeof event.reasoning === 'string' && event.reasoning.length >= fullReasoning.length ? event.reasoning : fullReasoning,
+          content: finalContent,
+          reasoning: finalReasoning,
           thinkingBlocks: Array.isArray(event.thinkingBlocks) ? event.thinkingBlocks : [],
           toolCalls: Array.isArray(event.toolCalls) ? event.toolCalls : [],
           finishReason: event.finishReason || 'stop',

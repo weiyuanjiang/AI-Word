@@ -87,7 +87,9 @@
   margin-top: var(--word-collapsed-mt, 0pt) !important;
 }
 .canvas.page-flow .document > :is(p,h1,h2,h3,h4,h5,h6,ul,ol):first-child,
-.canvas.page-flow .document > :is(.paginated-break,.page-spacer) + :is(p,h1,h2,h3,h4,h5,h6,ul,ol) {
+.canvas.page-flow .document > .ai-block-bar:first-child + :is(p,h1,h2,h3,h4,h5,h6,ul,ol),
+.canvas.page-flow .document > :is(.paginated-break,.page-spacer) + :is(p,h1,h2,h3,h4,h5,h6,ul,ol),
+.canvas.page-flow .document > :is(.paginated-break,.page-spacer) + .ai-block-bar + :is(p,h1,h2,h3,h4,h5,h6,ul,ol) {
   margin-top: 0 !important;
 }
 .document :is(h1,h2,h3,h4,h5,h6)[data-word-auto-color='true'] {

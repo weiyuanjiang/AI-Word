@@ -730,13 +730,13 @@ function schedulePagination() {
         for (const hdr of sheet.querySelectorAll(':scope > .word-page-appearance > .word-native-header')) {
           const localTop = ((parseFloat(hdr.style.top) || 0) % stepPx + stepPx) % stepPx;
           const h = hdr.getBoundingClientRect().height / activeMetrics.zoom;
-          if (h > 0) neededTop = Math.max(neededTop, localTop + h + 3);
+          if (h > 0) neededTop = Math.max(neededTop, localTop + h + 18);
         }
         for (const ftr of sheet.querySelectorAll(':scope > .word-page-appearance > .word-native-footer')) {
           const anchorTop = ((parseFloat(ftr.style.top) || 0) % stepPx + stepPx) % stepPx;
           const localBottom = Math.max(0, height - anchorTop);
           const h = ftr.getBoundingClientRect().height / activeMetrics.zoom;
-          if (h > 0) neededBottom = Math.max(neededBottom, localBottom + h + 3);
+          if (h > 0) neededBottom = Math.max(neededBottom, localBottom + h + 18);
         }
         const wrap = sheet.parentElement;
         if (wrap) {
@@ -3589,7 +3589,7 @@ async function start() {
   state.recoveryId = initial.recovery?.id || null;
   state.windowId = initial.windowId;
   state.windows = initial.windows;
-  state.comparison = initial.comparison;
+  state.comparison = initial.comparison || state.comparison;
   /// 异步填充本机字体，文档加载无需等待列表枚举。
   desktop.installedFonts?.().then(fonts => { state.installedFonts=fonts; }).catch(() => {});
   /// 在启动时准备内置构建基块，图库可立即显示已有模板。
