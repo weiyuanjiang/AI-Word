@@ -27,7 +27,17 @@
 .page-header { top:var(--header-distance,9mm); }
 .page-footer { bottom:var(--footer-distance,9mm); }
 .canvas:not(.page-segmented) .page { display:flex; flex-direction:column; justify-content:var(--page-vertical-align,flex-start); }
-.canvas.layout-grid-lines .document { line-height: var(--grid-pitch,5mm); }
+.canvas.layout-grid-lines .document {
+  --word-line-base: max(var(--grid-pitch, 5.5033mm), 1.32em);
+  line-height: calc(1.158333 * var(--word-line-base));
+}
+.canvas.layout-grid-lines .document :is(td, th) {
+  --word-line-base: 1.28em;
+  line-height: calc(1.158333 * 1.28em);
+}
+.canvas.layout-grid-lines .document :is(h1, h2, h3, h4):not([data-lineheight]):not([data-word-line-spacing]) {
+  line-height: 1.33;
+}
 .canvas.layout-grid-chars .document, .canvas .word-grid-cjk { letter-spacing:var(--grid-character-space,0pt); }
 .canvas.layout-grid-lines.grid .page { background-size:var(--grid-character-pitch,var(--grid-pitch,5mm)) var(--grid-pitch,5mm); }
 /** @brief 正文使用原生逻辑方向排列段落，旋转字形保留原有编辑文本。 */
@@ -132,6 +142,8 @@ body.keytips-file .backstage-nav [data-keytip]::before { left: auto; right: 12px
 .word-toc-header { position: relative; display: flex; align-items: center; justify-content: center; }
 .word-toc-toolbar { position: absolute; right: 0; top: -2px; display: inline-flex; gap: 4px; opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
 .word-toc:hover .word-toc-toolbar, .word-toc:focus-within .word-toc-toolbar { opacity: 1; pointer-events: auto; }
-.word-toc-toolbar button { height: 22px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff; color: #334155; font: 11px/20px 'Microsoft YaHei UI', sans-serif; cursor: pointer; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06); }
-.word-toc-toolbar button:hover { border-color: #2b579a; color: #1e40af; background: #eff6ff; }
+.word-toc-toolbar button,
+.word-toc-toolbar .word-toc-tool-btn { height: 22px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff; color: #334155; font: 11px/20px 'Microsoft YaHei UI', sans-serif; cursor: pointer; user-select: none; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06); }
+.word-toc-toolbar button:hover,
+.word-toc-toolbar .word-toc-tool-btn:hover { border-color: #2b579a; color: #1e40af; background: #eff6ff; }
 @media print { .word-toc-toolbar { display: none !important; } }

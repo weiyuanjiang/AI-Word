@@ -195,7 +195,7 @@ export function wordDesignRules(layout,root) {
   /// 表格样式、标题和正文使用相同的主题配色。
   const rootDecl=[activeFonts&&`font-family:${fontRule(1)},sans-serif`,tableTheme].filter(Boolean).join(';');
   return `${root}{${rootDecl}}${headingDeclarations?`${headings}{${headingDeclarations}}`:''}`+
-    styles.join('')+defaults+(spacing?`${root} p{line-height:${spacing[2]};margin-bottom:${spacing[1]}pt${spacing[3]!=null?`;margin-top:${spacing[3]}pt`:''}}`:'');
+    styles.join('')+defaults+(spacing?`${root} p{line-height:calc(${spacing[2]} * var(--word-line-base, 1.28em));margin-bottom:${spacing[1]}pt${spacing[3]!=null?`;margin-top:${spacing[3]}pt`:''}}`:'');
 }
 
 /**

@@ -151,7 +151,7 @@
 .document [data-word-toc-tab="dot"] {
   font-size: var(--word-toc-font, 1em);
   border: 0;
-  background: radial-gradient(circle, currentColor .78px, transparent 1.05px) left bottom / .5em 3px repeat-x;
+  background: radial-gradient(circle, currentColor .72px, transparent .96px) left bottom / .23em 3px repeat-x;
 }
 .document :is([data-word-toc-tab="hyphen"],[data-word-toc-tab="heavy"]) { border-block-end-style: dashed; }
 .document [data-word-toc-tab="underscore"] { border-block-end-style: solid; }

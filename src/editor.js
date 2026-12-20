@@ -98,12 +98,15 @@ const WordParagraph = Extension.create({
               return Number.isFinite(v) && v >= 0.5 && v <= 5 ? v : null;
             }
             const rawCss = parseFloat(element.style.lineHeight);
-            return Number.isFinite(rawCss) && rawCss >= 0.8 && rawCss <= 6.5 ? Math.round((rawCss / 1.25) * 10000) / 10000 : null;
+            return Number.isFinite(rawCss) && rawCss >= 0.8 && rawCss <= 6.5 ? Math.round((rawCss / 1.28) * 10000) / 10000 : null;
           },
           renderHTML: attrs => {
             const value = Number(attrs.lineHeight);
             if (attrs.lineHeight === null || !Number.isFinite(value) || value < 0.5 || value > 5) return {};
-            return { 'data-lineheight': value, style: `line-height: calc(${value} * var(--word-line-unit, 1.16))` };
+            return {
+              'data-lineheight': value,
+              style: `--word-lh:${value};line-height: calc(${value} * var(--word-line-base, 1.28em))`,
+            };
           },
         },
         lineSpacingPoints: {
@@ -763,19 +766,19 @@ const TableOfContents = Node.create({
           btn.remove();
         };
         const tools=Object.assign(document.createElement('div'),{className:'word-toc-toolbar'});
-        const updBtn=Object.assign(document.createElement('button'),{type:'button',textContent:'更新目录'});
+        const updBtn=Object.assign(document.createElement('span'),{role:'button',tabIndex:0,className:'word-toc-tool-btn',textContent:'更新目录'});
         updBtn.dataset.action='updateToc';
-        const cfgBtn=Object.assign(document.createElement('button'),{type:'button',textContent:'自定义目录…'});
+        const cfgBtn=Object.assign(document.createElement('span'),{role:'button',tabIndex:0,className:'word-toc-tool-btn',textContent:'自定义目录…'});
         cfgBtn.dataset.action='customToc';
         tools.append(updBtn,cfgBtn);
         headerWrap.append(title,tools);
         dom.replaceChildren(headerWrap);
         for (const [index,item] of headings.entries()) {
-          /// 目录行展示标题、书籍点状前导符与右对齐页码，按标题层级呈现书籍目录版式。
+          /// 目录行展示标题、书籍点状前导符与右对齐页码，缩进严格对齐 OOXML TOC 样式 240 twips (12pt)/级。
           const row=document.createElement(settings.hyperlinks?'button':'div');
           row.className='word-toc-line';
           row.dataset.tocLevel=String(item.level);
-          row.style.paddingLeft=`${(item.level-1)*20}px`;
+          if (item.level > 1) row.style.paddingLeft=`${(item.level-1)*12}pt`;
           row.append(Object.assign(document.createElement('span'),{className:'word-toc-text',textContent:item.text}));
           if (settings.hyperlinks) {
             row.type='button';
@@ -947,21 +950,7 @@ function buildBorderMergeDecorations(doc) {
         zeroTop = true;
       }
       prevCtx = (isParaLike && child.attrs.contextualSpacing) ? { pos, end: pos + child.nodeSize, styleKey } : null;
-
-      /// 遵循 Microsoft Word 段间距折叠规则：相邻段落间的垂直距离取 max(上段段后距, 下段段前距)。
-      const margins = blockMarginPoints(child, inTableCell);
-      if (margins) {
-        if (!zeroTop && !child.attrs?.pageBreakBefore && prevAfterPt > 0 && margins.before > 0) {
-          const collapsedBefore = Math.round(Math.max(0, margins.before - prevAfterPt) * 100) / 100;
-          decos.push(Decoration.node(pos, pos + child.nodeSize, {
-            class: 'word-margin-collapsed',
-            style: `--word-collapsed-mt:${collapsedBefore}pt`,
-          }));
-        }
-        prevAfterPt = margins.after;
-      } else {
-        prevAfterPt = 0;
-      }
+      /// 遵循 Microsoft Word (compatibilityMode=15) 段距规范：除同样式 contextualSpacing 外，相邻段落的段后距 (w:after) 与段前距 (w:before) 直接累加，不发生 CSS 式折叠。
     });
   };
   scanContainer(doc, 0, false);

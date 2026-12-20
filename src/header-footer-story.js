@@ -242,6 +242,7 @@ export function buildRichHeaderFooterPatch(layout = {}, {
   const combinedText = [effText.trim(), effRightText.trim()].filter(Boolean).join('  ');
   const needsRichContent = Boolean(
     effLogoSrc || effRightText.trim() || effDivider || effChapter
+    || (Boolean(effText.trim()) && effPageNum)
     || (effPageNum && effPageStyle !== 'plain') || (align && align !== 'left')
   );
 

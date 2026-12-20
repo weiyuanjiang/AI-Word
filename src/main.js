@@ -650,7 +650,7 @@ function syncPage() {
     sheet.style.setProperty('--word-text-body-height',`${Math.max(10,height-margins.top-margins.bottom)}mm`);
     sheet.style.setProperty('--zoom',state.prefs.zoom/100);
     sheet.style.setProperty('--columns',sections().length>1 && state.mode!=='web' ? 1 : layout.columns);
-    sheet.style.setProperty('--word-line-unit',lineGrid(layout)?'1.25':'1.16');
+    sheet.style.setProperty('--word-line-unit',lineGrid(layout)?'1.35':'1.28');
     sheet.style.setProperty('--page-color',layout.color);
     sheet.style.setProperty('--heading-color',layout.theme==='elegant'?'#365f44':layout.theme==='simple'?'#333333':'#000000');
     for (const [name,value] of Object.entries(margins)) sheet.style.setProperty(`--margin-${name}`,`${value}mm`);

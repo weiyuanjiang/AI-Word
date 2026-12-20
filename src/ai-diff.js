@@ -2128,6 +2128,10 @@ export function buildWordBlockNode(schema, block, insertMark) {
     }
     if (Number.isFinite(Number(block.spaceBefore))) attrs.spaceBefore = Number(block.spaceBefore);
     if (Number.isFinite(Number(block.spaceAfter))) attrs.spaceAfter = Number(block.spaceAfter);
+    if (block.fontSize) {
+      const fPt = parseFloat(block.fontSize);
+      if (Number.isFinite(fPt) && fPt >= 4 && fPt <= 300) attrs.wordParagraphFontSize = fPt;
+    }
     if (block.shade || block.shading) attrs.shade = block.shade || block.shading;
     if (block.paragraphBorders) {
       attrs.paragraphBorders = block.paragraphBorders;
@@ -2202,6 +2206,7 @@ export function buildWordBlockNode(schema, block, insertMark) {
     return schema.nodes.paragraph.create(paraAttrs({
       paragraphStyle: 'title',
       wordStyleId: 'Title',
+      wordParagraphFontSize: parseFloat(style.fontSize) || 22,
       textAlign: block.align || 'center',
       spaceBefore: 4,
       spaceAfter: 10,
@@ -2214,6 +2219,7 @@ export function buildWordBlockNode(schema, block, insertMark) {
     return schema.nodes.paragraph.create(paraAttrs({
       paragraphStyle: 'subtitle',
       wordStyleId: 'Subtitle',
+      wordParagraphFontSize: parseFloat(style.fontSize) || 11,
       textAlign: block.align || 'center',
       spaceAfter: 12,
     }), content);

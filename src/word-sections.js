@@ -348,7 +348,7 @@ export function writeSection(source, createStory, { breakBefore } = {}) {
       const baseline = variant === 'default' ? { text: native.baseline?.[kind], pageNumber: prior?.pageNumber } : prior;
       const changed = baseline ? (text !== (baseline.text || '') || hasPage !== Boolean(baseline.pageNumber)) : Boolean(text || hasPage);
       const story = explicit.get(key);
-      if (!changed && !story) continue;
+      if (!changed && !story && !(variant === 'default' && (text || hasPage))) continue;
       const useRichStory = Boolean(
         story?.content?.length && (!changed || (String(story.text || '') === text && Boolean(story.pageNumber) === hasPage))
       );

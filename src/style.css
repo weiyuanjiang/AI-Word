@@ -233,13 +233,13 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
 .focus-mode #workspace { height: 100%; }
 
 /** @brief 为新文档正文设置与当前 Word 一致的默认字号和排版。 */
-.document { font: 11pt/1.16 DengXian, 'Microsoft YaHei', sans-serif; min-height: 1.4em; outline: none; user-select: text; text-align: left; text-autospace: normal; overflow-wrap: break-word; white-space: pre-wrap; tab-size: 4; column-count: var(--columns, 1); column-gap: 24px; }
+.document { --word-line-base: 1.28em; font: 11pt/1.48 DengXian, 'Microsoft YaHei', sans-serif; line-height: calc(1.158333 * var(--word-line-base, 1.28em)); min-height: 1.4em; outline: none; user-select: text; text-align: left; text-autospace: normal; overflow-wrap: break-word; white-space: pre-wrap; tab-size: 4; column-count: var(--columns, 1); column-gap: 24px; }
 .document:focus-visible { outline: none; }
-.document p { margin: 0 0 8pt; min-height: 1.16em; }
-.document h1, .document h2, .document h3, .document h4, .document h5, .document h6 { margin: 12pt 0 5pt; line-height: 1.2; color: var(--heading-color, #000000); }
+.document p { margin: 0 0 8pt; min-height: calc(1.158333 * var(--word-line-base, 1.28em)); }
+.document h1, .document h2, .document h3, .document h4, .document h5, .document h6 { margin: 12pt 0 5pt; line-height: calc(1.158333 * max(var(--word-line-base, 1.28em), 1.35em)); color: var(--heading-color, #000000); }
 .document h1 { font-size: 20pt; } .document h2 { font-size: 16pt; } .document h3 { font-size: 14pt; }
 .document h4 { font-size: 12pt; } .document h5 { font-size: 11pt; } .document h6 { font-size: 10.5pt; }
-.document [data-paragraph-style='title'] { font-size: 28pt; line-height: 1.17; }
+.document [data-paragraph-style='title'] { font-size: 28pt; line-height: 1.3; }
 .document [data-paragraph-style='subtitle'] { font-size: 14pt; color: #666; }
 .document [data-paragraph-style='caption'] { font-size: 9pt; color: #595959; }
 .document [data-paragraph-style='quote'], .document blockquote { margin: 8pt 20pt; font-style: italic; color: #404040; }
@@ -290,9 +290,9 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
 .document img { display: inline-block; max-width: 100%; object-fit: contain; vertical-align: middle; }
 .document hr { border: 0; border-top: 1px solid #828282; margin: 10pt 0; }
 .document table { border-collapse: collapse; table-layout: fixed; width: 100%; margin: 4pt 0 8pt; }
-.document td, .document th { position: relative; border: 1px solid #a0a0a0; min-width: 1.5em; padding: 3pt 5pt; vertical-align: top; }
+.document td, .document th { --word-line-base: 1.28em; line-height: calc(1.158333 * 1.28em); position: relative; border: 1px solid #a0a0a0; min-width: 1.5em; padding: 3pt 5pt; vertical-align: top; }
 .document th { background: #eef2f5; font-weight: 600; text-align: left; }
-.document td p, .document th p { margin-bottom: 0; }
+.document td p, .document th p { margin-bottom: 0; min-height: 1.28em; }
 .document .tableWrapper { max-width: 100%; overflow-x: auto; }
 .document .selectedCell::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: #adceff66; }
 .document .column-resize-handle { position: absolute; right: -2px; top: 0; bottom: 0; width: 4px; background: #61a0ff; pointer-events: none; }
@@ -315,38 +315,42 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
 /** @brief 根据显示选项控制文字突出显示颜色。 */
 .hide-highlights .document mark { background-color: transparent !important; }
 .document .word-toc {
-  padding: 6pt 0 12pt;
-  margin: 10pt 0 14pt;
+  padding: 0;
+  margin: 0;
   border: 0;
-  border-bottom: 0.75pt solid #d1d5db;
   background: transparent;
   color: #111827;
 }
 .document .word-toc > strong,
-.document .word-toc > .word-toc-heading {
+.document .word-toc .word-toc-heading {
+  flex: 1 1 100%;
   display: block;
+  width: 100%;
   text-align: center;
   font-size: 16pt;
   font-weight: 700;
+  line-height: 1.44;
   color: #111827;
-  letter-spacing: 0.55em;
-  padding: 0 0 7pt 0.55em;
-  margin: 0 0 10pt;
+  letter-spacing: 6pt;
+  padding: 0 0 7pt 6pt;
+  margin: 6pt 0 10pt;
   border-bottom: 1pt solid #1f2937;
 }
 .document .word-toc .word-toc-line,
 .word-toc button {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 3px;
   text-align: left;
   width: 100%;
   font: inherit;
-  padding: 3pt 2px;
+  padding: 0;
+  margin: 2pt 0;
   color: #111827;
   background: transparent;
-  border-radius: 3px;
-  line-height: 1.55;
+  border: 0;
+  border-radius: 0;
+  line-height: calc(1.291667 * var(--grid-pitch, 15.6pt));
 }
 .document .word-toc button.word-toc-line:hover {
   background: rgba(15, 23, 42, 0.04);
@@ -356,28 +360,34 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
   font-size: 11.5pt;
   font-weight: 700;
   color: #111827;
-  padding-top: 6pt;
-  padding-bottom: 2.5pt;
+  margin-top: 6pt;
+  margin-bottom: 2.5pt;
 }
 .document .word-toc .word-toc-line[data-toc-level='2'] {
   font-size: 10.5pt;
   font-weight: 400;
   color: #1f2937;
-  padding-top: 2pt;
-  padding-bottom: 2pt;
+  margin-top: 2pt;
+  margin-bottom: 2pt;
 }
 .document .word-toc .word-toc-line[data-toc-level='3'],
 .document .word-toc .word-toc-line[data-toc-level='4'] {
   font-size: 10pt;
   font-weight: 400;
   color: #374151;
+  margin-top: 2pt;
+  margin-bottom: 2pt;
+}
+.document .word-toc .word-toc-line:last-of-type {
+  padding-bottom: 10pt;
+  border-bottom: 0.75pt solid #d1d5db;
 }
 .document .word-toc .word-toc-text {
   flex: 0 1 auto;
 }
 .document .word-toc .word-toc-page {
   flex: 0 0 auto;
-  min-width: 1.5em;
+  min-width: 0.8em;
   text-align: right;
   font-variant-numeric: tabular-nums;
   color: #111827;
@@ -385,9 +395,9 @@ body.hide-crop-marks .crop-mark,body.hide-drawing-objects #document-panes .word-
 .document .word-toc .word-toc-line > [data-leader='dot'] {
   border-bottom: 0;
   height: 2px;
-  background: radial-gradient(circle, #6b7280 0.75px, transparent 1px) left bottom / 6px 2px repeat-x;
+  background: radial-gradient(circle, #374151 0.72px, transparent 0.96px) left bottom / 3.4px 2px repeat-x;
   align-self: baseline;
-  margin-bottom: 2px;
+  margin-bottom: 2.5px;
 }
 .document [data-comment-id] { background: #e2eaff; border-bottom: 1px solid #7ea1dd; }
 .hide-comments .document [data-comment-id] { background: transparent; border: 0; }

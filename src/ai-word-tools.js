@@ -1292,7 +1292,8 @@ export const WORD_MCP_TOOLS = [
         || args?.footerDivider !== undefined
         || args?.footerLogoHeight !== undefined
         || args?.clearFooterLogo === true
-        || (args?.pageNumberStyle && effPageNumTarget !== 'header');
+        || (args?.pageNumberStyle && effPageNumTarget !== 'header')
+        || (effPageNumTarget === 'footer' && Boolean((typeof args?.footer === 'string' ? args.footer : beforeLayout.footer || '').trim()));
       const existingFooterRich = extractStoryRichConfig(beforeLayout, 'footer', 'default');
 
       if (hasRichFooterArgs || (typeof args?.footer === 'string' && existingFooterRich.hasRichStory)) {
