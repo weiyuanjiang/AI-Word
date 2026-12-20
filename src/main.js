@@ -41,6 +41,8 @@ import { createDocumentSync } from './window-sync.js';
 import * as findOptions from './find-options.js';
 import { chooseLocation, collectLocations, goToLocation, replaceFormattedMatches } from './find-editing.js';
 import { createKeyTips } from './keytips.js';
+import './i18n-word-styles.css';
+import { getUiLanguageMeta, getUiLanguagePreference, initUiI18n, localizeDomSubtree, setUiLanguage, translateUiText } from './i18n.js';
 import { createMacroTools } from './macros.js';
 import { createOleTools, markOleSource, oleOnCanvas } from './ole-tools.js';
 import { chooseDocumentIcon, chooseScreenshot, prepareInsertedDocument } from './insert-tools.js';
@@ -881,7 +883,9 @@ function syncStatus() {
 /** @brief 更新窗口标题及保存状态，保持系统任务栏名称与正文一致。 */
 function syncWindowTitle() {
   /// 用产品名标记启动页和任务栏标题，已保存文档在标题栏显示真实文件名。
-  const title = state.open ? `${state.windows.find(item=>item.id===state.windowId)?.title || state.document.title} - ${productName}` : productName;
+  const rawDocTitle = state.windows.find(item=>item.id===state.windowId)?.title || state.document.title;
+  const localizedDocTitle = /^文档\d+$/.test(String(rawDocTitle || '').trim()) ? translateUiText(rawDocTitle) : rawDocTitle;
+  const title = state.open ? `${localizedDocTitle} - ${productName}` : productName;
   const filename=state.document.path?.split(/[\\/]/).at(-1);
   const visible=state.open&&filename&&!state.backstage;
   const control=$('#doc-title'),status=$('#doc-title-state');
@@ -891,8 +895,10 @@ function syncWindowTitle() {
   $('#doc-title-arrow').hidden=!visible;
   control.classList.toggle('saved-title',Boolean(visible));
   control.disabled=!visible||state.protectedView;
-  control.title=visible?'重命名文档或查看保存位置':title;
+  control.title=visible?translateUiText('重命名文档或查看保存位置'):title;
   document.title = title;
+  const langChip = $('#title-ui-language-label');
+  if (langChip) langChip.textContent = getUiLanguageMeta().short;
 }
 
 /** @brief 应用快速访问工具栏的位置、按钮显示及顺序。 */
@@ -2232,6 +2238,7 @@ function showMiniToolbar(event) {
  * @returns {string} 当前状态对应的菜单 HTML。
  */
 function popupContent(key) {
+  if (key === 'uiLanguage') return menuContent('uiLanguage', state);
   /// 汇总选区的段落和列表状态，让菜单显示当前样式与可用命令。
   const paragraphState={ ...editor?.getAttributes('paragraph'),...Object.fromEntries(Object.entries(editor?.getAttributes('heading')||{}).filter(([,value])=>value!=null)) };
   const bulletList=Boolean(editor?.isActive('bulletList'));
@@ -2867,13 +2874,25 @@ const commands = {
     }
   }),
   account: () => goBackstage('account'),
+  setUiLanguage: code => {
+    hidePopup();
+    const targetPref = code || 'zh-CN';
+    state.prefs.uiLanguage = targetPref;
+    setUiLanguage(targetPref);
+    renderShell();
+    syncWindowTitle();
+    localizeDomSubtree();
+    persistPreferences();
+  },
   options: async category => {
     /// 仅在确认时应用设置，关闭选项后返回当前文档。
     const next = await showOptions(state,category,desktop.chooseFolder,
       ()=>showTrustCenter(desktop,state).catch(report),()=>desktop.openLink('https://www.microsoft.com/trust-center').catch(report),
       value=>desktop.exportUiPreferences(value).catch(report));
     if (next) {
+      const uiLangChanged = next.uiLanguage && next.uiLanguage !== state.prefs.uiLanguage;
       state.prefs=next; state.defaultLayout=next.defaultLayout||state.defaultLayout; state.collapsed=Boolean(next.collapsed);
+      if (uiLangChanged) setUiLanguage(next.uiLanguage);
       /// 按修改后的恢复周期刷新计划，关闭恢复时清理当前副本。
       clearTimeout(recoveryTimer);
       recoveryTimer=null;
@@ -3625,9 +3644,16 @@ desktop.onScroll(fraction => {
 });
 
 async function start() {
+  initUiI18n();
   await rustWasmReady;
   const initial = await desktop.initial();
   state.prefs = { ...defaultPreferences,...initial.settings.preferences };
+  if (initial.settings.preferences?.uiLanguage) {
+    setUiLanguage(state.prefs.uiLanguage);
+  } else {
+    state.prefs.uiLanguage = getUiLanguagePreference() || 'zh-CN';
+    setUiLanguage(state.prefs.uiLanguage);
+  }
   /// 以主进程载入和迁移后的信任策略初始化文档窗口。
   state.trust=initial.settings.trust;
   state.defaultLayout = state.prefs.defaultLayout || {};

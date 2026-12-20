@@ -1,0 +1,287 @@
+/** @file i18n-word-styles.css
+ *  @brief 各语种原生 Microsoft Word 界面字体栈、双行快速样式图库卡片（AaBbCcDd / あア亜Aa / 가나다Aa / АаБбВвГг）、多词欧洲语言功能区自适应宽度与阿拉伯语 RTL 镜像样式。
+ */
+
+/* 1. 按当前界面语种应用对应的原生 Windows Office UI 字体栈（绝不影响 A4 纸张内部文档正文字体） */
+#titlebar,
+.tab-strip,
+#ribbon,
+#quick-access-below,
+#backstage,
+.status-bar,
+#navigation,
+#side-pane,
+#popup,
+#dialog,
+#ai-sidebar,
+#ai-canvas-review-bar,
+#ai-inline-bar,
+#ai-settings-dialog,
+#ai-template-dialog,
+#toast {
+  font-family: var(--word-ui-font, "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif);
+}
+
+/* 2. 非简繁中文语种下：还原官方 Microsoft Word 经典双行快速样式卡片（上方 AaBbCcDd 样式预览 + 下方本地化样式名） */
+html[data-word-two-row-styles="true"] .style-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 6px 4px;
+  min-width: 78px;
+}
+
+html[data-word-two-row-styles="true"] .style-card .style-sample {
+  font-style: normal;
+  line-height: 1.15;
+  font-size: 15px;
+  color: #111827;
+  white-space: nowrap;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+html[data-word-two-row-styles="true"] .style-card.style-h1 .style-sample {
+  font-size: 19px;
+  color: #0f4c81;
+  font-weight: 400;
+}
+
+html[data-word-two-row-styles="true"] .style-card.style-h2 .style-sample {
+  font-size: 16px;
+  color: #0f4c81;
+  font-weight: 400;
+}
+
+html[data-word-two-row-styles="true"] .style-card.style-title .style-sample {
+  font-size: 21px;
+  font-weight: 400;
+}
+
+html[data-word-two-row-styles="true"] .style-card.style-subtitle .style-sample {
+  font-size: 13.5px;
+  color: #64748b;
+}
+
+html[data-word-two-row-styles="true"] .style-card:is(.style-emphasis, .style-subtleEmphasis, .style-intenseEmphasis, .style-quote, .style-intenseQuote) .style-sample {
+  font-style: italic;
+}
+
+html[data-word-two-row-styles="true"] .style-card:is(.style-strong, .style-intenseReference, .style-bookTitle) .style-sample {
+  font-weight: 700;
+}
+
+html[data-word-two-row-styles="true"] .style-card .style-caption {
+  font-style: normal;
+  font-weight: 400 !important;
+  font-size: 11px !important;
+  line-height: 1.15;
+  color: var(--muted, #475569) !important;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 3. 多词拼音/字母语言（英/法/德/西/葡/俄/意/荷/波/土/越/泰/印/阿）功能区按钮与分组自适应宽度，杜绝截断或单字母折行 */
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .tab-strip .tab,
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) #tabs button {
+  white-space: nowrap;
+  padding-inline: 9px;
+}
+
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .r-proof .tool-label {
+  width: auto;
+  min-width: 36px;
+  max-width: 84px;
+}
+
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .r-tool.large {
+  min-width: 46px;
+  max-width: 96px;
+  padding-inline: 5px;
+}
+
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .r-tool.large .tool-label,
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .r-split-large .tool-label {
+  max-width: 88px;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+  text-align: center;
+  line-height: 1.15;
+  font-size: 11px;
+}
+
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .r-split-large {
+  width: auto;
+  min-width: 46px;
+}
+
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .r-split-large .split-arrow {
+  width: auto;
+  min-width: 44px;
+  padding-inline: 4px;
+}
+
+/* 日语与韩语大按钮保持紧凑不拆单字（如「貼り付け」「붙여넣기」一行完整呈现） */
+html:is([data-ui-lang="ja-JP"], [data-ui-lang="ko-KR"]) .r-split-large .tool-label,
+html:is([data-ui-lang="ja-JP"], [data-ui-lang="ko-KR"]) .r-tool.large .tool-label {
+  white-space: nowrap;
+  max-width: none;
+}
+
+.quick-access,
+.titlebar-end {
+  position: relative;
+  z-index: 2;
+}
+
+html[data-word-dir="rtl"] .tab-strip .collaboration {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+html[data-word-dir="rtl"] .status-bar .status-right {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+html[data-word-dir="rtl"] .group-launch {
+  right: auto;
+  left: -2px;
+  transform: scaleX(-1);
+}
+
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .r-group .group-name {
+  white-space: nowrap;
+  padding-inline: 15px;
+}
+
+html:not([data-ui-lang="zh-CN"]):not([data-ui-lang="zh-TW"]) .status-note {
+  max-width: 240px;
+}
+
+/* 4. 标题栏右上角快捷界面语言切换胶囊与弹层 */
+.title-lang-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  margin-inline-end: 2px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.title-lang-btn:hover {
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.title-lang-btn svg {
+  width: 14px;
+  height: 14px;
+  opacity: 0.88;
+}
+
+.ui-lang-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(175px, 1fr));
+  gap: 2px;
+  padding: 6px;
+  max-height: 440px;
+  overflow-y: auto;
+}
+
+.ui-lang-menu-head {
+  grid-column: 1 / -1;
+  padding: 4px 8px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted, #64748b);
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  margin-bottom: 4px;
+}
+
+.ui-lang-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink, #0f172a);
+  text-align: start;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ui-lang-item:hover {
+  background: var(--word-control-hover, #f1f5f9);
+}
+
+.ui-lang-item.is-active {
+  background: rgba(79, 70, 229, 0.08);
+  border-color: rgba(79, 70, 229, 0.32);
+  font-weight: 600;
+}
+
+.ui-lang-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ui-lang-item-native {
+  font-size: 12.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-lang-item-code {
+  font-size: 10.5px;
+  color: var(--muted, #64748b);
+}
+
+/* Word 选项 -> 语言 页官方双列表样式 */
+.word-options-lang-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--line, #cbd5e1);
+  border-radius: 4px;
+  padding: 6px;
+  background: var(--surface, #ffffff);
+  margin-top: 6px;
+}
+
+.word-options-lang-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.word-options-lang-opt:hover {
+  background: var(--word-control-hover, #f1f5f9);
+}
+
+.word-options-lang-opt input {
+  margin: 0;
+}

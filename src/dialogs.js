@@ -5,6 +5,8 @@ import { $, close, icon, option, paintIcons } from './ui.js';
 import { borderCss, characterGrid, lineGrid } from './page-appearance.js';
 import { chineseFontSizes, ribbonFontSizes } from './font-picker.js';
 import { cssUnderlineStyle, underlineChoices, wordUnderlineColor, wordUnderlineStyle } from './word-underline.js';
+import { SUPPORTED_UI_LANGUAGES } from './i18n-locales.js';
+import { getUiLanguagePreference } from './i18n.js';
 import './office-dialogs.css';
 /** @brief 本机设置和配置导入消息使用发布包名称。 */
 import { productName } from '../package.json';
@@ -1646,7 +1648,17 @@ export async function showOptions(state,initialPage,chooseFolder,openTrustCenter
       optionsSection('新建文档的页面设置', field('纸张大小', 'layout-size', defaults.size, { options: Object.keys(paperSizes) }) +
         field('纸张方向', 'layout-orientation', defaults.orientation, { options: [['portrait', '纵向'], ['landscape', '横向']] }) +
         [['上','top'], ['下','bottom'], ['左','left'], ['右','right']].map(([label,key]) => numberField(`${label}边距（厘米）`, `layout-${key}`, defaults.margins[key] / 10, 0.4, 20)).join('')),
-    '语言': () => optionsSection('Office 创作语言和校对', field('校对语言', 'language', prefs.language, { options: Object.entries(languageLabels) })),
+    '语言': () => {
+      const currentUiPref = prefs.uiLanguage || getUiLanguagePreference() || 'zh-CN';
+      const uiLangRadios = [
+        ['system', '匹配 Microsoft Windows', false],
+        ...SUPPORTED_UI_LANGUAGES.map(item => [item.code, `${item.native} [${item.code}]`, true]),
+      ].map(([code, label, rawNative]) =>
+        `<label class="word-options-lang-opt"${rawNative ? ' data-no-i18n' : ''}><input type="radio" name="uiLanguage" value="${h(code)}"${currentUiPref === code ? ' checked' : ''}><span>${h(label)}</span></label>`
+      ).join('');
+      return optionsSection('Office 显示语言', `<div class="word-options-lang-list">${uiLangRadios}</div>`) +
+        optionsSection('Office 创作语言和校对', field('校对语言', 'language', prefs.language, { options: Object.entries(languageLabels) }));
+    },
     '辅助功能': () => optionsSection('辅助功能选项',checkbox('减少界面动画', 'reduceMotion', prefs.reduceMotion)+
       checkbox('保存前检查辅助功能','checkAccessibilityOnSave',prefs.checkAccessibilityOnSave)),
     '高级': () =>

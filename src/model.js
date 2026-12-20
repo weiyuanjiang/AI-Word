@@ -1,3 +1,5 @@
+import { allLanguageLabels } from './i18n.js';
+
 /** @brief 本机 Word 纸张菜单的默认打印规格，尺寸单位为毫米。 */
 export const paperSizes = {
   Letter:[215.9,279.4], Tabloid:[279.4,431.8], Legal:[215.9,355.6], Statement:[139.7,215.9], Executive:[184.2,266.7],
@@ -53,7 +55,7 @@ export const defaultPreferences = {
   marks: false, paragraphMarks: true, spaceMarks: false, tabMarks: false,
   showHighlights: true, printBackground: false, repeatedWords: true,
   showMiniToolbar:true, livePreview:true, collapseSearch:false, screenTips:'feature',
-  autosave: false, defaultSaveFormat: 'docx', theme: 'system', language: 'zh-CN', pastePlain: false,
+  autosave: false, defaultSaveFormat: 'docx', theme: 'system', language: 'zh-CN', uiLanguage: 'zh-CN', pastePlain: false,
   pageWhiteSpace:true,printDrawings:true,autoRecover:true,autoRecoverMinutes:10,keepUnsaved:false,
   defaultSaveDirectory:'',recentCount:50,allowTextDrag:true,protectedView:true,
   /** @brief 本机高级编辑设置的初始状态。 */
@@ -69,11 +71,11 @@ export const defaultDrawingGrid = {
 };
 export const fonts = ['等线 (中文正文)', '宋体', '微软雅黑', '黑体', '仿宋', '楷体', 'Aptos', 'Calibri', 'Arial', 'Times New Roman', 'Courier New'];
 export const sizes = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
-export const languageLabels = { 'zh-CN': '简体中文(中国大陆)', 'en-US': '英语(美国)', 'zh-TW': '繁体中文(台湾)' };
+export const languageLabels = allLanguageLabels;
 
 export const colorIsValid = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 export const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
-export const fontName = value => value === fonts[0] ? 'DengXian' : value;
+export const fontName = value => (value === fonts[0] || /^(?:等线|等線|DengXian)\s*\(/i.test(String(value || ''))) ? 'DengXian' : value;
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const textNode = (text, marks) => ({ type: 'text', text: String(text), ...(marks?.length ? { marks } : {}) });
 export const paragraph = (text = '', attrs) => ({ type: 'paragraph', ...(attrs ? { attrs } : {}), ...(text ? { content: [textNode(text)] } : {}) });

@@ -16,6 +16,8 @@ import { comparisonMenu } from './word-comparison-dialog.js';
 import { quickStyleChoices, quickStyleTile } from './word-quick-styles.js';
 import { wordQuickAccessCommands, wordQuickAccessVisible } from './word-ui-preferences.js';
 import { wordDocumentMenu } from './word-document-menus.js';
+import { SUPPORTED_UI_LANGUAGES } from './i18n-locales.js';
+import { getUiLanguage, getUiLanguagePreference, translateUiText } from './i18n.js';
 
 const entry = (label, action, arg, glyph, detail) => ({ label, action, arg, glyph, detail });
 const nested = (label, menu, glyph) => ({ label, menu, glyph });
@@ -126,6 +128,26 @@ function symbolMenu(chars, title) {
 }
 
 export function menuContent(name,state,layout=state.document.layout,selection={}) {
+  if (name === 'uiLanguage') {
+    const activeCode = getUiLanguage();
+    const prefCode = getUiLanguagePreference();
+    const sysSelected = prefCode === 'system';
+    const sysRow = `<button type="button" class="ui-lang-item${sysSelected ? ' is-active' : ''}" style="grid-column:1 / -1" data-action="setUiLanguage" data-arg="system" role="menuitemradio" aria-checked="${sysSelected}">
+      <span class="ui-lang-item-main"><span class="ui-lang-item-native">${h(translateUiText('匹配 Microsoft Windows'))}</span></span>
+      ${sysSelected ? icon('Check') : ''}
+    </button>`;
+    const items = SUPPORTED_UI_LANGUAGES.map(lang => {
+      const selected = !sysSelected && activeCode === lang.code;
+      return `<button type="button" class="ui-lang-item${selected ? ' is-active' : ''}" data-action="setUiLanguage" data-arg="${h(lang.code)}" role="menuitemradio" aria-checked="${selected}" data-no-i18n>
+        <span class="ui-lang-item-main">
+          <span class="ui-lang-item-native">${h(lang.native)}</span>
+          <span class="ui-lang-item-code">${h(lang.code)}</span>
+        </span>
+        ${selected ? icon('Check') : ''}
+      </button>`;
+    }).join('');
+    return `<div class="ui-lang-menu-grid"><div class="ui-lang-menu-head">${h(translateUiText('Office 显示语言'))} (18)</div>${sysRow}${items}</div>`;
+  }
   /// 回到原有功能区命令分派，并以本机顺序显示文档菜单。
   const documentMenu=wordDocumentMenu(name,state,selection);
   if (documentMenu!==null) return documentMenu;

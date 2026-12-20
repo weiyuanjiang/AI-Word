@@ -4,6 +4,7 @@
  */
 import { escapeHtml as h, fonts } from './model.js';
 import { icon } from './ui.js';
+import { getUiLanguage, getUiLanguageMeta, translateUiText } from './i18n.js';
 
 /** @brief 中文字号按 Word 字号列表的显示顺序排列。 */
 export const chineseFontSizes = [
@@ -51,9 +52,10 @@ export function ribbonFontPicker(kind, value, disabled) {
   const label = isSize ? '字号' : '字体';
   const menu = isSize ? 'fontSizes' : 'fontFamilies';
   const lock = disabled ? ' disabled' : '';
+  const shownValue = !isSize && value === '等线 (中文正文)' ? translateUiText(String(value)) : value;
   return '<span class="r-font-picker ' + (isSize ? 'font-size' : 'font-family') + '">' +
     '<input type="text" aria-label="' + label + '" data-change="' + kind + '" data-font-picker="' + menu +
-    '" data-original-value="' + h(value) + '" value="' + h(value) + '" autocomplete="off" spellcheck="false"' + lock + '>' +
+    '" data-original-value="' + h(shownValue) + '" value="' + h(shownValue) + '" autocomplete="off" spellcheck="false"' + lock + '>' +
     '<button type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="' + label + '下拉列表" data-menu="' + menu + '"' +
     lock + '>' + icon('ChevronDown','chevron') + '</button></span>';
 }
@@ -81,10 +83,14 @@ function familyItem(value, label, detail, active) {
  * @returns {string|null} 对应的弹出界面。
  */
 export function fontPickerMenu(menu, selection) {
-  /// 中文字号与数字分开列出，使两种输入格式都保持可用。
+  /// 简体中文模式包含初号~八号中文字号，其他语种遵循对应语言原生 Word 仅显示标准数字字号。
+  const meta = getUiLanguageMeta();
   if (menu === 'fontSizes') {
     const size = Number.parseFloat(selection.fontSize) || 11;
-    const choices = [...chineseFontSizes,...ribbonFontSizes.map(points => [points,String(points)])];
+    const numericSizes = meta.cjkSizes ? ribbonFontSizes : [8,9,10,10.5,11,12,14,16,18,20,22,24,26,28,36,48,72];
+    const choices = meta.cjkSizes
+      ? [...chineseFontSizes,...numericSizes.map(points => [points,String(points)])]
+      : numericSizes.map(points => [points,String(points)]);
     const buttons = choices.map(([points,label]) => '<button type="button" class="word-size-option" role="option" aria-selected="' +
       (label === String(size)) + '" data-action="setFontSize" data-arg="' + points + '">' + label + '</button>');
     return '<div role="listbox" aria-label="字号">' + buttons.join('') + '</div>';
@@ -94,7 +100,11 @@ export function fontPickerMenu(menu, selection) {
   const chosen = String(selection.fontFamily || 'DengXian').toLocaleLowerCase();
   const same = value => value.toLocaleLowerCase() === chosen;
   const installed = [...new Set([...fonts.slice(1),...(selection.installedFonts || [])])];
-  installed.sort(new Intl.Collator('zh-CN').compare);
+  try {
+    installed.sort(new Intl.Collator(getUiLanguage()).compare);
+  } catch {
+    installed.sort();
+  }
   const section = (title,items) => items.length ? '<div class="popup-title">' + title + '</div>' + items.join('') : '';
   return '<div role="listbox" aria-label="字体">' +
     section('主题字体',topicFonts.map(([value,label,detail]) => familyItem(value,label,detail,same(value)))) +

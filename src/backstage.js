@@ -1,4 +1,5 @@
 import { escapeHtml as h, getStats, templates } from './model.js';
+import { getUiLanguage } from './i18n.js';
 import { extractStoryRichConfig } from './header-footer-story.js';
 import { $, icon, option, paintIcons } from './ui.js';
 import { bindPrintPanel, detachPrintPanel, renderPrintPanel } from './backstage-print.js';
@@ -108,11 +109,14 @@ function recentList(screen) {
     <div id="recent-documents"></div>`;
 }
 
-const compactDate = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' });
-
 function recentDate(value) {
   const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? compactDate.format(date) : '';
+  if (!Number.isFinite(date.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat(getUiLanguage(), { month: 'long', day: 'numeric' }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' }).format(date);
+  }
 }
 
 function recentDocument(entry) {

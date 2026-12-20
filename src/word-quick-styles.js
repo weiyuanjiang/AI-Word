@@ -3,6 +3,7 @@
  * @brief 管理开始选项卡的样式图库及 Word 文档内的自定义样式。
  */
 import { escapeHtml as h } from './model.js';
+import { getUiLanguageMeta, translateUiText } from './i18n.js';
 
 /** @brief WordprocessingML 样式节点使用的命名空间。 */
 const namespace='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -109,10 +110,16 @@ export function activeQuickStyle(editor) {
  * @returns {string} 带可访问状态的预览按钮。
  */
 export function quickStyleTile(style,active,disabled=false) {
-  /// 预览直接使用本地名称，肤色和字符效果由控件样式控制。
-  return `<button type="button" class="style-card style-${styleByKey.has(style.key)?style.key:'user'}"
+  /// 按当前界面语言还原官方 Word 快速样式卡片：简繁中文直接展示样式名，西文/日韩/俄/阿等展示上方 AaBbCcDd 预览 + 下方本地化名称。
+  const isBuiltin = styleByKey.has(style.key);
+  const meta = getUiLanguageMeta();
+  const localizedLabel = isBuiltin ? translateUiText(style.label) : style.label;
+  const inner = isBuiltin && meta.twoRowStyles
+    ? `<em class="style-sample" data-no-i18n>${h(meta.styleSample)}</em><small class="style-caption" data-no-i18n>${h(localizedLabel)}</small>`
+    : `<span>${h(localizedLabel)}</span>`;
+  return `<button type="button" class="style-card style-${isBuiltin?style.key:'user'}"
     data-action="style" data-arg="${h(style.key)}" aria-pressed="${active===style.key}"
-    title="${h(style.label)}" aria-label="${h(style.label)}"${disabled?' disabled':''}><span>${h(style.label)}</span></button>`;
+    title="${h(localizedLabel)}" aria-label="${h(localizedLabel)}"${disabled?' disabled':''}>${inner}</button>`;
 }
 
 /**
