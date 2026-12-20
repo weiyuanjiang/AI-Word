@@ -1,9 +1,14 @@
 {
   "name": "ai-word",
   "productName": "AI-Word",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "description": "AI-Word 本地文档编辑器（纯 Rust + WebAssembly 原生内核）",
-  "author": "AI-Word",
+  "author": "weiyuanjiang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/weiyuanjiang/AI-Word.git"
+  },
   "private": true,
   "type": "module",
   "scripts": {

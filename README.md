@@ -6,9 +6,10 @@
 
 **像用 Cursor 写代码一样写 Word —— 实时看见每一处修改、按块确认应用、与 Microsoft Word 接近 100% 一致**
 
-[![Version](https://img.shields.io/badge/Version-v0.6.5-4F46E5?style=flat-square)](https://git.yuanjiangai.com/AI/word-electron/releases)
-[![Pure Rust](https://img.shields.io/badge/Pure_Rust_%2B_WASM-19.6_MB_极速轻量-0F766E?style=flat-square)](#纯-rust-轻量化极速内核)
-[![Word Parity](https://img.shields.io/badge/Microsoft_Word-接近_100%25_格式一致-1D4ED8?style=flat-square)](#2-与-microsoft-word-接近-100-完全一致)
+[![Version](https://img.shields.io/badge/Version-v0.7.0-4F46E5?style=flat-square)](https://github.com/weiyuanjiang/AI-Word/releases)
+[![License](https://img.shields.io/badge/License-MIT-059669?style=flat-square)](LICENSE)
+[![Pure Rust](https://img.shields.io/badge/Pure_Rust_%2B_WASM-19.9_MB_极速轻量-0F766E?style=flat-square)](#纯-rust-轻量化极速内核)
+[![Word Parity](https://img.shields.io/badge/Microsoft_Word-接近_100%25_格式一致_%7C_18_语种-1D4ED8?style=flat-square)](#2-与-microsoft-word-接近-100-完全一致)
 [![Models](https://img.shields.io/badge/AI_Models-Claude_%7C_DeepSeek_%7C_OpenAI_%7C_Gemini_%7C_Kimi-7C3AED?style=flat-square)](#5-历史模版一键训练与多厂商模型秒切)
 
 </div>
@@ -92,7 +93,7 @@ flowchart LR
 ```powershell
 npm install          # 安装前端构建依赖
 npm start            # 启动纯 Rust 原生桌面端
-npm run dist         # 打包单文件便携版 (release/AI-Word-0.6.5-x64.exe)
+npm run dist         # 打包单文件便携版 (release/AI-Word-0.7.0-x64.exe)
 ```
 
 | 快捷键 | 功能 |
