@@ -72,7 +72,12 @@ function pageRules(name, source) {
 }
 
 function applyPrintGrid(element,layout) {
-  if (lineGrid(layout)) element.style.lineHeight=`${layout.gridLinePitch||5}mm`;
+  if (lineGrid(layout)) {
+    const pitchMm = layout.gridLinePitch || 5.5033;
+    element.style.setProperty('--grid-pitch', `${pitchMm}mm`);
+    element.style.setProperty('--word-line-base', `max(${pitchMm}mm, 1.32em)`);
+    element.style.lineHeight = `calc(1.158333 * max(${pitchMm}mm, 1.32em))`;
+  }
   /// 正文的字体选项决定是否沿字符网格对齐，行网格继续参与分页。
   const font=layout.styleManagement?.entries?.Normal?.font||layout.defaultTextFormat;
   if (!characterGrid(layout)||font?.snapToGrid===false) return;
@@ -315,17 +320,24 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     return { id: node.id, text: node.textContent, level: Number(node.dataset.wordOutlineLevel||node.tagName.at(-1)),node };
   });
   /// 目录打印使用正文相同的级别、前导符、页码及链接。
-  output.querySelectorAll('[data-toc]').forEach(node => {
+  const liveTocPages = [...editor.view.dom.querySelectorAll('.word-toc')].map(tocEl =>
+    [...tocEl.querySelectorAll('.word-toc-page')].map(p => p.textContent?.trim()).filter(Boolean)
+  );
+  output.querySelectorAll('[data-toc]').forEach((node, tocIdx) => {
     let parsed=null;
     try { parsed=JSON.parse(node.dataset.tocSettings||'null'); } catch { /* 旧目录使用默认设置。 */ }
     const settings=wordDirectorySettings(parsed);
     node.dataset.directoryFormat=settings.format;
-    const pages=[...output.querySelectorAll('[data-page-break]:not([data-page-break="column"],[data-page-break="continuousSection"])')];
-    node.innerHTML=`<strong>${h(settings.title)}</strong>${headings.filter(heading=>heading.level>0&&heading.level<=settings.levels).map(heading=>{
-      const title=settings.hyperlinks?`<a href="#${heading.id}">${h(heading.text)}</a>`:`<span>${h(heading.text)}</span>`;
-      const page=1+pages.filter(mark=>mark.compareDocumentPosition(heading.node)&4).length;
-      return `<p class="print-toc-row" style="margin-left:${(heading.level-1)*12}pt">${title}${settings.pageNumbers?
-        `<i data-leader="${settings.rightAligned?settings.leader:'near'}"></i><span>${page}</span>`:''}</p>`;
+    const pages=[...output.querySelectorAll('[data-page-break]:not([data-page-break="column"],[data-page-break="continuousSection"]),[data-page-break-before="true"]')];
+    const visibleHeadings = headings.filter(heading=>heading.level>0&&heading.level<=settings.levels);
+    const cachedPages = liveTocPages[tocIdx] || [];
+    node.innerHTML=`<strong class="word-toc-heading">${h(settings.title)}</strong>${visibleHeadings.map((heading, rowIdx)=>{
+      const title=settings.hyperlinks?`<a class="print-toc-link" href="#${heading.id}">${h(heading.text)}</a>`:`<span>${h(heading.text)}</span>`;
+      const fallbackPage=1+pages.filter(mark=>mark === heading.node || (mark.compareDocumentPosition(heading.node)&4)).length;
+      const page = cachedPages[rowIdx] || fallbackPage;
+      const padLeft = heading.level > 1 ? `padding-left:${(heading.level-1)*12}pt;` : '';
+      return `<p class="print-toc-row" data-toc-level="${heading.level}" style="${padLeft}">${title}${settings.pageNumbers?
+        `<i data-leader="${settings.rightAligned?settings.leader:'near'}"></i><span class="print-toc-page">${h(String(page))}</span>`:''}</p>`;
     }).join('')}`;
   });
   const notes=wordReviewNotes(document.notes,changes,review);
@@ -379,7 +391,7 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     ${pages}
     * { box-sizing:border-box; -webkit-print-color-adjust:exact; }
     html,body { margin:0; color:#202020; background:${layout.color}; }
-    .document { font:11pt/1.16 DengXian, "Microsoft YaHei", sans-serif; white-space:pre-wrap; text-align:left; text-autospace:normal; overflow-wrap:break-word; ${layout.hyphens ? 'hyphens:auto;' : ''} }
+    .document { --word-line-base:1.28em; font:11pt/1.48 DengXian, "Microsoft YaHei", sans-serif; line-height:calc(1.158333 * var(--word-line-base, 1.28em)); white-space:pre-wrap; text-align:left; text-autospace:normal; overflow-wrap:break-word; ${layout.hyphens ? 'hyphens:auto;' : ''} }
     .print-column-run { min-height:1px; }
     .print-column-run + .print-column-run { break-before:page; }
     .print-column-page { position:relative; box-sizing:border-box; }
@@ -395,10 +407,10 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     .print-writing-flow > :is(p,h1,h2,h3,h4,h5,h6) { margin-block:0 8pt; margin-inline:0; }
     .word-cjk-rotated { display:inline-block; transform:rotate(-90deg); }
     .word-hyphenate-manual { hyphens:manual; }
-    h1,h2,h3,h4,h5,h6 { margin:12pt 0 5pt; line-height:1.2; color:${themedHeading}; break-after:avoid; }
+    h1,h2,h3,h4,h5,h6 { margin:12pt 0 5pt; line-height:1.33; color:${themedHeading}; break-after:avoid; }
     h1 { font-size:20pt; } h2 { font-size:16pt; } h3 { font-size:14pt; } h4 { font-size:12pt; } h5 { font-size:11pt; } h6 { font-size:10.5pt; }
-    p { margin:0 0 8pt; orphans:2; widows:2; } p:empty { min-height:1.16em; }
-    [data-paragraph-style="title"] { font-size:28pt; } [data-paragraph-style="subtitle"] { font-size:14pt; color:#666; }
+    p { margin:0 0 8pt; orphans:2; widows:2; } p:empty { min-height:calc(1.158333 * var(--word-line-base, 1.28em)); }
+    [data-paragraph-style="title"] { font-size:28pt; line-height:1.3; } [data-paragraph-style="subtitle"] { font-size:14pt; color:#666; }
     [data-paragraph-style="caption"] { font-size:9pt; color:#595959; }
     [data-paragraph-style="quote"], blockquote { margin:8pt 20pt; font-style:italic; color:#404040; }
     [data-paragraph-style="dropcap"]::first-letter { float:left; font-size:3em; margin-right:.1em; line-height:.84; }
@@ -407,15 +419,23 @@ export function printContent(editor, document, review, value = editor.getHTML(),
     [data-word-distributed="true"] { text-align:justify !important; text-align-last:justify !important; }
     [data-word-character-border] { border:.5pt solid currentColor; box-decoration-break:clone; }
     table { border-collapse:collapse; table-layout:fixed; width:100%; margin:4pt 0 8pt; }
-    th,td { border:1px solid #a0a0a0; padding:3pt 5pt; vertical-align:top; } th { background:#eef2f5; } tr { break-inside:avoid; }
+    th,td { --word-line-base:1.28em; line-height:calc(1.158333 * 1.28em); border:1px solid #a0a0a0; padding:3pt 5pt; vertical-align:top; } th { background:#eef2f5; } tr { break-inside:avoid; }
     .document :is(td,th):not([data-word-cell-margins]) { padding:var(--word-table-padding-top,3pt) var(--word-table-padding-right,5pt) var(--word-table-padding-bottom,3pt) var(--word-table-padding-left,5pt); }
     th p,td p { margin-bottom:0; } ul,ol { padding-left:2em; margin:4pt 0 6pt; } li p { margin-bottom:3pt; }
     a { color:#0563c1; text-decoration:underline; } img { max-width:100%; max-height:${Math.max(50,height-top-bottom)}mm; object-fit:contain; }
     [data-page-break] { display:block; break-after:page; height:0; } [data-page-break="column"] { break-after:column; }
     [data-page-break="continuousSection"] { break-after:auto; }
-    .word-toc { margin:6pt 0 12pt; break-inside:avoid; } .word-toc p { margin:4pt 0; }
-    .word-toc .print-toc-row { display:flex; gap:3pt; align-items:baseline; } .print-toc-row i { flex:1; }
-    .print-toc-row i[data-leader="dot"] { border-bottom:1px dotted; } .print-toc-row i[data-leader="hyphen"] { border-bottom:1px dashed; }
+    .word-toc { margin:0; padding:0; break-inside:avoid; color:#111827; }
+    .word-toc .word-toc-heading { display:block; text-align:center; font-size:16pt; font-weight:700; line-height:1.44; color:#111827; letter-spacing:6pt; padding:0 0 7pt 6pt; margin:6pt 0 10pt; border-bottom:1pt solid #1f2937; }
+    .word-toc .print-toc-row { display:flex; gap:3px; align-items:baseline; margin:2pt 0; line-height:calc(1.291667 * var(--grid-pitch, 15.6pt)); color:#111827; }
+    .word-toc .print-toc-row[data-toc-level="1"] { font-size:11.5pt; font-weight:700; color:#111827; margin-top:6pt; margin-bottom:2.5pt; }
+    .word-toc .print-toc-row[data-toc-level="2"] { font-size:10.5pt; font-weight:400; color:#1f2937; }
+    .word-toc .print-toc-row[data-toc-level="3"], .word-toc .print-toc-row[data-toc-level="4"] { font-size:10pt; font-weight:400; color:#374151; }
+    .word-toc .print-toc-row:last-of-type { padding-bottom:10pt; border-bottom:0.75pt solid #d1d5db; }
+    .word-toc .print-toc-link { color:inherit; text-decoration:none; }
+    .print-toc-row i { flex:1; }
+    .print-toc-row i[data-leader="dot"] { border-bottom:0; height:2px; background:radial-gradient(circle, #374151 0.72px, transparent 0.96px) left bottom / 3.4px 2px repeat-x; align-self:baseline; margin-bottom:2.5px; }
+    .print-toc-row i[data-leader="hyphen"] { border-bottom:1px dashed; }
     .print-toc-row i[data-leader="underscore"] { border-bottom:1px solid; } .print-toc-row i[data-leader="near"] { flex:0 0 4pt; }
     .print-notes { margin-top:18pt; padding-top:7pt; border-top:1px solid #777; font-size:9pt; }
     .print-watermark { position:fixed; z-index:-1; top:40%; left:50%; transform:translateX(-50%) rotate(-36deg); color:#0002; font-size:50pt; white-space:nowrap; }

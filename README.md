@@ -6,6 +6,8 @@
 
 **像用 Cursor 写代码一样写 Word —— 实时看见每一处修改、按块确认应用、与 Microsoft Word 接近 100% 一致**
 
+**简体中文** · [**English**](README.en.md)
+
 [![Version](https://img.shields.io/badge/Version-v0.7.0-4F46E5?style=flat-square)](https://github.com/weiyuanjiang/AI-Word/releases)
 [![License](https://img.shields.io/badge/License-MIT-059669?style=flat-square)](LICENSE)
 [![Pure Rust](https://img.shields.io/badge/Pure_Rust_%2B_WASM-19.9_MB_极速轻量-0F766E?style=flat-square)](#纯-rust-轻量化极速内核)
@@ -25,7 +27,7 @@
 | **修改与审阅方式** | 每次只能重新给出一份完整的新 Word 文件，改了哪里全靠**人工肉眼逐段比对** | **直接在文档原地高亮修改区块**，一键切换「修改前 ↔ 修改后」对比，按块点击接受或拒绝 |
 | **Word 兼容与还原度** | 多为 Markdown 硬转，常见刺眼蓝标题、丢页眉页脚、表格与排版失真 | **原生 Word 结构直写**，保留标准 Word 经典 UI，生成文件在 Microsoft Word 中打开**接近 100% 完全一致** |
 | **多步回滚与重应用** | 改坏只能重来，撤回后后续改动丢失 | **每步自动生成「还原到此」节点**，全工程任意状态自由切换，撤回后仍可一键重新应用最新修改 |
-| **软件体积与运行速度** | 传统桌面壳通常 **100 MB+**，启动慢、占用高 | **纯 Rust + WebAssembly 重构**，单文件仅 **`19.6 MB`**（体积缩减 **82%**），双击秒开、极速流畅 |
+| **软件体积与运行速度** | 传统桌面壳通常 **100 MB+**，启动慢、占用高 | **纯 Rust + WebAssembly 重构**，单文件仅 **`19.9 MB`**（压缩包仅 `9.5 MB`，体积缩减 **82%**），双击秒开、极速流畅 |
 
 ---
 
@@ -39,9 +41,9 @@
 
 ---
 
-### 2. 与 Microsoft Word 接近 100% 完全一致
+### 2. 与 Microsoft Word 接近 100% 完全一致（内置 18 种官方语种）
 
-左侧保持标准 Microsoft Word 经典功能区与快捷键习惯；下图为 AI-Word 生成的《AI-Word 项目设计说明书.docx》在 **AI-Word 内部渲染** 与 **本机 Microsoft Word 原生打开** 的实测同屏对比 —— 富页眉徽标、书籍点线目录、字距换行、学术三线表与原生组合流程图完全一致：
+左侧保持标准 Microsoft Word 经典功能区与快捷键习惯，并支持**简中、繁中、英、日、韩、法、德、西、葡、俄、阿拉伯语（原生 RTL 镜像）等 18 种官方 Word 界面语种**实时切换；下图为 AI-Word 生成的《AI-Word 项目设计说明书.docx》在 **AI-Word 内部渲染** 与 **本机 Microsoft Word 原生打开** 的实测同屏对比 —— 富页眉徽标、书籍点线目录、字距换行、学术三线表、原生组合流程图与双栏页脚完全一致：
 
 ![AI-Word 与 Microsoft Word 打开同一份设计说明书实测对比](docs/assets/shot-02-word-parity-compare.png)
 
@@ -76,7 +78,7 @@
 
 基于 **Rust (Win32 + WebView2 + Tokio 流式网关) + WebAssembly** 全量重构，彻底移除臃肿运行时：
 
-- **`19.6 MB` 单文件便携包**：相比旧版 `108.0 MB` 架构体积直降 **82%**，无需安装环境，双击即用。
+- **`19.9 MB` 单文件便携包**（ZIP 压缩包仅 `9.5 MB`）：相比旧版 `108.0 MB` 架构体积直降 **82%**，无需安装环境，双击即用。
 - **`~64 MB` 极低常驻内存**：毫秒级冷启动，内置 DirectWrite 系统字体直连与 Rust Myers 高速词级 Diff。
 
 ```mermaid
