@@ -17,7 +17,8 @@
     "build": "node scripts/build-wasm.mjs && vite build --base=./ && cargo build -p ai-word-desktop --release",
     "start": "cargo run -p ai-word-desktop --release",
     "dist": "node scripts/package-release.mjs",
-    "test": "node tests/word-ui.mjs && node tests/ai-ui.mjs"
+    "test:table": "node --test tests/ai-table-fidelity.mjs",
+    "test": "npm run test:table && node tests/word-ui.mjs && node tests/ai-ui.mjs"
   },
   "dependencies": {
     "@tiptap/core": "3.35.0",

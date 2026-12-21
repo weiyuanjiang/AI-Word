@@ -260,11 +260,12 @@ function mapCtxIndices(ctx, indices) {
 /**
  * @brief 在表格写入或编辑后使用完整 Word 表格公式引擎重算所有计算域（支持 =B2*C2、=SUM(B2:D2)、=ROUND(...)、\# 数字格式开关等）。
  */
-function refreshTableFormulasInEditor(editor) {
+function refreshTableFormulasInEditor(editor, range = null) {
   if (!editor?.state?.doc) return;
   const updates = [];
   const doc = editor.state.doc;
   doc.descendants((node, pos) => {
+    if (range && (pos < range.from || pos >= range.to)) return;
     if (node.type.name !== 'wordField' || !isWordTableFormula(node.attrs?.instruction)) return;
     const computed = evaluateWordTableFormula(doc, pos, node.attrs.instruction);
     if (computed !== null && computed !== node.attrs.value) {
@@ -2177,13 +2178,16 @@ export const WORD_MCP_TOOLS = [
       const editor = ctx.host.getEditor();
       const schema = editor.schema;
       const blocks = listTopLevelBlocks(editor);
-      const allTables = blocks.filter(b => b.nodeType === 'table');
+      const allTables = blocks.filter(b => b.node.type.name === 'table');
       if (!allTables.length) return { ok: false, error: '当前文档中未找到可编辑的 Word 表格' };
 
       const mappedTableIdx = Number.isInteger(args?.blockIndex) ? mapCtxIndex(ctx, args.blockIndex) : null;
-      let blk = Number.isInteger(mappedTableIdx) && blocks[mappedTableIdx]?.nodeType === 'table'
+      let blk = Number.isInteger(mappedTableIdx) && blocks[mappedTableIdx]?.node.type.name === 'table'
         ? blocks[mappedTableIdx]
         : null;
+      if (args?.blockIndex !== undefined && (!Number.isInteger(args.blockIndex) || !blk)) {
+        return { ok: false, error: '指定的 blockIndex 不是有效表格，请重新检查文档后再定位' };
+      }
       if (!blk) {
         const { from: selFrom, to: selTo } = editor.state.selection;
         blk = allTables.find(b => b.from <= selTo && b.to >= selFrom) || allTables[0];
@@ -2231,7 +2235,8 @@ export const WORD_MCP_TOOLS = [
           const rs = Math.max(1, Math.min(rawRowCount - rIdx, Number(cellNode.attrs?.rowspan) || 1));
           matrix[rIdx][colCursor] = {
             anchor: true,
-            text: plainVal.trim(),
+            originalNode: cellNode,
+            text: plainVal,
             formula: existingFormula || null,
             textDirection: cellNode.attrs?.textDirection || null,
             isHeader: cellNode.type.name === 'tableHeader',
@@ -2264,6 +2269,31 @@ export const WORD_MCP_TOOLS = [
         }
       });
 
+      // Only simple, single-run text / table formula cells can be replaced as text.
+      // Other content must not be flattened implicitly (images, fields, bookmarks, multiple paragraphs, mixed runs).
+      const canReplaceText = node => {
+        if (!node) return true;
+        if (node.childCount !== 1 || node.firstChild.type.name !== 'paragraph') return false;
+        const paragraph = node.firstChild;
+        if (paragraph.childCount === 0) return true;
+        if (paragraph.childCount !== 1) return false;
+        const child = paragraph.firstChild;
+        return child.isText || (child.type.name === 'wordField' && isWordTableFormula(child.attrs?.instruction));
+      };
+      const refreshCoveredCoordinates = () => {
+        for (let r = 0; r < matrix.length; r++) {
+          for (let c = 0; c < matrix[r].length; c++) {
+            const cell = matrix[r][c];
+            if (!cell?.anchor) continue;
+            for (let dr = 0; dr < cell.rowspan; dr++) {
+              for (let dc = 0; dc < cell.colspan; dc++) {
+                if ((dr || dc) && matrix[r + dr]?.[c + dc]) matrix[r + dr][c + dc] = { coveredBy: [r, c] };
+              }
+            }
+          }
+        }
+      };
+
       const unmergeAnchorAt = (ar, ac) => {
         const cell = matrix[ar]?.[ac];
         if (!cell?.anchor || (cell.colspan <= 1 && cell.rowspan <= 1)) return;
@@ -2277,6 +2307,8 @@ export const WORD_MCP_TOOLS = [
             if (matrix[ar + dr] && ac + dc < matrix[ar + dr].length) {
               matrix[ar + dr][ac + dc] = {
                 ...cell,
+                originalNode: null,
+                patch: null,
                 anchor: true,
                 text: '',
                 formula: null,
@@ -2298,13 +2330,18 @@ export const WORD_MCP_TOOLS = [
       // 0. 显式拆分已合并单元格（splitCells）
       if (Array.isArray(args?.splitCells) && args.splitCells.length) {
         for (const sp of args.splitCells) {
-          if (sp && Number.isInteger(sp.row) && Number.isInteger(sp.col)) unmergeAtCoord(sp.row, sp.col);
+          if (!sp || !Number.isInteger(sp.row) || !Number.isInteger(sp.col) || !matrix[sp.row]?.[sp.col]) {
+            return { ok: false, error: 'splitCells 行列索引超出表格范围' };
+          }
+          unmergeAtCoord(sp.row, sp.col);
         }
       }
 
       // 1. 删除指定行（先拆开涉及该行的纵向合并，保持矩阵规整）
       if (Array.isArray(args?.deleteRows) && args.deleteRows.length) {
-        const delSet = new Set(args.deleteRows.filter(i => Number.isInteger(i) && i >= 0 && i < matrix.length));
+        if (args.deleteRows.some(i => !Number.isInteger(i) || i < 0 || i >= matrix.length)) return { ok: false, error: 'deleteRows 行索引超出表格范围' };
+        const delSet = new Set(args.deleteRows);
+        if (delSet.size >= matrix.length) return { ok: false, error: '不能删除表格的全部行' };
         for (const r of delSet) {
           for (let c = 0; c < (matrix[0]?.length || 0); c++) unmergeAtCoord(r, c);
         }
@@ -2315,11 +2352,14 @@ export const WORD_MCP_TOOLS = [
             if (r === 0) hasHeaderRow = false;
           }
         }
+        refreshCoveredCoordinates();
       }
 
       // 2. 删除指定列（先拆开涉及该列的横向合并）
       if (Array.isArray(args?.deleteColumns) && args.deleteColumns.length) {
-        const delCols = [...new Set(args.deleteColumns.filter(c => Number.isInteger(c) && c >= 0))].sort((a, b) => b - a);
+        if (args.deleteColumns.some(i => !Number.isInteger(i) || i < 0 || i >= matrix[0].length)) return { ok: false, error: 'deleteColumns 列索引超出表格范围' };
+        const delCols = [...new Set(args.deleteColumns)].sort((a, b) => b - a);
+        if (delCols.length >= matrix[0].length) return { ok: false, error: '不能删除表格的全部列' };
         for (const c of delCols) {
           for (let r = 0; r < matrix.length; r++) unmergeAtCoord(r, c);
         }
@@ -2346,9 +2386,10 @@ export const WORD_MCP_TOOLS = [
       // 3. 插入新列
       if (Array.isArray(args?.insertColumns) && args.insertColumns.length) {
         for (const colSpec of args.insertColumns) {
-          if (!colSpec || typeof colSpec !== 'object') continue;
+          if (!colSpec || typeof colSpec !== 'object') return { ok: false, error: 'insertColumns 参数无效' };
           const colCountNow = matrix[0]?.length || 0;
-          const atCol = Number.isInteger(colSpec.atCol) ? Math.max(0, Math.min(colCountNow, colSpec.atCol)) : colCountNow;
+          if (colSpec.atCol !== undefined && (!Number.isInteger(colSpec.atCol) || colSpec.atCol < 0 || colSpec.atCol > colCountNow)) return { ok: false, error: 'insertColumns 列索引超出表格范围' };
+          const atCol = colSpec.atCol ?? colCountNow;
           if (atCol > 0 && atCol < colCountNow) {
             for (let r = 0; r < matrix.length; r++) {
               if (matrix[r][atCol]?.coveredBy) unmergeAtCoord(r, atCol);
@@ -2362,6 +2403,8 @@ export const WORD_MCP_TOOLS = [
             const text = isHdr ? String(colSpec.header ?? '') : String(vals[hasHeaderRow ? rIdx - 1 : rIdx] ?? '');
             rowArr.splice(atCol, 0, {
               ...refCell,
+              originalNode: null,
+              patch: null,
               anchor: true,
               colspan: 1,
               rowspan: 1,
@@ -2397,6 +2440,8 @@ export const WORD_MCP_TOOLS = [
           const isFormula = strVal.startsWith('=');
           return {
             ...ref,
+            originalNode: null,
+            patch: null,
             anchor: true,
             colspan: 1,
             rowspan: 1,
@@ -2413,8 +2458,8 @@ export const WORD_MCP_TOOLS = [
 
       // 4. 在指定位置插入行
       if (Array.isArray(args?.insertRows) && args.insertRows.length) {
+        if (args.insertRows.some(it => !it || !Number.isInteger(it.atRow) || it.atRow < 0 || it.atRow > matrix.length || !Array.isArray(it.cells))) return { ok: false, error: 'insertRows 参数或行索引无效' };
         const sortedIns = [...args.insertRows]
-          .filter(it => it && Number.isInteger(it.atRow) && Array.isArray(it.cells))
           .sort((a, b) => b.atRow - a.atRow);
         for (const ins of sortedIns) {
           const idx = Math.max(0, Math.min(matrix.length, ins.atRow));
@@ -2426,6 +2471,7 @@ export const WORD_MCP_TOOLS = [
           const tmplAttrs = { ...(rowAttrsList.at(-1) || rowAttrsList[0] || {}), repeatHeader: false };
           matrix.splice(idx, 0, makeMatrixRowFromTemplate(ins.cells));
           rowAttrsList.splice(idx, 0, tmplAttrs);
+          refreshCoveredCoordinates();
         }
       }
 
@@ -2443,11 +2489,20 @@ export const WORD_MCP_TOOLS = [
       // 6. 精准修改单元格（setCells）
       if (Array.isArray(args?.setCells) && args.setCells.length) {
         for (const patch of args.setCells) {
-          if (!patch || !Number.isInteger(patch.row) || !Number.isInteger(patch.col)) continue;
+          if (!patch || !Number.isInteger(patch.row) || !Number.isInteger(patch.col)) return { ok: false, error: 'setCells 需要有效的行列索引' };
           const slot = matrix[patch.row]?.[patch.col];
-          if (!slot) continue;
+          if (!slot) return { ok: false, error: 'setCells 行列索引超出表格范围' };
           const cell = slot.coveredBy ? matrix[slot.coveredBy[0]]?.[slot.coveredBy[1]] : slot;
-          if (!cell) continue;
+          if (!cell?.anchor) return { ok: false, error: 'setCells 无法定位目标单元格' };
+          if (patch.formula !== undefined && typeof patch.formula !== 'string') {
+            return { ok: false, error: 'setCells formula 必须为字符串' };
+          }
+          if ((patch.text !== undefined || patch.formula !== undefined) && !canReplaceText(cell.originalNode)) {
+            return { ok: false, error: '目标单元格含图片、多段落或复杂内容，请手动编辑文字以避免丢失内容' };
+          }
+          cell.patch = { ...cell.patch, ...patch };
+          const beforeText = cell.text;
+          const beforeFormula = cell.formula;
           if (typeof patch.formula === 'string') {
             const fStr = patch.formula.trim();
             cell.formula = fStr ? (fStr.startsWith('=') ? fStr : `=${fStr}`) : null;
@@ -2462,6 +2517,7 @@ export const WORD_MCP_TOOLS = [
               if (patch.formula === undefined) cell.formula = null;
             }
           }
+          if (cell.text !== beforeText || cell.formula !== beforeFormula) cell.replaceContent = true;
           if (['lrTb', 'tbRl', 'btLr'].includes(patch.textDirection)) cell.textDirection = patch.textDirection;
           if (['top', 'center', 'bottom'].includes(patch.verticalAlign)) cell.verticalAlign = patch.verticalAlign;
           if (typeof patch.bold === 'boolean') cell.bold = patch.bold;
@@ -2477,11 +2533,10 @@ export const WORD_MCP_TOOLS = [
         const maxR = matrix.length - 1;
         const maxC = (matrix[0]?.length || 1) - 1;
         for (const mg of args.mergeCells) {
-          if (!mg) continue;
-          const r0 = Math.max(0, Math.min(maxR, Math.trunc(Number(mg.startRow) || 0)));
-          const r1 = Math.max(r0, Math.min(maxR, Math.trunc(Number(mg.endRow) || r0)));
-          const c0 = Math.max(0, Math.min(maxC, Math.trunc(Number(mg.startCol) || 0)));
-          const c1 = Math.max(c0, Math.min(maxC, Math.trunc(Number(mg.endCol) || c0)));
+          if (!mg || ![mg.startRow, mg.endRow, mg.startCol, mg.endCol].every(Number.isInteger)
+            || mg.startRow < 0 || mg.startCol < 0 || mg.endRow > maxR || mg.endCol > maxC
+            || mg.startRow > mg.endRow || mg.startCol > mg.endCol) return { ok: false, error: 'mergeCells 合并范围无效' };
+          const { startRow: r0, endRow: r1, startCol: c0, endCol: c1 } = mg;
           if (r0 === r1 && c0 === c1) continue;
           for (let r = r0; r <= r1; r++) {
             for (let c = c0; c <= c1; c++) unmergeAtCoord(r, c);
@@ -2490,11 +2545,16 @@ export const WORD_MCP_TOOLS = [
           const mergedTexts = [];
           for (let r = r0; r <= r1; r++) {
             for (let c = c0; c <= c1; c++) {
+              if (!canReplaceText(matrix[r][c]?.originalNode) || matrix[r][c]?.formula) {
+                return { ok: false, error: '合并范围包含公式、图片或复杂内容，请手动合并以避免丢失' };
+              }
               const t = String(matrix[r][c]?.text || '').trim();
               if (t && !mergedTexts.includes(t)) mergedTexts.push(t);
             }
           }
           anchor.text = mergedTexts.join(' ');
+          anchor.replaceContent = true;
+          anchor.formula = null;
           anchor.colspan = c1 - c0 + 1;
           anchor.rowspan = r1 - r0 + 1;
           for (let r = r0; r <= r1; r++) {
@@ -2516,6 +2576,41 @@ export const WORD_MCP_TOOLS = [
       const plainHeaders = hasHeaderRow ? fullPlainGrid[0] : [];
       const plainBody = hasHeaderRow ? fullPlainGrid.slice(1) : fullPlainGrid;
       const { colWidths, colAligns, headerAligns } = computeSmartTableLayout(plainHeaders, plainBody, {});
+      // Reuse existing widths in their new logical positions; newly inserted columns
+      // use the layout suggestion. New rows must not conflict with existing widths.
+      const knownWidths = new Map();
+      matrix.forEach(row => row.forEach((cell, col) => {
+        if (!cell?.anchor) return;
+        const widths = cell.originalNode?.attrs?.colwidth || [];
+        for (let i = 0; i < Math.min(widths.length, cell.colspan); i++) {
+          if (widths[i] > 0 && !knownWidths.has(col + i)) knownWidths.set(col + i, widths[i]);
+        }
+      }));
+      const spanFor = (col, span) => Array.from({ length: span }, (_, i) => knownWidths.get(col + i) || colWidths[col + i] || 0);
+
+      const patchExistingMarks = (marks, patch, color) => {
+        let next = marks;
+        for (const key of ['bold', 'italic']) {
+          if (typeof patch?.[key] !== 'boolean' || !schema.marks[key]) continue;
+          next = schema.marks[key].removeFromSet(next);
+          if (patch[key]) next = schema.marks[key].create().addToSet(next);
+        }
+        if (patch?.color) next = buildRunMarks(schema, { color }, next);
+        return next;
+      };
+      const patchExistingContent = (node, patch, color) => {
+        if (!patch) return node;
+        if (node.isText || node.type.name === 'wordField') return node.mark(patchExistingMarks(node.marks, patch, color));
+        if (node.isLeaf) return node;
+        const attrs = { ...node.attrs };
+        if (node.type.name === 'paragraph' && ['left', 'center', 'right', 'distributed'].includes(patch.align)) {
+          attrs.textAlign = patch.align === 'distributed' ? 'justify' : patch.align;
+          attrs.wordDistributed = patch.align === 'distributed';
+        }
+        const children = [];
+        node.forEach(child => children.push(patchExistingContent(child, patch, color)));
+        return node.type.create(attrs, children, node.marks);
+      };
 
       const pmRows = matrix.map((rowArr, rIdx) => {
         const isHdr = rIdx === 0 && hasHeaderRow;
@@ -2523,7 +2618,27 @@ export const WORD_MCP_TOOLS = [
         rowArr.forEach((c, cIdx) => {
           if (!c || c.coveredBy) return;
           const cType = (isHdr || c.isHeader) ? (schema.nodes.tableHeader || schema.nodes.tableCell) : schema.nodes.tableCell;
-          const marks = buildRunMarks(schema, {
+          // Existing cells retain their original node tree and all unrelated attributes.
+          const original = c.originalNode;
+          const patch = c.patch;
+          if (original && !c.replaceContent) {
+            if (!patch && original.attrs.colspan === c.colspan && original.attrs.rowspan === c.rowspan) {
+              pmCells.push(original);
+              return;
+            }
+            const attrs = { ...original.attrs, colspan: c.colspan, rowspan: c.rowspan };
+            if (attrs.colwidth && attrs.colwidth.length !== c.colspan) attrs.colwidth = attrs.colwidth.length >= c.colspan ? attrs.colwidth.slice(0, c.colspan) : null;
+            if (patch?.verticalAlign !== undefined) attrs.verticalAlign = c.verticalAlign;
+            if (patch?.bg !== undefined) attrs.backgroundColor = c.bg;
+            if (patch?.textDirection !== undefined) attrs.textDirection = c.textDirection;
+            const children = [];
+            original.forEach(child => children.push(patchExistingContent(child, patch, c.color)));
+            pmCells.push(original.type.create(attrs, children, original.marks));
+            return;
+          }
+          const marks = original
+            ? patchExistingMarks(original.firstChild?.firstChild?.marks || [], patch, c.color)
+            : buildRunMarks(schema, {
             bold: c.bold || isHdr,
             italic: c.italic,
             color: c.color || (isHdr ? '#111827' : '#1f2937'),
@@ -2550,9 +2665,16 @@ export const WORD_MCP_TOOLS = [
           const rawAlign = c.align || (isHdr ? headerAligns[cIdx] : colAligns[cIdx]) || 'left';
           const isDist = rawAlign === 'distributed';
           const pAlign = isDist ? 'justify' : rawAlign;
-          const spanWidths = colWidths.slice(cIdx, cIdx + (c.colspan || 1));
-          pmCells.push(cType.create(
-            {
+          const spanWidths = spanFor(cIdx, c.colspan || 1);
+          pmCells.push((original?.type || cType).create(
+            original ? {
+              ...original.attrs,
+              colspan: c.colspan, rowspan: c.rowspan,
+              colwidth: original.attrs.colwidth?.length === c.colspan ? original.attrs.colwidth : null,
+              ...(patch?.verticalAlign !== undefined ? { verticalAlign: c.verticalAlign } : {}),
+              ...(patch?.bg !== undefined ? { backgroundColor: c.bg } : {}),
+              ...(patch?.textDirection !== undefined ? { textDirection: c.textDirection } : {}),
+            } : {
               colspan: c.colspan || 1,
               rowspan: c.rowspan || 1,
               verticalAlign: c.verticalAlign || 'center',
@@ -2561,7 +2683,10 @@ export const WORD_MCP_TOOLS = [
               wordBorders: c.wordBorders,
               ...(c.textDirection && c.textDirection !== 'lrTb' ? { textDirection: c.textDirection } : {}),
             },
-            [schema.nodes.paragraph.create({
+            [schema.nodes.paragraph.create(original ? {
+              ...original.firstChild.attrs,
+              ...(patch?.align ? { textAlign: pAlign, wordDistributed: isDist } : {}),
+            } : {
               lineHeight: isHdr ? 1.4 : 1.45,
               textAlign: pAlign,
               ...(isDist ? { wordDistributed: true } : {}),
@@ -2574,6 +2699,9 @@ export const WORD_MCP_TOOLS = [
       });
 
       const rebuilt = tableNode.type.create({ ...tableNode.attrs }, pmRows);
+      if (rebuilt.eq(tableNode)) {
+        return { ok: true, summary: '表格无需修改', data: { unchanged: true } };
+      }
       const beforeDesc = `${tableNode.childCount} 行 × ${logicalCols} 列`;
       const afterDesc = `${matrix.length} 行 × ${matrix[0]?.length || 0} 列`;
       const summary = String(args?.summary || `编辑表格（${afterDesc}）`).slice(0, 24);
@@ -2581,7 +2709,7 @@ export const WORD_MCP_TOOLS = [
       const tr = editor.state.tr.setMeta('skipRevision', true);
       tr.replaceWith(blk.from, blk.to, rebuilt);
       editor.view.dispatch(tr);
-      refreshTableFormulasInEditor(editor);
+      refreshTableFormulasInEditor(editor, { from: blk.from, to: blk.from + rebuilt.nodeSize });
       const updatedTableNode = editor.state.doc.nodeAt(blk.from) || rebuilt;
 
       const unit = ctx.stage.stageFormatUnit({
